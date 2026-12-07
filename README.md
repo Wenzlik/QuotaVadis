@@ -36,7 +36,7 @@ Reconnect or sign out any time in Settings ▸ Accounts. The other tools reuse t
 |---|---|---|---|
 | Claude | QuotaVadis's own login (or, under advanced sources, Claude Code's Keychain item `Claude Code-credentials`) | `api.anthropic.com/api/oauth/usage` + `/profile` | local `~/.claude/projects/**/*.jsonl` |
 | Codex | `~/.codex/auth.json` | `chatgpt.com/backend-api/wham/usage` | local `~/.codex/sessions/**/*.jsonl` |
-| Cursor | Cursor.app `state.vscdb` | `cursor.com/api/usage-summary` (+ Grok Bot) | `cursor.com/api/dashboard/get-filtered-usage-events` |
+| Cursor | Cursor.app `state.vscdb`, else Cursor Agent CLI (`agent login`) Keychain item `cursor-access-token` | `cursor.com/api/usage-summary` (+ Grok Bot) | `cursor.com/api/dashboard/get-filtered-usage-events` |
 
 Cost figures for Claude and Codex are estimates at API list prices (models.dev catalog, cached daily);
 subscriptions are not billed per token. Cursor cost is what Cursor itself metered.

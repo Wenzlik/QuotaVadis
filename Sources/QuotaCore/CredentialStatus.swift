@@ -34,11 +34,13 @@ public struct CredentialStatus: Sendable, Hashable {
     }
 
     public static func cursor() -> CredentialStatus {
-        let source = "Cursor.app session (state.vscdb)"
-        guard CursorCredentials.isAvailable() else { return CredentialStatus(source: source, expiresAt: nil, problem: "Cursor is not installed on this Mac") }
+        let source = "Cursor.app session or Cursor Agent CLI login (`agent login`)"
+        guard CursorCredentials.isAvailable() else {
+            return CredentialStatus(source: source, expiresAt: nil, problem: "Cursor is not signed in on this Mac. Sign in to the Cursor app or run `agent login`")
+        }
         do {
             let creds = try CursorCredentials.load()
-            return CredentialStatus(source: source, expiresAt: creds.expiresAt, problem: nil)
+            return CredentialStatus(source: creds.source.label, expiresAt: creds.expiresAt, problem: nil)
         } catch {
             return CredentialStatus(source: source, expiresAt: nil, problem: (error as? ProviderError)?.errorDescription ?? error.localizedDescription)
         }

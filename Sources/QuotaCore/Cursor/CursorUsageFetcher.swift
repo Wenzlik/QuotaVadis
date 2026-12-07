@@ -1,6 +1,6 @@
 import Foundation
 
-/// `GET https://cursor.com/api/usage-summary` authenticated with Cursor.app's local session.
+/// `GET https://cursor.com/api/usage-summary` authenticated with Cursor.app's local session or the Cursor Agent CLI login.
 public struct CursorUsageFetcher: UsageFetcher {
     public let provider: ProviderID = .cursor
     public init() {}
@@ -53,7 +53,13 @@ public struct CursorUsageFetcher: UsageFetcher {
 
     private func fetchRaw(_ creds: CursorCredentials) async throws -> Data {
         if let expiry = creds.expiresAt, expiry.timeIntervalSinceNow < 60 { throw ProviderError.tokenExpired }
-        return try await HTTP.get(URL(string: "https://cursor.com/api/usage-summary")!, headers: Self.headers(creds))
+        do {
+            return try await HTTP.get(URL(string: "https://cursor.com/api/usage-summary")!, headers: Self.headers(creds))
+        } catch ProviderError.unauthorized {
+            // The cached CLI token may have been revoked; read the source again next time.
+            CursorCredentials.invalidate()
+            throw ProviderError.unauthorized
+        }
     }
 
     static func snapshot(from r: CursorUsageSummary, bot: CursorBotUsage? = nil, account: String?) -> UsageSnapshot {

@@ -6,7 +6,7 @@ public enum ProviderFailureCode: String, Codable, Sendable {
 
     public init(_ error: ProviderError) {
         switch error {
-        case .notLoggedIn, .tokenExpired, .unauthorized: self = .loginRequired
+        case .notLoggedIn, .tokenExpired, .unauthorized, .signInRequired: self = .loginRequired
         case .keychainDenied: self = .keychainDenied
         case .rateLimited: self = .rateLimited
         case .decoding: self = .invalidResponse
