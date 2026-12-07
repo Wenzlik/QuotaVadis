@@ -42,6 +42,10 @@ public enum ActivityProbe {
             candidates.append(sessions.appendingPathComponent(String(format: "%04d/%02d/%02d", p.year!, p.month!, p.day!)))
         }
         candidates.append(home.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/state.vscdb"))
+        // Cursor Agent CLI and Grok Bot don't touch Cursor.app's database.
+        candidates.append(home.appendingPathComponent(".cursor/chats"))
+        candidates.append(home.appendingPathComponent(".cursor/projects"))
+        candidates.append(home.appendingPathComponent("Library/Application Support/Grok Bot"))
         candidates.append(home.appendingPathComponent(".gemini/antigravity/conversations"))
         return candidates.compactMap { (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate }.max()
     }

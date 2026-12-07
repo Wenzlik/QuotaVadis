@@ -221,6 +221,8 @@ public enum ProviderError: Error, LocalizedError, Sendable, Hashable {
     case network(String)
     case keychainDenied
     case appNotRunning
+    /// A login exists but cannot be used; the text says how to fix it (never contains token data).
+    case signInRequired(String)
 
     public var errorDescription: String? {
         switch self {
@@ -234,6 +236,7 @@ public enum ProviderError: Error, LocalizedError, Sendable, Hashable {
         case .network(let why): "Network: \(why)"
         case .keychainDenied: "Keychain access denied. Click Refresh and choose Always Allow"
         case .appNotRunning: "Open the app once; its quota is only readable while it runs"
+        case .signInRequired(let how): how
         }
     }
 }

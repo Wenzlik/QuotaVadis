@@ -105,7 +105,7 @@ func render(_ states: [String: ProviderState]) -> String {
         let name = id.hasPrefix("claude-web") ? "Claude (claude.ai session)" : (provider?.displayName ?? id)
         switch state {
         case .unavailable:
-            out += paint(name, "1") + paint("  not installed\n", "90")
+            out += paint(name, "1") + paint(provider == .cursor ? "  not signed in (Cursor.app or `agent login`)\n" : "  not installed\n", "90")
         case .failed(let error, let last):
             out += paint(name, "1") + paint("  ⚠ \(error.localizedDescription)\n", "33")
             if let last { out += renderSnapshot(last) }

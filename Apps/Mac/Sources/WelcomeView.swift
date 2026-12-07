@@ -157,7 +157,7 @@ struct WelcomeView: View {
         switch provider {
         case .claude: "Connect your subscription with QuotaVadis’s own login — next step."
         case .codex: "Uses the Codex CLI login already on this Mac."
-        case .cursor: "Uses the Cursor app’s session on this Mac."
+        case .cursor: "Uses the Cursor app’s session, or the Cursor Agent CLI login (`agent login`), on this Mac."
         case .gemini: "Reads Antigravity’s local server while the app runs."
         }
     }
