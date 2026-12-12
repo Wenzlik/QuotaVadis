@@ -407,21 +407,32 @@ struct SettingsView: View {
 
     private var notifications: some View {
         pane {
+            if model.notificationsDenied {
+                Section {
+                    Text("Notifications for QuotaVadis are off in System Settings, so none of the alerts below can appear.")
+                    Button("Open System Settings") { model.openNotificationSettings() }
+                }
+            }
             Section("Notifications") {
-                Picker("Notify at", selection: $model.warnAtPercent) {
-                    Text("Never").tag(101)
-                    Text("70%").tag(70)
-                    Text("80%").tag(80)
-                    Text("90%").tag(90)
+                Picker("Notify when a limit reaches", selection: $model.warnAtPercent) {
+                    Text("Never (no usage or reset alerts)").tag(101)
+                    Text("70% used").tag(70)
+                    Text("80% used").tag(80)
+                    Text("90% used").tag(90)
                 }
                 Toggle("Notify when a window resets", isOn: $model.notifyOnReset)
                     .disabled(model.warnAtPercent > 100)
-                Text("One alert per window when it crosses the threshold, with a “Snooze 1 hour” action. Reset alerts fire when a nearly used-up window is available again.")
+                Text("One alert per limit and cycle when it crosses the threshold, with a “Snooze 1 hour” action that mutes that limit. A reset alert follows only once the provider reports a new cycle.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Predictions") {
+                Toggle("Warn when a limit is likely full within 2 hours", isOn: $model.notifyForecast)
+                Text("Off unless you turn it on. Sent once per cycle, only after the estimate has been confirmed on current readings; a limit already at its cap is reported as reached instead. If your iPhone notifies as well, you can get both.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Extra usage") {
                 Toggle("Alert when paid extra usage grows", isOn: $model.notifyExtraUsage)
-                Text("Two cases: extra usage grows while your limits are not exhausted (a model outside your seat, e.g. Fable on a Standard seat, is billed separately), and extra usage starts after a window hit 100%. At most once per hour per account.")
+                Text("Only paid spend counts, never included plan dollars. Two cases: extra usage grows while your limits are not exhausted, and extra usage starts after a window hit 100%. At most once per hour per account.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -430,6 +441,7 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .task { await model.checkNotificationPermission() }
     }
 
     private var syncAndWidgets: some View {

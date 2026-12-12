@@ -91,6 +91,12 @@ final class AppModel {
     var notifyExtraUsage: Bool {
         didSet { defaults.set(notifyExtraUsage, forKey: "notifyExtraUsage"); alerts.notifyExtraUsage = notifyExtraUsage }
     }
+    /// Likely-full and reached notifications (§3.6): off until the user turns them on.
+    var notifyForecast: Bool {
+        didSet { defaults.set(notifyForecast, forKey: "notifyForecast"); alerts.notifyForecast = notifyForecast }
+    }
+    /// macOS refused or has not yet asked for notification permission; Settings offers System Settings.
+    var notificationsDenied = false
     var launchAtLogin: Bool {
         didSet { applyLaunchAtLogin() }
     }
@@ -309,11 +315,13 @@ final class AppModel {
         warnAtPercent = defaults.object(forKey: "warnAtPercent") as? Int ?? 80
         notifyOnReset = defaults.object(forKey: "notifyOnReset") as? Bool ?? true
         notifyExtraUsage = defaults.object(forKey: "notifyExtraUsage") as? Bool ?? true
-        alerts = QuotaAlertEngine(warnAtPercent: defaults.object(forKey: "warnAtPercent") as? Int ?? 80,
-                                  notifyOnReset: defaults.object(forKey: "notifyOnReset") as? Bool ?? true,
-                                  notifyExtraUsage: defaults.object(forKey: "notifyExtraUsage") as? Bool ?? true,
-                                  warned: Set(defaults.stringArray(forKey: "warnedKeys") ?? []),
-                                  creditBaseline: defaults.dictionary(forKey: "creditBaseline") as? [String: Double] ?? [:])
+        notifyForecast = defaults.bool(forKey: "notifyForecast")
+        var engine = QuotaAlertEngine(warnAtPercent: defaults.object(forKey: "warnAtPercent") as? Int ?? 80,
+                                      notifyOnReset: defaults.object(forKey: "notifyOnReset") as? Bool ?? true,
+                                      notifyExtraUsage: defaults.object(forKey: "notifyExtraUsage") as? Bool ?? true,
+                                      notifyForecast: defaults.bool(forKey: "notifyForecast"))
+        engine.restore(from: defaults)
+        alerts = engine
         launchAtLogin = SMAppService.mainApp.status == .enabled
         // Stored choices load as they are; the status item's source never changes on its own (§3.3, Decisions 5).
         let menuBar = MenuBarPreferences.load(from: defaults)
@@ -1108,29 +1116,49 @@ final class AppModel {
                        body: "15% left · resets \(soon.resetLabel(now: now))"),
             QuotaAlert(kind: .reset, key: "test/reset", title: "Codex: Weekly reset", body: "Back to 100% available."),
             QuotaAlert(kind: .extraUsageUnexpected, key: "test/extra-unexpected", title: "Claude Code: paying extra usage while limits remain",
-                       body: "Extra usage grew by $0.42 to $3.17 although no window is exhausted. A model outside your seat (e.g. Fable on a Standard seat) is billed separately."),
+                       body: "Extra usage grew by $0.42 to $3.17 although no window is exhausted."),
             QuotaAlert(kind: .extraUsageAtLimit, key: "test/extra-limit", title: "Claude Code: paying extra usage, reset in 30 min",
                        body: "Session is exhausted; further use is billed. Extra usage is at $3.59. Resets \(soon.resetLabel(now: now))."),
+            QuotaAlert(kind: .likely, key: "test/likely", title: "Claude Code · Session: likely full",
+                       body: "97% used. The estimate puts full usage at \(now.addingTimeInterval(20 * 60).formatted(date: .omitted, time: .shortened)). Resets \(soon.resetLabel(now: now))."),
         ]
         notifications.onSnooze = { _ in }
         notifications.deliver(samples)
     }
 
-    /// Threshold crossings and resets, via the shared alert engine. Snooze comes back from the notification action.
+    /// Threshold crossings, resets, paid growth and (opted in) likely/reached, via the shared alert engine, on the
+    /// panel's frame. Snooze comes back from the notification action and is saved with the rest of the state.
     private func notifyIfNeeded() {
         var titles: [String: String] = [:]
         for instance in visibleInstances { titles[instance.id] = title(for: instance) }
         let snapshots = visibleInstances.compactMap { instance -> UsageSnapshot? in
             if case .fresh(let snapshot) = states[instance.id] { return snapshot }; return nil
         }
-        let due = alerts.evaluate(snapshots: snapshots, titles: titles)
-        defaults.set(alerts.warned.sorted(), forKey: "warnedKeys")
-        defaults.set(alerts.creditBaseline, forKey: "creditBaseline")
-        // Threshold/reset alerts respect "Never"; extra-usage alerts have their own switch.
-        let filtered = due.filter { $0.kind == .extraUsageUnexpected || $0.kind == .extraUsageAtLimit || warnAtPercent <= 100 }
+        let now = Date.now
+        let due = alerts.evaluate(snapshots: snapshots, titles: titles, frame: assessmentFrame(now: now), now: now)
+        alerts.save(to: defaults)
+        // Threshold/reset alerts respect "Never"; extra-usage and forecast alerts have their own switches.
+        let filtered = due.filter { ![.threshold, .reset].contains($0.kind) || warnAtPercent <= 100 }
+        notifications.onSnooze = { [weak self] key in
+            guard let self else { return }
+            alerts.snooze(key: key)
+            alerts.save(to: defaults)
+        }
         guard !filtered.isEmpty else { return }
-        notifications.onSnooze = { [weak self] key in self?.alerts.snooze(key: key) }
         notifications.deliver(filtered)
+    }
+
+    /// Whether macOS lets QuotaVadis notify; Settings shows a way to System Settings when it does not.
+    func checkNotificationPermission() async {
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        notificationsDenied = status == .denied
+    }
+
+    func openNotificationSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
 }
