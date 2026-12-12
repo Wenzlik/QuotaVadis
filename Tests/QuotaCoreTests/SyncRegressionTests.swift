@@ -415,6 +415,28 @@ private enum EvidenceFixture {
     #expect(on.contains("raw usage history are not synced"))
 }
 
+/// Phase E1: the three switches are on for a user who never touched them; a stored false (rollback, or "keep rate
+/// evidence local") still turns each off, and builds before 0.7, reading `bool(forKey:)`, see off for an unset key.
+@Test func releaseSwitchesDefaultOnAndStayOverridable() throws {
+    let suite = "qv-e1-switches-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    #expect(HistoryFeature.revisedAcceptance(in: defaults))
+    #expect(AssessmentFeature.isEnabled(in: defaults))
+    #expect(EvidenceFeature.isEnabled(in: defaults))
+    #expect(!defaults.bool(forKey: EvidenceFeature.shareKey))   // what an older build reads: legacy behaviour
+    defaults.set(false, forKey: HistoryFeature.revisedAcceptanceKey)
+    defaults.set(false, forKey: AssessmentFeature.candidatePolicyKey)
+    defaults.set(false, forKey: EvidenceFeature.shareKey)
+    #expect(!HistoryFeature.revisedAcceptance(in: defaults))
+    #expect(!AssessmentFeature.isEnabled(in: defaults))
+    #expect(!EvidenceFeature.isEnabled(in: defaults))
+    // Kept local: nothing attached even with sync on, and the disclosure drops the rates again.
+    #expect(EvidenceEnvelope.publishable(frame: EvidenceFixture.frame, for: EvidenceFixture.base,
+                                         shareEvidence: EvidenceFeature.isEnabled(in: defaults), syncEnabled: true) == nil)
+    #expect(!SyncPrivacy.summary(includingRateEvidence: EvidenceFeature.isEnabled(in: defaults)).contains("rates"))
+}
+
 /// The sync queue runs a removal and a later publish strictly in order (the retry itself: next test).
 @Test @MainActor func queuedRemovalAndPublishStayInOrder() async {
     let queue = SerialOperationQueue()

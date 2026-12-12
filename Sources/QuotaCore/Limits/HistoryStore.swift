@@ -1,12 +1,13 @@
 import Foundation
 
-/// Local switch for revised sample acceptance (Docs/redesign-astra-6.3.md §4.3, phase B1). Off by default; the
-/// release gate (phase E) turns it on together with the new assessment. Never synced.
+/// Local switch for revised sample acceptance (Docs/redesign-astra-6.3.md §4.3, phase B1). On unless set to false
+/// (phase E1 turned it on together with the new assessment); `false` is the rollback switch back to the old store,
+/// which builds before 0.7 read as their default. Never synced.
 public enum HistoryFeature {
     public static let revisedAcceptanceKey = "historyRevisedAcceptance"
 
     public static func revisedAcceptance(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: revisedAcceptanceKey)
+        defaults.object(forKey: revisedAcceptanceKey) as? Bool ?? true
     }
 }
 

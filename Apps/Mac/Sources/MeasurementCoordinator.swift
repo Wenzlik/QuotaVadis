@@ -6,8 +6,8 @@ import QuotaCore
 /// measurement once, at its own time, prunes what no instance reports any more and saves. With revised acceptance
 /// (`HistoryFeature`, a local flag) the series live in their own revisioned file, written off the main actor by one
 /// `HistoryStore`; without it nothing changes from before. With the proposed assessment (`AssessmentFeature`, a local
-/// flag) every new measurement also runs the new estimator and risk policy in memory, beside today's forecast; the
-/// frame is not drawn before phase C.
+/// flag) every new measurement also runs the new estimator and risk policy; the panel, dashboard and widgets draw
+/// that frame. Both are on unless set to false (phase E1).
 @MainActor
 @Observable
 final class MeasurementCoordinator {
@@ -26,7 +26,7 @@ final class MeasurementCoordinator {
     init(defaults: UserDefaults = .standard) {
         revisedAcceptance = HistoryFeature.revisedAcceptance(in: defaults)
         // The assessment needs the revised series (cycles split by reset, cap, unit and login): without them another
-        // login's or cap's samples could feed it. Phase E turns both on together.
+        // login's or cap's samples could feed it. Both are on by default since phase E1.
         assessmentEnabled = revisedAcceptance && AssessmentFeature.isEnabled(in: defaults)
         if revisedAcceptance {
             let loaded = HistoryStore.load()

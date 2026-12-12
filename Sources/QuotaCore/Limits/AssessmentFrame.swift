@@ -1,13 +1,14 @@
 import Foundation
 
 /// Local switch for the proposed assessment (Docs/redesign-astra-6.3.md §4–5, phases B2–B3): when on, a host runs
-/// `RateEstimator` and `RiskPolicy` on every new measurement, in memory beside today's forecast. Nothing on screen
-/// reads it before phase C; the release gate (phase E) turns it on. Never synced.
+/// `RateEstimator` and `RiskPolicy` on every new measurement, and the panel, dashboard and widgets draw that frame;
+/// off, they draw today's forecast through the same presentation (`AssessmentEngine.legacy`), so estimator and
+/// renderer always switch as a pair. On unless set to false (phase E1); never synced.
 public enum AssessmentFeature {
     public static let candidatePolicyKey = "assessmentCandidatePolicy"
 
     public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: candidatePolicyKey)
+        defaults.object(forKey: candidatePolicyKey) as? Bool ?? true
     }
 }
 

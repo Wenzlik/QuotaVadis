@@ -457,7 +457,14 @@ struct SettingsView: View {
                         Text("Last attempt \(attempt.relativeLabel)").font(.caption).foregroundStyle(.tertiary)
                     }
                 }
-                Text(SyncPrivacy.summary).font(.caption).foregroundStyle(.secondary)
+                Toggle("Share estimates with other devices", isOn: $model.shareRateEvidence)
+                    .disabled(!model.syncEnabled)
+                Text(SyncPrivacy.summary(includingRateEvidence: model.syncEnabled && model.shareRateEvidence))
+                    .font(.caption).foregroundStyle(.secondary)
+                if !model.shareRateEvidence {
+                    Text("Rate evidence stays on this Mac. Your iPhone shows measured values with its own local estimate, without predictive warnings.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(syncDescription).font(.caption).foregroundStyle(model.lastSyncError == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
             }
             // Widgets read an App Group file the app writes after every refresh. When that write fails the

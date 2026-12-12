@@ -184,6 +184,15 @@ final class AppModel {
             requestSync()
         }
     }
+    /// Attach derived rates and estimates to what sync publishes (§5.3, decision 4). On by default; off keeps rate
+    /// evidence on this Mac, and the phone falls back to its own labelled local estimate. Applies only with sync on.
+    var shareRateEvidence: Bool {
+        didSet {
+            guard shareRateEvidence != oldValue else { return }
+            defaults.set(shareRateEvidence, forKey: EvidenceFeature.shareKey)
+            if syncEnabled { requestSync() }   // publish at once: evidence already in iCloud leaves with the next record
+        }
+    }
     /// Instances whose row is expanded to the full detail. Remembered across launches.
     var expanded: Set<String> {
         didSet { defaults.set(expanded.sorted(), forKey: "expandedInstances") }
@@ -322,6 +331,7 @@ final class AppModel {
         notifyOnReset = defaults.object(forKey: "notifyOnReset") as? Bool ?? true
         notifyExtraUsage = defaults.object(forKey: "notifyExtraUsage") as? Bool ?? true
         notifyForecast = defaults.bool(forKey: "notifyForecast")
+        shareRateEvidence = EvidenceFeature.isEnabled(in: defaults)
         var engine = QuotaAlertEngine(warnAtPercent: defaults.object(forKey: "warnAtPercent") as? Int ?? 80,
                                       notifyOnReset: defaults.object(forKey: "notifyOnReset") as? Bool ?? true,
                                       notifyExtraUsage: defaults.object(forKey: "notifyExtraUsage") as? Bool ?? true,
@@ -1040,7 +1050,7 @@ final class AppModel {
                 // Compact rate evidence only with its own switch on (and its disclosure shown); never raw samples, and
                 // only for the very measurements this payload publishes (a disabled provider's frame stays home).
                 draft.limitEvidence = EvidenceEnvelope.publishable(frame: measurements.frame, for: draft,
-                                                                   shareEvidence: EvidenceFeature.isEnabled(),
+                                                                   shareEvidence: shareRateEvidence,
                                                                    syncEnabled: syncEnabled)
                 let payload = draft
                 try await withTimeout(seconds: 60) { try await self.cloud.publish(payload) }

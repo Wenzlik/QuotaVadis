@@ -95,13 +95,14 @@ public enum SyncPrivacy {
 
 // MARK: - Rate evidence (phase B4)
 
-/// Local switch: attach compact rate evidence to the published payload (§5.3, decision 4). Off by default; the
-/// release gate turns it on. With it off nothing new is sent and the disclosure is unchanged.
+/// Local switch: attach compact rate evidence to the published payload (§5.3, decision 4). On unless the user keeps
+/// rate evidence local (Settings ▸ Sync, stored as false); it only ever applies with sync on. Off, nothing new is
+/// sent, the disclosure is the one before 0.7 and the phone falls back to its labelled local estimate.
 public enum EvidenceFeature {
     public static let shareKey = "syncRateEvidence"
 
     public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: shareKey)
+        defaults.object(forKey: shareKey) as? Bool ?? true
     }
 }
 
