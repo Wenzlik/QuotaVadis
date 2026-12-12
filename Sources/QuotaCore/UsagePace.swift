@@ -60,6 +60,21 @@ public struct UsagePace: Sendable, Hashable {
         case .over: return "\(Int(abs(deltaPercent).rounded()))% over pace"
         }
     }
+
+    /// Tooltip for `label`: "9% over pace: you've used 97%, an even pace would be 88% by now (window elapsed 88%). …".
+    /// Each number is the real value rounded on its own (used% as the bar shows it, the even pace where the marker
+    /// sits), so used minus even pace may differ by a point from the label's rounded delta.
+    public var explanation: String {
+        let used = Int((expectedPercent + deltaPercent).rounded())
+        let even = min(max(Int(expectedPercent.rounded()), 0), 100)
+        let elapsed = min(max(Int((elapsedFraction * 100).rounded()), 0), 100)
+        let facts = "you've used \(used)%, an even pace would be \(even)% by now (window elapsed \(elapsed)%)"
+        let marker = "The marker on the bar shows the even pace."
+        switch status {
+        case .onPace: return "On pace: \(facts); within 3 points counts as on pace. \(marker)"
+        case .under, .over: return "\(label): \(facts). \(marker)"
+        }
+    }
 }
 
 /// One measured usage sample.

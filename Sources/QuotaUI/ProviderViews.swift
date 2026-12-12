@@ -279,6 +279,7 @@ public struct LimitBar: View {
                         Spacer(minLength: 6)
                         if let pace {
                             Text(pace.label).font(.caption2.weight(.medium)).foregroundStyle(paceTint(pace))
+                                .help(pace.explanation).accessibilityHint(pace.explanation)
                         }
                     }
                     if let projection {
@@ -302,6 +303,7 @@ public struct LimitBar: View {
                     resetLine(now, compact: true)
                     if let pace {
                         Text(pace.label).font(.caption2.weight(.medium)).foregroundStyle(paceTint(pace))
+                            .help(pace.explanation).accessibilityHint(pace.explanation)
                     }
                     if let projection {
                         forecastLine(projection, now, compact: true)
