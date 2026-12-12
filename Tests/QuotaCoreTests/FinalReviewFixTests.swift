@@ -100,4 +100,23 @@ struct FinalReviewFixTests {
         let frame = AssessmentEngine.ingest([input(s)], deviceID: "mac", history: UsageHistory(), previous: [:])
         #expect(frame.limits.isEmpty)
     }
+
+    /// 9: a reset date moved by three minutes mid-cycle starts a new series with its start uncertain; a real rollover
+    /// or an early reset (a reset-sized drop) does not.
+    @Test func driftedResetMarksTheStartUncertain() {
+        var history = UsageHistory()
+        history.recordMeasurement(snap(40, at: 4_000), revised: true)
+        history.recordMeasurement(snap(42, at: 4_600), revised: true)
+        history.recordMeasurement(snap(43, at: 5_200, reset: reset.addingTimeInterval(180)), revised: true)
+        #expect(history.samples(instanceID: "claude", windowID: "session").map(\.percent) == [43])
+        #expect(history.unexplainedBreak(for: "claude/session") == at(5_200))
+        var early = UsageHistory()
+        early.recordMeasurement(snap(40, at: 4_000), revised: true)
+        early.recordMeasurement(snap(1, at: 4_600, reset: at(4_600 + 18_000)), revised: true)
+        #expect(early.unexplainedBreak(for: "claude/session") == nil)
+        var rollover = UsageHistory()
+        rollover.recordMeasurement(snap(40, at: 4_000), revised: true)
+        rollover.recordMeasurement(snap(41, at: 6 * 3_600 + 60, reset: reset.addingTimeInterval(18_000)), revised: true)
+        #expect(rollover.unexplainedBreak(for: "claude/session") == nil)
+    }
 }

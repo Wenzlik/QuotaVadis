@@ -542,10 +542,16 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         if revised || key.contains("#reset") {
             // Never combine observations from either side of a reset, a cap or unit change, or a login (§4.3, §4.7).
             if let previous = cycles?[key], !cycle.continues(previous) {
+                // A reset date drifting by more than two minutes before the old one has come, same login, cap and
+                // unit and no reset-sized drop: no verified rollover, so the start it implies stays uncertain (§4.3).
+                let drifted = !cycle.sameReset(previous) && cycle.account == previous.account && cycle.cap == previous.cap
+                    && cycle.unit == previous.unit && previous.resetsAt.map { now < $0.addingTimeInterval(-120) } == true
+                    && !(list.last.map { UsageForecaster.isReset(from: $0.percent, to: percent) } ?? false)
                 list = []
                 breaks?[key] = nil
                 // Same cycle, same login, new cap or unit: the start no longer explains the reading (§4.7).
-                if cycle.sameReset(previous), cycle.account == previous.account { markBreak(key, at: now) }
+                // ponytail: uncertain until the next verified cycle; trust a drifted start earlier if one ever proves stable.
+                if cycle.sameReset(previous) ? cycle.account == previous.account : drifted { markBreak(key, at: now) }
             }
             cycles = (cycles ?? [:]).merging([key: cycle]) { $1 }
         }
