@@ -177,10 +177,17 @@ private func snapshot(_ provider: ProviderID = .codex, at date: Date = measuredA
     let replayAfterLoad = loaded.recordMeasurement(later)
     #expect(!replayAfterLoad)
 
-    try Data(#"{"samples":{}}"#.utf8).write(to: url)
+    // A file written before `measuredAt` existed: samples only. It must really decode (a failed decode also yields
+    // an empty history that accepts everything), so check its sample and that it still rejects an older reading.
+    try Data(#"{"samples":{"codex/session":[{"at":"2026-09-07T16:43:20Z","percent":35}]}}"#.utf8).write(to: url)
     var legacy = UsageHistory.load(from: url)
-    let acceptedByLegacy = legacy.recordMeasurement(credits)
-    #expect(acceptedByLegacy)
+    let oldSample = UsageSample(at: measuredAt.addingTimeInterval(-600), percent: 35)
+    #expect(legacy.samples(instanceID: "codex", windowID: "session") == [oldSample])
+    let acceptedOlder = legacy.recordMeasurement(snapshot(at: measuredAt.addingTimeInterval(-900)))
+    let acceptedNewer = legacy.recordMeasurement(snapshot())
+    #expect(!acceptedOlder)
+    #expect(acceptedNewer)
+    #expect(legacy.samples(instanceID: "codex", windowID: "session") == [oldSample, UsageSample(at: measuredAt, percent: 40)])
 }
 
 /// Characterization, not a requirement: after a failed read the status is stale at once, but the Mac and the phone
