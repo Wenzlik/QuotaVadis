@@ -23,6 +23,8 @@ struct QuotaVadisApp: App {
         }
         .windowResizability(.contentSize)
         .windowStyle(.hiddenTitleBar)
+        // No scene takes a widget's link: it goes to `WidgetLinkDelegate`, not to a Welcome, About or Settings window.
+        .handlesExternalEvents(matching: [])
 
         // Keyed by instance id: one window per provider account, reopened in place rather than duplicated.
         WindowGroup("Usage details", id: "dashboard", for: String.self) { $instanceID in
@@ -38,12 +40,14 @@ struct QuotaVadisApp: App {
             SettingsView(model: model, updater: updater)
         }
         .windowResizability(.contentMinSize)
+        .handlesExternalEvents(matching: [])
 
         Window("About QuotaVadis", id: "about") {
             AboutView(updater: updater, model: model)
         }
         .windowResizability(.contentSize)
         .windowStyle(.hiddenTitleBar)
+        .handlesExternalEvents(matching: [])
     }
 }
 
@@ -70,19 +74,22 @@ struct MenuBarLabel: View {
                 presentedWelcome = true
                 bringToFront { openWindow(id: "welcome") }
             }
-            // The label lives as long as the app: the one view that can always take a widget's link.
-            .onChange(of: WidgetLinks.shared.pending) { _, url in
-                guard let url else { return }
-                WidgetLinks.shared.pending = nil
-                follow(url)
-            }
+            // The label lives as long as the app: the one view that can always take a widget's link. `initial`: a link
+            // that launched the app arrived before the label existed.
+            .onChange(of: WidgetLinks.shared.pending, initial: true) { _, _ in followPending() }
+            // A link that came before the first reading waits for it rather than saying "Selection unavailable".
+            .onChange(of: model.lastRefresh) { _, _ in followPending() }
     }
 
     /// A widget tap (§3.5): its limit in the dashboard, scrolled to and opened; the panel for the overview; and when the
     /// limit is no longer in this Mac's reading, the panel with "Selection unavailable".
-    private func follow(_ url: URL) {
+    private func followPending() {
+        guard let url = WidgetLinks.shared.pending else { return }
         let limits = model.assessmentFrame().limits.map(\.id)
-        switch WidgetRoute.resolve(url, among: limits) {
+        let target = WidgetRoute.resolve(url, among: limits)
+        if target == .unavailable, limits.isEmpty, model.lastRefresh == nil { return }
+        WidgetLinks.shared.pending = nil
+        switch target {
         case .limit(let id)?:
             model.dashboardFocus[id.instanceID] = id.sourceID
             bringToFront { openWindow(id: "dashboard", value: id.instanceID) }
