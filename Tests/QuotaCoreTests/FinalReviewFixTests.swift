@@ -148,4 +148,21 @@ struct FinalReviewFixTests {
         #expect(p.estimate == nil)
         #expect(p.statusNotes.contains("Low confidence"))
     }
+
+    /// E3-fix2 #3: a Codex model limit at 100% is an exhausted window for paid growth.
+    @Test func codexModelLimitCountsAsExhausted() {
+        let paid = { (used: Double) in [UsageCredits(id: "extra", title: "Credits", used: used, limit: nil, role: .paidMeter)] }
+        let codex = { (used: Double, offset: TimeInterval) in
+            UsageSnapshot(provider: .codex, account: "a", plan: nil,
+                          windows: [UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 40, resetsAt: self.reset),
+                                    UsageWindow(id: "Spark-weekly", kind: .model, title: "Spark weekly", usedPercent: 100,
+                                                resetsAt: self.reset, prominent: false)],
+                          credits: paid(used), fetchedAt: self.at(offset))
+        }
+        var engine = QuotaAlertEngine(warnAtPercent: 101, notifyOnReset: false)
+        _ = engine.evaluate(snapshots: [codex(1, 0)], now: at(0))
+        let grew = engine.evaluate(snapshots: [codex(2, 60)], now: at(60))
+        #expect(grew.map(\.kind) == [.extraUsageAtLimit])
+        #expect(grew.first?.body.hasPrefix("Spark weekly is exhausted") == true)
+    }
 }
