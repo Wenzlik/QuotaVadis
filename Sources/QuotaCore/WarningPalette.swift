@@ -25,11 +25,13 @@ public enum WarningPalette {
 
     /// The surfaces must be the real composites under the text: a card that tints its background would leave them, so
     /// `LimitCard` separates cards with a hairline instead.
-    /// Light surfaces warning text sits on: white, GoodLimits.ai card and track, the light popover glass composite.
-    public static let lightSurfaces: [UInt32] = [0xFFFFFF, 0xF2F2F2, 0xE6E6E7, 0xE5E5EA]
-    /// Dark surfaces: GoodLimits.ai background and card, the dark popover glass composites, and Observatory's cards,
-    /// which are dark in both appearances (so Observatory always takes the dark variant).
-    public static let darkSurfaces: [UInt32] = [0x09090C, 0x222224, 0x3A3A3C, 0x48484A, 0x383852, 0x24263D]
+    /// Light surfaces warning text sits on: white, GoodLimits.ai card and track, the light popover glass composite, and
+    /// the dashboard window's untinted glass card composite (its Limits section never takes the accent wash).
+    public static let lightSurfaces: [UInt32] = [0xFFFFFF, 0xF2F2F2, 0xE6E6E7, 0xE5E5EA, 0xECECEC]
+    /// Dark surfaces: GoodLimits.ai background and card, the dark popover glass composites, Observatory's cards,
+    /// which are dark in both appearances (so Observatory always takes the dark variant), and the dashboard window's
+    /// untinted glass card and its Reduce Transparency card.
+    public static let darkSurfaces: [UInt32] = [0x09090C, 0x222224, 0x3A3A3C, 0x48484A, 0x383852, 0x24263D, 0x323232, 0x1E1E1E]
 
     /// WCAG contrast `(lighter + 0.05) / (darker + 0.05)` of two sRGB colours.
     public static func contrast(_ a: UInt32, _ b: UInt32) -> Double {

@@ -81,7 +81,7 @@ struct ProviderDashboardView: View {
     }
 
     private func limits(_ instance: AppModel.Instance, state: ProviderState) -> some View {
-        section("Limits", systemImage: "gauge.with.dots.needle.50percent", accent: instance.provider.accent) {
+        section("Limits", systemImage: "gauge.with.dots.needle.50percent", accent: instance.provider.accent, tinted: false) {
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 let entries = model.assessmentFrame(now: context.date).limits
                     .filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: context.date) }
@@ -180,14 +180,21 @@ struct ProviderDashboardView: View {
         }
     }
 
-    private func section<Content: View>(_ title: String, systemImage: String, accent: Color,
-                                        @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    /// `tinted: false` under warning text (Limits): the theme's plain card, as the popover's provider sections, the
+    /// surfaces `WarningPalette` is checked on (§3.7). An accent wash, or Observatory's dark-variant text on the light
+    /// glass, would leave them.
+    @ViewBuilder private func section<Content: View>(_ title: String, systemImage: String, accent: Color, tinted: Bool = true,
+                                                     @ViewBuilder _ content: () -> Content) -> some View {
+        let card = VStack(alignment: .leading, spacing: 10) {
             Label(title, systemImage: systemImage).font(.headline).foregroundStyle(accent)
             content()
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accentCard(accent, cornerRadius: 14)
+        if tinted {
+            card.accentCard(accent, cornerRadius: 14)
+        } else {
+            card.themedCard(accent, cornerRadius: 14, tinted: false)
+        }
     }
 }

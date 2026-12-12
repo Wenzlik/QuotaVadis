@@ -302,6 +302,15 @@ struct LimitPresentationTests {
         #expect(abs(WarningPalette.contrast(0x804000, 0xF2F2F2) - 7.075) < 0.01)
     }
 
+    /// The dashboard's Limits card is checked like the popover: its untinted surfaces are fixtures, and an accent wash
+    /// is not one of them (a tinted composite is a surface the palette was never checked on).
+    @Test func dashboardLimitSurfacesAreFixtures() {
+        for surface in [0xECECEC, 0xFFFFFF] as [UInt32] { #expect(WarningPalette.lightSurfaces.contains(surface)) }
+        for surface in [0x323232, 0x1E1E1E, 0x383852] as [UInt32] { #expect(WarningPalette.darkSurfaces.contains(surface)) }
+        // Light danger on the dashboard's untinted light card: 5.56:1.
+        #expect(WarningPalette.contrast(WarningPalette.text(.danger).light, 0xECECEC) >= 4.5)
+    }
+
     @Test(arguments: WarningPalette.Role.allCases, [false, true])
     func warningTextIsLegibleOnEverySurface(role: WarningPalette.Role, increased: Bool) {
         let colour = WarningPalette.text(role, increasedContrast: increased)
