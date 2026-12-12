@@ -107,8 +107,8 @@ struct IOSParityTests {
         FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
     }
 
-    /// Two transfers with the same measurement time are one observation: the second is not strictly newer, whatever it
-    /// reads (the transport keeps whole seconds), and repeated reads never add a point.
+    /// Two transfers with the same measurement time are one observation: repeated reads never add a point, a different
+    /// reading at that instant (the transport keeps whole seconds) replaces it, and an older one is ignored.
     @Test func duplicateTimestampsAreOneObservation() {
         var history = UsageHistory()
         let key = UsageHistory.instanceID(deviceID: "A", instanceID: "claude")
@@ -118,11 +118,33 @@ struct IOSParityTests {
         #expect(history.samples(instanceID: key, windowID: "session") == [UsageSample(at: now, percent: 10)])
         var direct = UsageHistory()
         let first = direct.recordMeasurement(snapshot(10, fetchedAt: now), revised: true)
+        let replay = direct.recordMeasurement(snapshot(10, fetchedAt: now), revised: true)
         let sameInstant = direct.recordMeasurement(snapshot(12, fetchedAt: now), revised: true)
         let later = direct.recordMeasurement(snapshot(12, fetchedAt: now.addingTimeInterval(0.4)), revised: true)
+        let older = direct.recordMeasurement(snapshot(14, fetchedAt: now.addingTimeInterval(-1)), revised: true)
         #expect(first)
-        #expect(!sameInstant)
+        #expect(!replay)
+        #expect(sameInstant)                                   // a different reading: accepted, still one point
         #expect(later)
+        #expect(!older)
+        #expect(direct.samples(instanceID: "claude", windowID: "session") == [UsageSample(at: now, percent: 12)])
+    }
+
+    /// Revised acceptance uses the same replay identity as legacy, credits included: a credits-only Codex balance
+    /// moving 10 → 9 within one transported second is a new reading; the same balance again is a replay.
+    @Test func revisedReplayIdentityIncludesCredits() {
+        func balance(_ left: Double) -> UsageSnapshot {
+            UsageSnapshot(provider: .codex, account: nil, plan: nil, windows: [], credits: [
+                UsageCredits(id: "balance", title: "Credit balance", used: 0, limit: left, currency: UsageCredits.creditUnit, role: .balance),
+            ], fetchedAt: now, deviceName: "test")
+        }
+        var history = UsageHistory()
+        let ten = history.recordMeasurement(balance(10), revised: true)
+        let nine = history.recordMeasurement(balance(9), revised: true)
+        let replay = history.recordMeasurement(balance(9), revised: true)
+        #expect(ten)
+        #expect(nine)
+        #expect(!replay)
     }
 
     /// Two Macs reporting the same instance keep separate series; one Mac's newer reading never blocks the other's.

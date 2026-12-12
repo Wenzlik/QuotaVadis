@@ -524,6 +524,8 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         }
         if let last = list.last, now.timeIntervalSince(last.at) < 120, abs(last.percent - percent) < 0.01 {
             // skip duplicate
+        } else if revised, let last = list.last, last.at == now {
+            list[list.count - 1] = UsageSample(at: now, percent: percent)   // one point per instant (see recordMeasurement)
         } else {
             list.append(UsageSample(at: now, percent: percent))
         }
@@ -572,15 +574,20 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     /// result inside the polling floor, the same result given to two refreshes, a payload read twice, an older one
     /// arriving late — is not newer than what is stored and adds nothing. Returns whether it was accepted.
     ///
-    /// `revised` (phase B1, behind `HistoryFeature`): only a strictly newer measurement is taken. Its store keeps exact
-    /// instants, so an equal timestamp is the same observation (or a duplicate transfer) whatever it reads.
+    /// `revised` (phase B1, behind `HistoryFeature`): an older measurement is never taken. Its store keeps exact
+    /// instants, so only an equal timestamp can be a replay, and it is one only if windows and credits read the same
+    /// (the identity legacy uses within a second): a payload read twice adds nothing, while a credits-only Codex
+    /// balance moving 10 → 9 within the transport's whole second is a new reading. A different reading at the same
+    /// instant replaces that instant's point instead of adding a second one.
     @discardableResult
     public mutating func recordMeasurement(_ snapshot: UsageSnapshot, revised: Bool = false) -> Bool {
         let keys = Self.keys(for: snapshot)
         let known = keys.compactMap { samples[$0]?.last?.at } + [measuredAt?[snapshot.instanceID]].compactMap { $0 }
         if let newest = known.max() {
             if revised {
-                if snapshot.fetchedAt <= newest { return false }
+                if snapshot.fetchedAt < newest { return false }
+                if snapshot.fetchedAt == newest, lastReading?[snapshot.instanceID] == Self.reading(snapshot),
+                   lastCredits?[snapshot.instanceID].map({ $0 == Self.creditReading(snapshot) }) ?? true { return false }
             } else {
                 // Older than what is stored: a late answer or a repeated older payload.
                 if snapshot.fetchedAt < newest { return false }
