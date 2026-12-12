@@ -72,4 +72,21 @@ struct FinalReviewFixTests {
         restored.measuredAt = ["claude": at(3_600)]
         #expect(restored.evaluate(snapshots: [snap(86, at: 900)], now: at(900)).map(\.kind) == [.threshold])
     }
+
+    /// 5: another login under the same instance gets its own threshold, and no reset from the old account's cycle.
+    @Test func anotherAccountStartsItsLimitsOver() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        _ = engine.evaluate(snapshots: [snap(85, at: 0, account: "a")], now: at(0))
+        #expect(engine.evaluate(snapshots: [snap(90, at: 300, account: "b")], now: at(300)).map(\.kind) == [.threshold])
+        var low = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        _ = low.evaluate(snapshots: [snap(85, at: 0, account: "a")], now: at(0))
+        #expect(low.evaluate(snapshots: [snap(5, at: 300, reset: reset.addingTimeInterval(3_600), account: "b")], now: at(300)).isEmpty)
+        // Kept across a restart.
+        let defaults = UserDefaults(suiteName: "FinalReviewFixTests.accounts")!
+        defaults.removePersistentDomain(forName: "FinalReviewFixTests.accounts")
+        low.save(to: defaults)
+        var restored = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        restored.restore(from: defaults)
+        #expect(restored.accounts == ["claude": "b"])
+    }
 }

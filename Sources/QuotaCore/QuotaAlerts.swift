@@ -40,6 +40,8 @@ public struct QuotaAlertEngine: Sendable {
     public var forecastHandled: [String: Date] = [:]
     /// Last evaluated measurement per instance: an older one (a replayed payload) is not evaluated again.
     public var measuredAt: [String: Date] = [:]
+    /// Account last evaluated per instance: another login under the same instance starts its limits over.
+    public var accounts: [String: String] = [:]
     /// Account, unit and cap per credit line: a change starts a new baseline instead of reporting a jump.
     public var creditFingerprints: [String: String] = [:]
     /// Keys snoozed until a date (the user's "Snooze 1 hour": mutes the limit across categories).
@@ -75,7 +77,7 @@ public struct QuotaAlertEngine: Sendable {
     /// build) is dropped, so a limit it had warned about can never come back as a reset or a credit jump.
     public mutating func seed(snapshots: [UsageSnapshot], frame: AssessmentFrame? = nil, now: Date = .now) {
         warned = []; warnedCycles = [:]; snoozed = [:]; creditBaseline = [:]; creditFingerprints = [:]
-        forecastHandled = [:]; measuredAt = [:]; growthCooldown = [:]
+        forecastHandled = [:]; measuredAt = [:]; growthCooldown = [:]; accounts = [:]
         let forecast = notifyForecast
         notifyForecast = true                       // mark what is already likely or reached as handled
         _ = evaluate(snapshots: snapshots, frame: frame, now: now)
@@ -101,6 +103,15 @@ public struct QuotaAlertEngine: Sendable {
             // same payload loaded again later must not move a prediction into the horizon.
             if let last = measuredAt[snapshot.instanceID], snapshot.fetchedAt <= last { continue }
             measuredAt[snapshot.instanceID] = snapshot.fetchedAt
+            // Another account under this instance: the previous one's warnings and handled events are not its own.
+            let account = snapshot.account ?? "-"
+            if let previous = accounts[snapshot.instanceID], previous != account {
+                let prefix = snapshot.instanceID + "/"
+                warned = warned.filter { !$0.hasPrefix(prefix) }
+                warnedCycles = warnedCycles.filter { !$0.key.hasPrefix(prefix) }
+                forecastHandled = forecastHandled.filter { !$0.key.hasPrefix(prefix) }
+            }
+            accounts[snapshot.instanceID] = account
             current.insert(snapshot.instanceID)
             let title = titles[snapshot.instanceID] ?? snapshot.provider.displayName
             // The history key (as in the assessment frame): two windows sharing an id (Codex primary and secondary
@@ -279,6 +290,8 @@ extension QuotaAlertEngine {
         var measuredAt: [String: Date]
         /// Optional: state saved before the cooldown had its own map still decodes.
         var growthCooldown: [String: Date]?
+        /// Optional: state saved before accounts were kept still decodes (and is taken as the same account).
+        var accounts: [String: String]?
     }
 
     public static let stateKey = "alertState"
@@ -287,7 +300,7 @@ extension QuotaAlertEngine {
         if let data = defaults.data(forKey: Self.stateKey), let s = try? JSONDecoder().decode(Stored.self, from: data) {
             warned = s.warned; warnedCycles = s.warnedCycles; snoozed = s.snoozed; creditBaseline = s.creditBaseline
             creditFingerprints = s.creditFingerprints; forecastHandled = s.forecastHandled; measuredAt = s.measuredAt
-            growthCooldown = s.growthCooldown ?? [:]
+            growthCooldown = s.growthCooldown ?? [:]; accounts = s.accounts ?? [:]
         } else {
             warned = Set(defaults.stringArray(forKey: "warnedKeys") ?? [])
             creditBaseline = defaults.dictionary(forKey: "creditBaseline") as? [String: Double] ?? [:]
@@ -297,7 +310,7 @@ extension QuotaAlertEngine {
     public func save(to defaults: UserDefaults) {
         let s = Stored(warned: warned, warnedCycles: warnedCycles, snoozed: snoozed, creditBaseline: creditBaseline,
                        creditFingerprints: creditFingerprints, forecastHandled: forecastHandled, measuredAt: measuredAt,
-                       growthCooldown: growthCooldown)
+                       growthCooldown: growthCooldown, accounts: accounts)
         if let data = try? JSONEncoder().encode(s) { defaults.set(data, forKey: Self.stateKey) }
         defaults.set(warned.sorted(), forKey: "warnedKeys")
         defaults.set(creditBaseline, forKey: "creditBaseline")
