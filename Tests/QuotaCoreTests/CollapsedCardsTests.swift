@@ -55,7 +55,8 @@ import Testing
             let loaded = CollapsedCards.load(from: defaults)
             #expect(loaded == ["removed-account", "claude-web:gone"] as Set<String>)
             let visible = ["claude", "claude:work", "codex", "cursor"]
-            #expect(visible.filter { loaded.contains($0) }.isEmpty)
+            let matched = visible.filter { loaded.contains($0) }
+            #expect(matched.isEmpty)
         }
     }
 
@@ -102,6 +103,7 @@ import Testing
         let top = try #require(display.ranked.first)
         #expect(top.id.instanceID == "claude:gooddata-test")
         #expect(collapsed.contains(top.id.instanceID))
-        #expect(Set(frame.limits.map(\.id.instanceID)) == ["claude", "claude:gooddata-test"] as Set<String>)
+        let assessed = Set(frame.limits.map { $0.id.instanceID })
+        #expect(assessed == ["claude", "claude:gooddata-test"] as Set<String>)
     }
 }
