@@ -600,6 +600,7 @@ public struct ProviderSection: View {
             if let showDetails {
                 Button { showDetails(nil) } label: {
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        .touchTarget()
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
@@ -621,7 +622,7 @@ public struct ProviderSection: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Text(reported.map { "Main: \(Self.shortTitle($0))" } ?? "Main").font(.caption)
+            Text(reported.map { "Main: \(Self.shortTitle($0))" } ?? "Main").font(.caption).touchTarget()
         }
         .menuStyle(.button)
         .buttonStyle(.borderless)
@@ -713,6 +714,17 @@ public struct ProviderSection: View {
     /// ponytail: humanized id; keep the last seen title per source if an id ever reads badly.
     public static func sourceName(_ key: String) -> String {
         String(key.prefix { $0 != "#" }).replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
+    }
+}
+
+extension View {
+    /// The 44 pt minimum touch target on iOS (§3.4); the Mac's pointer keeps the compact control.
+    func touchTarget() -> some View {
+        #if os(iOS)
+        frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        #else
+        self
+        #endif
     }
 }
 
