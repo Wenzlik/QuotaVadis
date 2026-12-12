@@ -11,9 +11,10 @@
 #     -menuBarDisplayStyle bars -menuBarBarSources '("claude|primary","codex|primary")'
 #     -menuBarPercentPlacement inside -menuBarShowVendorIcons NO -qv.menubarStyle classic
 # Waits ~10 s, samples the new process's CPU (ps pcpu) three times a second apart and fails when the average is over
-# 40 %. Only the process this script launched (matched by its executable path, absent before launch) is quit, never
-# another running copy. Runs are serialized by a lock, so two checks never pick the same new process (or restore each
-# other's preferences).
+# 40 %. The launched process is identified by a one-off token passed as an extra launch argument
+# (-qv.launchIdleToken), so only that process is measured and quit, never another copy. Because the preferences
+# domain is restored wholesale, the check refuses to run while any app with the same bundle identifier is already
+# running (quit it first): its changes during the check would otherwise be overwritten. Runs are serialized by a lock.
 set -euo pipefail
 zmodload zsh/system
 LOCK="${TMPDIR:-/tmp}/qv-check-launch-idle.lock"
@@ -30,7 +31,10 @@ APP=${APP:A}
 EXE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
 BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")
 LIMIT=40
-pids_of_exe() { ps -axo pid=,comm= | awk -v exe="$EXE" '{ pid = $1; sub(/^ *[0-9]+ +/, ""); if ($0 == exe) print pid }'; }
+TOKEN="qv-launch-idle-$$-$RANDOM$RANDOM"
+if [[ -n $(lsappinfo find bundleid="$BID") ]]; then
+  echo "$BID is already running; quit it first (the check restores its preferences domain afterwards)" >&2; exit 2
+fi
 
 BACKUP=$(mktemp -t qv-prefs)
 had_prefs=0
@@ -46,11 +50,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-before=($(pids_of_exe))
-open -n "$APP" --args "$@"
+open -n "$APP" --args -qv.launchIdleToken "$TOKEN" "$@"
 
 for _ in {1..20}; do
-  for p in $(pids_of_exe); do (( ${before[(Ie)$p]} )) || PID=$p; done
+  PID=$(ps -axww -o pid=,args= | awk -v exe="$EXE" -v tok="$TOKEN" '{ pid = $1; sub(/^ *[0-9]+ +/, "") } index($0, exe " ") == 1 && index($0, tok) { print pid; exit }')
   [[ -n $PID ]] && break
   sleep 0.5
 done
