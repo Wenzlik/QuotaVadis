@@ -609,12 +609,13 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     }
 
     /// iOS: forecast for a window of a Mac's snapshot, from the samples `record(payloads:)` kept. Stale after the
-    /// Mac's own threshold (two missed refreshes), as its sync status says. A failed status does not pause it yet
-    /// (phase B3, see `failedReadStillForecastsUntilItsDeadline`).
+    /// Mac's own threshold (two missed refreshes), as its sync status says. A failed read has none at all, however
+    /// recent its cached snapshot (§4.1.3, `failedReadHasNoForecast`).
     public func forecast(for window: UsageWindow, snapshot: UsageSnapshot, in payload: DevicePayload,
                          now: Date = .now) -> UsageForecast? {
-        forecast(for: window, in: Self.scoped(snapshot, in: payload), now: now,
-                 staleAfter: payload.status(for: snapshot).staleAfter)
+        let status = payload.status(for: snapshot)
+        guard status.errorCode == nil else { return nil }
+        return forecast(for: window, in: Self.scoped(snapshot, in: payload), now: now, staleAfter: status.staleAfter)
     }
 
     public static var defaultURL: URL {

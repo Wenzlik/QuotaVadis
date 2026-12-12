@@ -1,0 +1,49 @@
+import Foundation
+
+/// Which limit a card shows as its main bar, and which secondary limits it shows (Docs/redesign-astra-6.3.md §3.2).
+/// Independent of view density: the same answer for every surface.
+public enum LimitSelection {
+    public struct Main: Sendable, Hashable {
+        /// The window (or capped credit line) shown as the main bar; nil without any limit.
+        public var sourceKey: String?
+        /// The saved pick when the snapshot does not report it now ("Showing Weekly · Session unavailable"). The pick
+        /// itself stays saved and wins again as soon as it returns.
+        public var unavailablePick: String?
+    }
+
+    /// The pick while reported; otherwise Automatic: the session, then the first overview window, then the first
+    /// capped budget when there are no windows.
+    public static func main(in snapshot: UsageSnapshot, pick: String?) -> Main {
+        if let pick, snapshot.windows.contains(where: { $0.id == pick }) { return Main(sourceKey: pick, unavailablePick: nil) }
+        let automatic = snapshot.windows.first { $0.kind == .session }?.id ?? snapshot.overviewWindows.first?.id
+            ?? snapshot.windows.first?.id ?? UsageHistory.creditSeries(of: snapshot).first?.credits.id
+        return Main(sourceKey: automatic, unavailablePick: pick)
+    }
+
+    /// Secondary cards: reached and likely first, then watch, then provider order; overview windows always qualify,
+    /// a minor breakdown only at watch or worse. The first `visible` are shown by default, every reached or likely one
+    /// in any case; `more` counts the rest ("+N more").
+    public static func secondary(in snapshot: UsageSnapshot, main: String?, severity: (String) -> Severity?,
+                                 visible: Int = 2) -> (shown: [String], more: Int) {
+        let overview = Set(snapshot.overviewWindows.map(\.id))
+        var seen: Set<String> = []
+        let candidates = snapshot.windows.enumerated().filter { _, window in
+            guard window.id != main, seen.insert(window.id).inserted else { return false }
+            return overview.contains(window.id) || (severity(window.id) ?? .uncertain) >= .watch
+        }
+        func group(_ id: String) -> Int {
+            switch severity(id) {
+            case .reached?, .likely?: 0
+            case .watch?: 1
+            default: 2
+            }
+        }
+        let ordered = candidates.sorted { a, b in
+            let ga = group(a.element.id), gb = group(b.element.id)
+            return ga != gb ? ga < gb : a.offset < b.offset
+        }.map(\.element.id)
+        let urgent = ordered.filter { group($0) == 0 }.count
+        let count = min(ordered.count, max(visible, urgent))
+        return (Array(ordered.prefix(count)), ordered.count - count)
+    }
+}

@@ -1,0 +1,189 @@
+import Foundation
+
+/// Ordinal state of one limit (Docs/redesign-astra-6.3.md §4.5). Orders interventions; not a likelihood.
+public enum Severity: Int, Sendable, Hashable, Comparable, Codable {
+    /// Current, but low confidence or no estimate, and no higher rule applies.
+    case uncertain
+    /// The central estimate fits, moderate or strong evidence.
+    case within
+    /// 90% used, an unconfirmed or immaterial early crossing, demand of 98% or more that still fits, or a held warning.
+    case watch
+    /// A confirmed predictive candidate: likely full well before reset.
+    case likely
+    /// Measured at or past a real cap.
+    case reached
+
+    public static func < (lhs: Severity, rhs: Severity) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// Why a limit is at Watch, for the card's cause line ("3% left", "May fill early · checking", "Close at reset").
+public enum WatchCause: String, Sendable, Hashable, Codable {
+    case headroom, checking, earlyCrossing, closeAtReset, held
+}
+
+/// One limit as measured, for the risk policy.
+public struct LimitReading: Sendable, Hashable {
+    public var used: Double
+    public var measuredAt: Date
+    public var start: Date?
+    public var reset: Date?
+    public var staleAt: Date
+    /// The last read failed; the reading is the cached one.
+    public var failed: Bool
+    /// A real cap: measured 100% is "Reached" (not for an explanatory breakdown).
+    public var isCap: Bool
+
+    public init(used: Double, measuredAt: Date, start: Date?, reset: Date?, staleAt: Date, failed: Bool = false, isCap: Bool = true) {
+        self.used = used; self.measuredAt = measuredAt; self.start = start; self.reset = reset
+        self.staleAt = staleAt; self.failed = failed; self.isCap = isCap
+    }
+}
+
+/// What the policy remembers about one limit between measurements: the current candidate run and a confirmed
+/// warning's hold. Advanced only by `RiskPolicy.decide` on a new measurement, never by viewing.
+public struct RiskState: Codable, Sendable, Hashable {
+    /// Reset of the cycle this state belongs to; a different cycle starts from scratch.
+    public var cycleReset: Date?
+    /// Measurement time of the last decision, so a replay of the same measurement cannot advance anything.
+    public var decidedAt: Date?
+    public var severity: Severity?
+    public var reason: PauseReason?
+    public var cause: WatchCause?
+    /// First and latest qualifying candidate of the run in progress.
+    public var candidateSince: Date?
+    public var lastCandidateAt: Date?
+    /// When the latest candidate's estimate expired; an observation after it starts a new run.
+    public var candidateValidUntil: Date?
+    public var lastCandidateImminent = false
+    /// A warning was confirmed; Watch is held until two non-candidates at least 5 min apart.
+    public var confirmed = false
+    public var releaseSince: Date?
+
+    public init() {}
+
+    mutating func endRun() {
+        candidateSince = nil; lastCandidateAt = nil; candidateValidUntil = nil; lastCandidateImminent = false
+    }
+}
+
+/// The decision for one measurement.
+public struct RiskDecision: Sendable, Hashable {
+    /// nil: outside live ranking (failed, stale, past reset), see `reason`.
+    public var severity: Severity?
+    public var reason: PauseReason?
+    public var cause: WatchCause?
+    public var state: RiskState
+}
+
+/// §4.5: entry rules, confirmation, recovery and expiry. Pure; the caller persists `RiskDecision.state`.
+public enum RiskPolicy {
+    /// Decides a measurement. A failed or stale reading never carries a prediction; a measurement not newer than
+    /// the last one decided returns that decision unchanged.
+    public static func decide(_ reading: LimitReading, evidence: Evidence?, previous: RiskState?,
+                              policy: ForecastPolicy = .current) -> RiskDecision {
+        var state = previous ?? RiskState()
+        let t = reading.measuredAt
+        // A different cycle: nothing carries over (no hold, no run).
+        if let old = state.cycleReset, let reset = reading.reset, abs(old.timeIntervalSince(reset)) > 120 { state = RiskState() }
+        if reading.reset != nil { state.cycleReset = reading.reset }
+
+        func paused(_ reason: PauseReason) -> RiskDecision {
+            state.endRun()
+            state.confirmed = false
+            state.releaseSince = nil
+            state.severity = nil; state.reason = reason; state.cause = nil
+            return RiskDecision(severity: nil, reason: reason, cause: nil, state: state)
+        }
+        // A failure interrupts and pauses, even for the cached measurement already decided; that measurement served
+        // again as fresh is decided anew, from an empty run.
+        if reading.failed { state.decidedAt = nil; return paused(.failed) }
+        if let decided = state.decidedAt, t <= decided {
+            return RiskDecision(severity: state.severity, reason: state.reason, cause: state.cause, state: state)
+        }
+        state.decidedAt = t
+        guard reading.used.isFinite, reading.used >= 0 else { return paused(.incompatible) }
+        if t >= reading.staleAt { return paused(.stale) }
+        if let reset = reading.reset, reset <= t { return paused(.awaitingReset) }
+
+        func finish(_ severity: Severity, _ reason: PauseReason? = nil, _ cause: WatchCause? = nil) -> RiskDecision {
+            state.severity = severity; state.reason = reason; state.cause = cause
+            return RiskDecision(severity: severity, reason: reason, cause: cause, state: state)
+        }
+        if reading.isCap, reading.used >= 100 {
+            state.endRun()
+            return finish(.reached)
+        }
+
+        let estimate = evidence?.estimate
+        let confidence = evidence?.confidence
+        let credible = confidence.map { $0 >= .moderate } ?? false
+        var candidate = false, imminent = false
+        if credible, let evidence, let crossing = estimate?.crossing, let reset = reading.reset {
+            let length = reading.start.map { reset.timeIntervalSince($0) } ?? 0
+            let material = min(7_200, max(300, 0.03 * length))
+            candidate = reset.timeIntervalSince(crossing) >= material && !evidence.jumpCapsSeverity
+            if length > 86_400 {
+                let baselineEarly = evidence.baselineCrossing.map { reset.timeIntervalSince($0) >= material } ?? false
+                let closeAndHigh = crossing.timeIntervalSince(t) <= 7_200 && reading.used >= 90
+                candidate = candidate && (baselineEarly || closeAndHigh)
+            }
+            imminent = candidate && reading.used >= 95 && confidence == .strong && crossing.timeIntervalSince(t) <= 600
+        }
+
+        if candidate {
+            state.releaseSince = nil
+            let continues = state.candidateSince != nil
+                && (state.lastCandidateAt.map { t.timeIntervalSince($0) <= policy.maxRecentGap } ?? false)
+                && (state.candidateValidUntil.map { t <= $0 } ?? false)
+            let required: TimeInterval = continues && imminent && state.lastCandidateImminent ? 120 : 300
+            if !continues { state.candidateSince = t }
+            state.lastCandidateAt = t
+            state.candidateValidUntil = estimate?.validUntil
+            state.lastCandidateImminent = imminent
+            if continues, let since = state.candidateSince, t.timeIntervalSince(since) >= required {
+                state.confirmed = true
+                return finish(.likely)
+            }
+            return finish(.watch, nil, .checking)
+        }
+
+        state.endRun()
+        // The table without a candidate.
+        var severity: Severity
+        var cause: WatchCause?
+        let reason = evidence?.reason
+        if reading.used >= 90 { severity = .watch; cause = .headroom }
+        else if credible, estimate?.crossing != nil { severity = .watch; cause = .earlyCrossing }
+        else if credible, let estimate, estimate.projectedPercent >= 98 { severity = .watch; cause = .closeAtReset }
+        else if credible, estimate != nil { severity = .within }
+        else { severity = .uncertain }
+        // Recovery: red clears at once; a confirmed warning holds Watch until two non-candidates 5 min apart.
+        if state.confirmed {
+            let lost = !credible || estimate == nil
+            if lost {
+                state.confirmed = false; state.releaseSince = nil
+            } else if let since = state.releaseSince, t.timeIntervalSince(since) >= 300 {
+                state.confirmed = false; state.releaseSince = nil
+            } else {
+                if state.releaseSince == nil { state.releaseSince = t }
+                if severity < .watch { severity = .watch; cause = .held }
+            }
+        }
+        return finish(severity, severity == .watch || severity == .within ? nil : reason, cause)
+    }
+
+    /// The decision as it stands at `now` (§4.1.4): stale, past reset or failed leaves live ranking; an expired
+    /// estimate no longer counts as predicted risk. Measured headroom and reached hold until stale or reset.
+    public static func effective(_ decision: RiskDecision, reading: LimitReading, estimate: Projection?, now: Date)
+        -> (severity: Severity?, reason: PauseReason?, cause: WatchCause?) {
+        if reading.failed { return (nil, .failed, nil) }
+        if now >= reading.staleAt { return (nil, .stale, nil) }
+        if let reset = reading.reset, now >= reset { return (nil, .awaitingReset, nil) }
+        guard let severity = decision.severity else { return (nil, decision.reason, nil) }
+        if severity == .reached { return (severity, nil, nil) }
+        if let estimate, now >= estimate.validUntil {
+            return reading.used >= 90 ? (.watch, nil, .headroom) : (.uncertain, .expired, nil)
+        }
+        return (severity, decision.reason, decision.cause)
+    }
+}

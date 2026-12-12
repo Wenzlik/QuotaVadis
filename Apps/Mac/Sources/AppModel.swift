@@ -616,13 +616,25 @@ final class AppModel {
     }
 
     func forecast(instanceID: String, window: UsageWindow, now: Date = .now) -> UsageForecast? {
+        // A failed read has no forecast, however recent its cached snapshot (§4.1.3): its status is stale at once.
+        // Until phase C draws the paused state, the card falls back to the usage-level colours meanwhile.
+        if case .failed = states[instanceID] { return nil }
         let snapshot = states[instanceID]?.snapshot
         // Stale = the measurement's own deadline, the same one the sync status, widgets and the phone use.
-        // ponytail: a failed read keeps forecasting its cached snapshot until that deadline, although the status is
-        // stale at once. Pausing it here would drop the card to 50/80 usage colours; phase B3 (RiskPolicy) pauses
-        // estimates on failure together with that. Pinned by `failedReadStillForecastsUntilItsDeadline`.
         return measurements.forecast(for: window, in: snapshot, instanceID: instanceID, now: now,
                                      staleAfter: ProviderSyncStatus.staleAfter(refreshInterval: measurementInterval(for: instanceID)))
+    }
+
+    /// Every shown instance's current measurement for `MeasurementCoordinator`'s assessment, with its frozen deadline.
+    private func assessmentInputs() -> [MeasurementInput] {
+        visibleInstances.compactMap { instance in
+            guard let state = states[instance.id], let snapshot = state.snapshot else { return nil }
+            var failed = false
+            if case .failed = state { failed = true }
+            return MeasurementInput(snapshot: snapshot, name: title(for: instance), failed: failed,
+                                    staleAt: MeasurementPolicy.staleAt(measuredAt: snapshot.fetchedAt,
+                                                                       interval: measurementInterval(for: instance.id)))
+        }
     }
 
     /// The interval behind an instance's current measurement deadline: frozen at acquisition, or for a measurement
@@ -723,8 +735,6 @@ final class AppModel {
         let result = await service.refresh(enabled: enabledProviders) { [weak self] id, state in
             await self?.received(id: id, state: state, logins: logins)
         }.filter { loginGenerations.accepts($0.key, since: logins) }
-        // History takes each measurement once, at its own time (see `MeasurementCoordinator`).
-        measurements.accept(result.values)
         // claude-web rows were held back in `pendingWebStates` while streaming (see `received`) precisely so
         // they land already deduped, in the same tick as this cleanup — never shown then yanked a moment later.
         for (id, state) in pendingWebStates { states[id] = state }
@@ -744,6 +754,8 @@ final class AppModel {
         let decision = upcomingRefreshDecision()
         for (id, state) in result { freezeInterval(id: id, state: state, upcomingDelay: decision.delay) }
         measurementIntervals = measurementIntervals.filter { states[$0.key] != nil }
+        // History takes each measurement once, at its own time; the assessment (when on) uses the deadlines just frozen.
+        measurements.accept(result.values) { assessmentInputs() }
         updateWidgets()
         lastRefresh = .now
         notifyIfNeeded()

@@ -575,6 +575,16 @@ struct IntendedForecastTests {
         #expect(try #require(quiet.pace(now: F.grokMeasured, calendar: F.calendar)).evenLabel == "31 pts below even")
     }
 
-    @Test(.disabled("Phase B3: needs the risk policy's expiry; enabled there"))
-    func staleHundredIsLastMeasuredNotLive() {}
+    /// A 100% reading is "reached" only while current; stale, it is the last measurement, outside live ranking.
+    @Test func staleHundredIsLastMeasuredNotLive() throws {
+        let full = UsageWindow(id: "s", kind: .session, title: "Session", usedPercent: 100, resetsAt: F.sessionReset)
+        let measured = F.sessionReset.addingTimeInterval(-3 * 3_600)
+        let frame = AssessmentEngine.ingest([AssessmentTestKit.input(full, at: measured)], deviceID: "mac",
+                                            history: UsageHistory(), previous: [:], calendar: F.calendar)
+        #expect(frame.display(at: measured.addingTimeInterval(60)).ranked.first?.severity == .reached)
+        let later = frame.display(at: measured.addingTimeInterval(7_200))
+        #expect(later.ranked.isEmpty)
+        #expect(later.unavailable.first?.reason == .stale)
+        #expect(later.unavailable.first?.limit.used == 100)
+    }
 }

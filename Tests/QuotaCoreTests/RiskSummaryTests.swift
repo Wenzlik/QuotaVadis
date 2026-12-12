@@ -263,43 +263,439 @@ struct CurrentRiskCharacterizationTests {
     }
 }
 
-/// Phase A1 · intended behaviour, NOT enforced yet (Docs/redesign-astra-6.3.md §4.5). Phase B3 (RiskPolicy,
-/// AssessmentFrame) enables these, or replaces them on the new API, in the PR that implements the rule.
-@Suite(.disabled("Intended phase B3 behaviour; documented in Docs/redesign-astra-6.3.md §4.5 and not implemented yet"))
+/// Rules of Docs/redesign-astra-6.3.md §4.5 on the new API since phase B3 (`AssessmentEngine`, `RiskPolicy`,
+/// `DisplayFrame`). The legacy `RiskItem`/`RiskSummary` keep today's behaviour (see `CurrentRiskCharacterizationTests`).
 struct IntendedRiskTests {
     private typealias F = AssessmentFixtures
 
     @Test func burstAloneNeverCountsAtRisk() throws {
-        let snapshot = UsageSnapshot(provider: .cursor, account: nil, plan: nil, windows: [F.grokWindow()],
-                                     fetchedAt: F.grokMeasured, deviceName: "test")
-        let items = RiskItem.items(for: snapshot, name: "Cursor", now: F.grokMeasured) { _ in F.grokBurst.forecast() }
-        let summary = try #require(RiskSummary(items: items))
-        #expect(summary.atRiskCount == 0)
+        let frame = AssessmentTestKit.frame(F.grokBurst, provider: .cursor, name: "Cursor")
+        let display = frame.display(at: F.grokMeasured)
+        #expect(display.urgentCount == 0)
+        #expect(display.ranked.first?.severity == .uncertain)
     }
 
     @Test func watchIsNotOnTrack() throws {
-        let watch = RiskItem(title: "Watch", usedPercent: 92, resetsAt: F.grokReset, risk: .watch)
-        let summary = try #require(RiskSummary(items: [watch]))
-        #expect(!summary.allOnTrack)
+        let display = AssessmentTestKit.display([AssessmentTestKit.entry("a", used: 92, severity: .watch)])
+        #expect(!display.allClear)
+        #expect(display.headline == .watch)
     }
 
-    @Test func missingEvidenceDoesNotRecolour() {
-        #expect(UsageForecast.Risk(usedPercent: 81, forecast: nil) < .atRisk)
+    @Test func missingEvidenceDoesNotRecolour() throws {
+        let model = UsageWindow(id: "m", kind: .model, title: "Model", usedPercent: 81, resetsAt: F.grokReset)
+        let frame = AssessmentEngine.ingest([AssessmentTestKit.input(model, at: F.grokMeasured)], deviceID: "mac",
+                                            history: UsageHistory(), previous: [:], calendar: F.calendar)
+        let entry = try #require(frame.display(at: F.grokMeasured).ranked.first)
+        #expect(try #require(entry.severity) < .watch)
     }
 
     @Test func staleReadingIsOutsideLiveRanking() throws {
-        let snapshot = UsageSnapshot(provider: .claude, account: nil, plan: nil, windows: [
-            UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 90, resetsAt: F.sessionReset),
-        ], fetchedAt: F.sessionMeasured.addingTimeInterval(-7_200), deviceName: "test")
-        let items = RiskItem.items(for: snapshot, name: "Claude Code", now: F.sessionMeasured) { _ in nil }
-        let summary = try #require(RiskSummary(items: items))
-        #expect(summary.atRiskCount == 0)
+        let measured = F.sessionMeasured.addingTimeInterval(-7_200)
+        let window = UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 90, resetsAt: F.sessionReset)
+        let frame = AssessmentEngine.ingest([AssessmentTestKit.input(window, at: measured)], deviceID: "mac",
+                                            history: UsageHistory(), previous: [:], calendar: F.calendar)
+        let display = frame.display(at: F.sessionMeasured)
+        #expect(display.urgentCount == 0)
+        #expect(display.ranked.isEmpty)
+        #expect(display.unavailable.first?.reason == .stale)
+        #expect(display.headline == .checkReadings)
     }
 
     @Test func tieBrokenByStableIdentity() throws {
-        let a = RiskItem(title: "A", usedPercent: 40, resetsAt: F.grokReset, risk: .watch)
-        let b = RiskItem(title: "B", usedPercent: 40, resetsAt: F.grokReset, risk: .watch)
-        let summary = try #require(RiskSummary(items: [b, a]))
-        #expect(summary.top.title == "A")
+        let a = AssessmentTestKit.entry("A", used: 40, severity: .watch)
+        let b = AssessmentTestKit.entry("B", used: 40, severity: .watch)
+        #expect(AssessmentTestKit.display([b, a]).ranked.first?.limit.id.sourceID == "A")
+        #expect(AssessmentTestKit.display([a, b]).ranked.first?.limit.id.sourceID == "A")
+    }
+}
+
+/// Builders for assessment tests: frames from fixture timelines, and limits with a given decision.
+enum AssessmentTestKit {
+    typealias F = AssessmentFixtures
+
+    static func input(_ window: UsageWindow, at date: Date, provider: ProviderID = .claude, instanceID: String? = nil,
+                      name: String = "Claude Code", failed: Bool = false, staleAfter: TimeInterval = 900) -> MeasurementInput {
+        MeasurementInput(snapshot: UsageSnapshot(provider: provider, instanceID: instanceID, account: nil, plan: nil, windows: [window],
+                                                 fetchedAt: date, deviceName: "test"),
+                         name: name, failed: failed, staleAt: date.addingTimeInterval(staleAfter))
+    }
+
+    /// The history a host would have kept for a timeline, up to (not including) its measurement.
+    static func history(_ timeline: AssessmentFixtures.Timeline, provider: ProviderID, instanceID: String? = nil) -> UsageHistory {
+        var history = UsageHistory()
+        for sample in timeline.samples where sample.at < timeline.measuredAt {
+            var window = timeline.window
+            window.usedPercent = sample.percent
+            history.record(UsageSnapshot(provider: provider, instanceID: instanceID, account: nil, plan: nil, windows: [window],
+                                         fetchedAt: sample.at, deviceName: "test"), at: sample.at)
+        }
+        return history
+    }
+
+    static func frame(_ timeline: AssessmentFixtures.Timeline, provider: ProviderID, name: String,
+                      previous: [LimitID: RiskState] = [:]) -> AssessmentFrame {
+        AssessmentEngine.ingest([input(timeline.window, at: timeline.measuredAt, provider: provider, name: name)], deviceID: "mac",
+                                history: history(timeline, provider: provider), previous: previous, calendar: F.calendar)
+    }
+
+    static let now = AssessmentFixtures.grokMeasured
+
+    static func evidence(crossing: Date?, projected: Double = 120, confidence: Confidence = .strong,
+                         validUntil: Date? = nil, baselineCrossing: Date? = nil, jumpCaps: Bool = false) -> Evidence {
+        Evidence(baselinePerHour: 1, recentPerHour: 1, recentSpan: 3_600, sampleCount: 13, recentWeight: 0.6,
+                 confidence: confidence, reason: nil, risingIntervals: 12,
+                 estimate: Projection(projectedPercent: projected, crossing: crossing,
+                                      validUntil: validUntil ?? crossing ?? .distantFuture),
+                 scenario: nil, baselineCrossing: baselineCrossing, jumpCapsSeverity: jumpCaps)
+    }
+
+    /// A limit with a fixed decision, for ranking and counting.
+    static func entry(_ source: String, used: Double, severity: Severity?, crossing: Date? = nil, reset: Date? = F.grokReset,
+                      reason: PauseReason? = nil, breakdown: Bool = false, staleAt: Date = .distantFuture) -> LimitAssessment {
+        var state = RiskState()
+        state.severity = severity
+        let reading = LimitReading(used: used, measuredAt: now, start: nil, reset: reset, staleAt: staleAt)
+        return LimitAssessment(id: LimitID(deviceID: "mac", instanceID: "i", sourceID: source), provider: .claude,
+                               title: source, sourceKey: source, kind: .window, isBreakdown: breakdown, reading: reading, pace: nil,
+                               evidence: crossing.map { evidence(crossing: $0) },
+                               decision: RiskDecision(severity: severity, reason: reason, cause: nil, state: state))
+    }
+
+    static func display(_ limits: [LimitAssessment], at date: Date = now) -> DisplayFrame {
+        AssessmentFrame(limits: limits, states: [:]).display(at: date)
+    }
+}
+
+/// Phase B3 · persistence, confirmation, recovery and expiry of the risk policy (§4.5), and the frame's ranking,
+/// counts and placement.
+struct RiskPolicyTests {
+    private typealias F = AssessmentFixtures
+    private typealias K = AssessmentTestKit
+    private let t = AssessmentFixtures.date(2026, 12, 13, 1, 0)
+    private var reset: Date { t.addingTimeInterval(3_600) }
+
+    private func reading(_ used: Double, at offset: TimeInterval, reset: Date? = nil, failed: Bool = false) -> LimitReading {
+        let r = reset ?? self.reset
+        return LimitReading(used: used, measuredAt: t.addingTimeInterval(offset), start: r.addingTimeInterval(-18_000), reset: r,
+                            staleAt: t.addingTimeInterval(offset + 900), failed: failed)
+    }
+
+    /// A candidate crossing 40 min after `offset`, valid 15 min.
+    private func candidate(at offset: TimeInterval, confidence: Confidence = .strong, validFor: TimeInterval = 900) -> Evidence {
+        K.evidence(crossing: t.addingTimeInterval(offset + 1_200), confidence: confidence, validUntil: t.addingTimeInterval(offset + validFor))
+    }
+
+    private let fits = AssessmentTestKit.evidence(crossing: nil, projected: 80)
+
+    // MARK: §4.6 session replay
+
+    @Test func sessionIsWatchFirstAndLikelyOnceConfirmed() throws {
+        let staleAfter: TimeInterval = 900
+        let earlier = F.sessionRise.reading(at: F.sessionEarlier)
+        func decide(_ timeline: AssessmentFixtures.Timeline, previous: RiskState?) throws -> RiskDecision {
+            let window = timeline.window
+            let reading = LimitReading(used: window.usedPercent, measuredAt: timeline.measuredAt,
+                                       start: window.windowStart(calendar: F.calendar), reset: window.resetsAt,
+                                       staleAt: timeline.measuredAt.addingTimeInterval(staleAfter))
+            return RiskPolicy.decide(reading, evidence: timeline.evidence(staleAt: reading.staleAt), previous: previous)
+        }
+        let first = try decide(earlier, previous: nil)
+        #expect(first.severity == .watch)
+        #expect(first.cause == .checking)
+        let confirmed = try decide(F.sessionRise, previous: first.state)
+        #expect(confirmed.severity == .likely)                       // F.Intended.Session.severity
+        let freshOnly = try decide(F.sessionRise, previous: nil)
+        #expect(freshOnly.severity == .watch)                        // F.Intended.Session.freshOnlySeverity
+        // Through the engine: the frame of 01:03 after the one of 00:58.
+        let before = K.frame(earlier, provider: .claude, name: "Claude Code")
+        let after = K.frame(F.sessionRise, provider: .claude, name: "Claude Code", previous: before.states)
+        let top = try #require(after.display(at: F.sessionMeasured).ranked.first)
+        #expect(top.severity == .likely)
+        #expect(abs(try #require(top.crossing).timeIntervalSince(F.Intended.Session.likelyFull)) < 10)
+        #expect(after.display(at: F.sessionMeasured).headline == .mostAtRisk)
+    }
+
+    @Test func grokBurstScoresUncertain() throws {
+        let frame = K.frame(F.grokBurst, provider: .cursor, name: "Cursor")
+        let limit = try #require(frame.limits.first)
+        #expect(limit.decision.severity == .uncertain)              // F.Intended.Grok.severity
+        #expect(limit.evidence?.confidence == .low)
+        #expect(limit.title == "Cursor · Grok Bot")
+        #expect(limit.pace.map { abs($0.expectedPercent - F.Intended.Grok.expectedPercent) < 0.05 } == true)
+    }
+
+    // MARK: Persistence and confirmation
+
+    @Test func confirmationNeedsFiveMinutesOfCandidates() {
+        let a = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0), previous: nil)
+        let b = RiskPolicy.decide(reading(82, at: 120), evidence: candidate(at: 120), previous: a.state)
+        let c = RiskPolicy.decide(reading(84, at: 300), evidence: candidate(at: 300), previous: b.state)
+        #expect(a.severity == .watch && a.cause == .checking)
+        #expect(b.severity == .watch)
+        #expect(c.severity == .likely)
+        // Staying a candidate stays likely.
+        #expect(RiskPolicy.decide(reading(85, at: 600), evidence: candidate(at: 600), previous: c.state).severity == .likely)
+    }
+
+    @Test func aGapExpiryOrNonCandidateStartsOver() {
+        let a = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0, validFor: 3_600), previous: nil)
+        // More than 30 min between observations.
+        #expect(RiskPolicy.decide(reading(82, at: 2_400), evidence: candidate(at: 2_400), previous: a.state).severity == .watch)
+        // The first candidate's estimate expired before the next observation.
+        let short = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0, validFor: 180), previous: nil)
+        #expect(RiskPolicy.decide(reading(82, at: 300), evidence: candidate(at: 300), previous: short.state).severity == .watch)
+        // A non-candidate in between.
+        let fit = RiskPolicy.decide(reading(81, at: 180), evidence: fits, previous: a.state)
+        #expect(fit.severity == .within)
+        #expect(RiskPolicy.decide(reading(82, at: 360), evidence: candidate(at: 360), previous: fit.state).severity == .watch)
+        // A failure in between.
+        let failed = RiskPolicy.decide(reading(81, at: 180, failed: true), evidence: nil, previous: a.state)
+        #expect(failed.severity == nil && failed.reason == .failed)
+        #expect(RiskPolicy.decide(reading(82, at: 360), evidence: candidate(at: 360), previous: failed.state).severity == .watch)
+    }
+
+    /// u ≥ 95, strong, full within 10 min: two qualifying observations 2 min apart confirm.
+    @Test func imminentCaseConfirmsAfterTwoMinutes() {
+        func soon(_ offset: TimeInterval) -> Evidence {
+            K.evidence(crossing: t.addingTimeInterval(offset + 300), validUntil: t.addingTimeInterval(offset + 300))
+        }
+        let a = RiskPolicy.decide(reading(96, at: 0), evidence: soon(0), previous: nil)
+        let b = RiskPolicy.decide(reading(97.5, at: 120), evidence: soon(120), previous: a.state)
+        #expect(a.severity == .watch)
+        #expect(b.severity == .likely)
+        // Not imminent (moderate evidence): the full five minutes.
+        let m = RiskPolicy.decide(reading(96, at: 0), evidence: K.evidence(crossing: t.addingTimeInterval(300), confidence: .moderate),
+                                  previous: nil)
+        let n = RiskPolicy.decide(reading(97.5, at: 120), evidence: K.evidence(crossing: t.addingTimeInterval(420), confidence: .moderate),
+                                  previous: m.state)
+        #expect(n.severity == .watch)
+    }
+
+    /// A replay of the same measurement, or viewing it later, never advances confirmation.
+    @Test func replayNeverConfirms() {
+        let a = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0), previous: nil)
+        let replay = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0), previous: a.state)
+        #expect(replay == a)
+        let display = RiskPolicy.effective(a, reading: reading(80, at: 0), estimate: candidate(at: 0).estimate,
+                                           now: t.addingTimeInterval(600))
+        #expect(display.severity == .watch)
+        #expect(replay.state == a.state)
+    }
+
+    // MARK: Recovery and hysteresis
+
+    @Test func confirmedWarningHoldsWatchUntilTwoNonCandidatesFiveMinutesApart() {
+        let a = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0), previous: nil)
+        let likely = RiskPolicy.decide(reading(82, at: 300), evidence: candidate(at: 300), previous: a.state)
+        #expect(likely.severity == .likely)
+        let first = RiskPolicy.decide(reading(82, at: 600), evidence: fits, previous: likely.state)
+        #expect(first.severity == .watch && first.cause == .held)      // red cleared at once, Watch held
+        let tooSoon = RiskPolicy.decide(reading(82, at: 720), evidence: fits, previous: first.state)
+        #expect(tooSoon.severity == .watch)
+        let released = RiskPolicy.decide(reading(82, at: 900), evidence: fits, previous: tooSoon.state)
+        #expect(released.severity == .within)
+        // A candidate in between must be confirmed again, and restarts the release.
+        let again = RiskPolicy.decide(reading(83, at: 720), evidence: candidate(at: 720), previous: first.state)
+        #expect(again.severity == .watch && again.cause == .checking)
+        let afterAgain = RiskPolicy.decide(reading(83, at: 900), evidence: fits, previous: again.state)
+        #expect(afterAgain.severity == .watch)
+    }
+
+    @Test func lostConfidenceOrNewCycleClearsAtOnce() {
+        let a = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0), previous: nil)
+        let likely = RiskPolicy.decide(reading(82, at: 300), evidence: candidate(at: 300), previous: a.state)
+        let lost = RiskPolicy.decide(reading(82, at: 600), evidence: K.evidence(crossing: nil, projected: 80, confidence: .low),
+                                     previous: likely.state)
+        #expect(lost.severity == .uncertain)
+        let nextCycle = reset.addingTimeInterval(18_000)
+        let rolled = RiskPolicy.decide(reading(2, at: 600, reset: nextCycle), evidence: fits, previous: likely.state)
+        #expect(rolled.severity == .within)
+        #expect(!rolled.state.confirmed)
+    }
+
+    // MARK: Candidate rule
+
+    @Test func longWindowsAndSingleJumpsNeedMoreThanACrossing() {
+        let weekReset = t.addingTimeInterval(4 * 86_400)
+        let week = LimitReading(used: 31, measuredAt: t, start: weekReset.addingTimeInterval(-604_800), reset: weekReset,
+                                staleAt: t.addingTimeInterval(900))
+        let early = t.addingTimeInterval(86_400)
+        // A central crossing a day early, but the baseline alone fits and it is not close and high: Watch.
+        let blendedOnly = RiskPolicy.decide(week, evidence: K.evidence(crossing: early), previous: nil)
+        #expect(blendedOnly.severity == .watch && blendedOnly.cause == .earlyCrossing)
+        #expect(blendedOnly.state.candidateSince == nil)
+        // The baseline alone crosses materially early too: a candidate.
+        let both = RiskPolicy.decide(week, evidence: K.evidence(crossing: early, baselineCrossing: early), previous: nil)
+        #expect(both.cause == .checking)
+        // One jump whose baseline before it fit: Watch at most, never a candidate.
+        let jump = RiskPolicy.decide(reading(80, at: 0), evidence: K.evidence(crossing: t.addingTimeInterval(1_200), jumpCaps: true),
+                                     previous: nil)
+        #expect(jump.severity == .watch && jump.cause == .earlyCrossing)
+        // An immaterial gap: crossing 4 min before the session reset.
+        let late = RiskPolicy.decide(reading(80, at: 0), evidence: K.evidence(crossing: reset.addingTimeInterval(-240)), previous: nil)
+        #expect(late.cause == .earlyCrossing)
+    }
+
+    @Test func tableBelowCandidates() {
+        #expect(RiskPolicy.decide(reading(91, at: 0), evidence: fits, previous: nil).cause == .headroom)
+        #expect(RiskPolicy.decide(reading(91, at: 0), evidence: nil, previous: nil).severity == .watch)
+        #expect(RiskPolicy.decide(reading(60, at: 0), evidence: K.evidence(crossing: nil, projected: 98.5), previous: nil).cause == .closeAtReset)
+        #expect(RiskPolicy.decide(reading(60, at: 0), evidence: fits, previous: nil).severity == .within)
+        #expect(RiskPolicy.decide(reading(60, at: 0), evidence: K.evidence(crossing: nil, projected: 99, confidence: .low),
+                                  previous: nil).severity == .uncertain)
+        #expect(RiskPolicy.decide(reading(100, at: 0), evidence: nil, previous: nil).severity == .reached)
+        #expect(RiskPolicy.decide(reading(50, at: 0, reset: t), evidence: nil, previous: nil).reason == .awaitingReset)
+    }
+
+    // MARK: Expiry at display time
+
+    @Test func expiryAndStalenessAtDisplay() {
+        let r = reading(80, at: 0)
+        let c = candidate(at: 0)
+        let a = RiskPolicy.decide(r, evidence: c, previous: nil)
+        #expect(RiskPolicy.effective(a, reading: r, estimate: c.estimate, now: t.addingTimeInterval(899)).severity == .watch)
+        let expired = RiskPolicy.effective(a, reading: r, estimate: c.estimate, now: t.addingTimeInterval(900))
+        #expect(expired.severity == nil && expired.reason == .stale)             // stale deadline == estimate expiry here
+        let long = LimitReading(used: 80, measuredAt: t, start: nil, reset: reset, staleAt: t.addingTimeInterval(3_000))
+        let lapsed = RiskPolicy.effective(a, reading: long, estimate: c.estimate, now: t.addingTimeInterval(1_000))
+        #expect(lapsed.severity == .uncertain && lapsed.reason == .expired)
+        var high = long
+        high.used = 93
+        #expect(RiskPolicy.effective(a, reading: high, estimate: c.estimate, now: t.addingTimeInterval(1_000)).cause == .headroom)
+        let full = LimitReading(used: 100, measuredAt: t, start: nil, reset: reset, staleAt: t.addingTimeInterval(900))
+        let reached = RiskPolicy.decide(full, evidence: nil, previous: nil)
+        #expect(RiskPolicy.effective(reached, reading: full, estimate: nil, now: t.addingTimeInterval(600)).severity == .reached)
+        #expect(RiskPolicy.effective(reached, reading: full, estimate: nil, now: t.addingTimeInterval(900)).reason == .stale)
+        #expect(RiskPolicy.effective(reached, reading: full, estimate: nil, now: reset).reason == .stale)
+    }
+
+    // MARK: Ranking, counts, placement
+
+    @Test func rankingOrderWithinEachState() {
+        let soon = K.now.addingTimeInterval(3_600), later = K.now.addingTimeInterval(7_200)
+        let likelyLate = K.entry("likely-late", used: 90, severity: .likely, crossing: later)
+        let likelySoon = K.entry("likely-soon", used: 40, severity: .likely, crossing: soon)
+        let reachedShort = K.entry("reached-short", used: 100, severity: .reached, reset: soon)
+        let reachedLong = K.entry("reached-long", used: 100, severity: .reached, reset: later)
+        let reachedUnknown = K.entry("reached-unknown", used: 100, severity: .reached, reset: nil)
+        let watchCrossing = K.entry("watch-crossing", used: 50, severity: .watch, crossing: later)
+        let watchHigh = K.entry("watch-high", used: 95, severity: .watch)
+        let withinHigh = K.entry("within-high", used: 60, severity: .within)
+        let withinSooner = K.entry("within-sooner", used: 50, severity: .within, reset: soon)
+        let withinUnknown = K.entry("within-unknown", used: 50, severity: .within, reset: nil)
+        let inputs = [withinUnknown, watchHigh, likelyLate, reachedUnknown, withinSooner, reachedShort, watchCrossing,
+                      likelySoon, withinHigh, reachedLong]
+        let expected = ["reached-long", "reached-short", "reached-unknown", "likely-soon", "likely-late", "watch-crossing",
+                        "watch-high", "within-high", "within-sooner", "within-unknown"]
+        #expect(K.display(inputs).ranked.map(\.limit.id.sourceID) == expected)
+        #expect(K.display(inputs.reversed()).ranked.map(\.limit.id.sourceID) == expected)
+    }
+
+    @Test func countsLabelsAndAllClear() {
+        let limits = [
+            K.entry("reached", used: 100, severity: .reached),
+            K.entry("likely", used: 70, severity: .likely, crossing: K.now.addingTimeInterval(600)),
+            K.entry("watch", used: 92, severity: .watch),                     // measured headroom, no forecast
+            K.entry("within", used: 30, severity: .within),
+            K.entry("uncertain", used: 20, severity: .uncertain),
+            K.entry("stale", used: 50, severity: .within, staleAt: K.now),
+            K.entry("minor", used: 10, severity: .within, breakdown: true),   // breakdown: not counted until likely
+        ]
+        let display = K.display(limits)
+        let c = display.counts
+        #expect([c.reached, c.likely, c.watch, c.within, c.uncertain, c.unavailable] == [1, 1, 1, 1, 1, 1])
+        #expect(display.statusLabel == "1 reached · 1 at risk · 1 watching · 2 unknown")
+        #expect(display.urgentCount == 2)
+        #expect(!display.allClear)
+        #expect(display.headline == .mostAtRisk)
+        let clear = K.display([K.entry("a", used: 30, severity: .within), K.entry("b", used: 20, severity: .within)])
+        #expect(clear.allClear)
+        #expect(clear.statusLabel == "2 within estimate")
+        #expect(clear.headline == .closestLimit)
+        // One gap is enough to withhold the all-clear.
+        #expect(!K.display([K.entry("a", used: 30, severity: .within), K.entry("b", used: 20, severity: .uncertain)]).allClear)
+        #expect(K.display([K.entry("u", used: 20, severity: .uncertain)]).headline == .checkReadings)
+    }
+
+    /// Cursor's included-usage line mirrors the plan window: one limit, however far over its cap. Balances stay out;
+    /// a real capped budget counts once.
+    @Test func mirrorsAndBalancesAreNotLimits() throws {
+        let cycleEnd = F.date(2026, 12, 30, 6, 23)
+        let cursor = UsageSnapshot(provider: .cursor, account: nil, plan: "Team", windows: [
+            UsageWindow(id: "plan", kind: .monthly, title: "Included total", usedPercent: 3, resetsAt: cycleEnd),
+            UsageWindow(id: "auto", kind: .model, title: "Auto", usedPercent: 3, resetsAt: cycleEnd, prominent: false),
+        ], credits: [
+            UsageCredits(id: "plan", title: "Included usage", used: 600, limit: 20, resetsAt: cycleEnd),
+            UsageCredits(id: "mirror", title: "Included dollars", used: 600, limit: 20, resetsAt: cycleEnd, role: .includedMirror),
+            UsageCredits(id: "balance", title: "Credits", used: 0, limit: 50, role: .balance),
+            UsageCredits(id: "on-demand", title: "On-demand spend", used: 2.1, limit: 2, resetsAt: cycleEnd, role: .cappedBudget),
+        ], fetchedAt: F.grokMeasured, deviceName: "test")
+        let frame = AssessmentEngine.ingest([MeasurementInput(snapshot: cursor, name: "Cursor", failed: false,
+                                                              staleAt: F.grokMeasured.addingTimeInterval(900))],
+                                            deviceID: "mac", history: UsageHistory(), previous: [:], calendar: F.calendar)
+        #expect(frame.limits.map(\.title) == ["Cursor · Included total", "Cursor · Auto", "Cursor · On-demand spend"])
+        let display = frame.display(at: F.grokMeasured)
+        #expect(display.ranked.map(\.limit.title) == ["Cursor · On-demand spend", "Cursor · Included total"])
+        #expect(display.counts.reached == 1)
+    }
+
+    @Test func placementTopBottomHidden() throws {
+        let display = K.display([K.entry("a", used: 100, severity: .reached), K.entry("b", used: 30, severity: .within)])
+        let bottom = try #require(display.summary(placement: .bottom))
+        let top = try #require(display.summary(placement: .top))
+        #expect(bottom.headline == top.headline && bottom.label == top.label && bottom.top == top.top)
+        #expect(display.summary(placement: .hidden) == nil)
+        #expect(display.badge(placement: .bottom) == 1)
+        #expect(display.badge(placement: .hidden) == nil)
+        // Hidden placement changes nothing about the ranking itself.
+        #expect(display.ranked.first?.severity == .reached)
+    }
+
+    @Test func truncationRanksFirst() {
+        let limits = (0..<5).map { K.entry("l\($0)", used: Double($0 * 10), severity: .within) }
+        let (shown, overflow) = K.display(limits).top(2)
+        #expect(shown.map(\.limit.id.sourceID) == ["l4", "l3"])
+        #expect(overflow == 3)
+        #expect(K.display(limits).top(9).overflow == 0)
+    }
+
+    // MARK: Selection
+
+    @Test func missingMainIsRecoveredWhenItReturns() {
+        let reset = F.grokReset
+        var cursor = UsageSnapshot(provider: .cursor, account: nil, plan: nil, windows: [
+            UsageWindow(id: "plan", kind: .monthly, title: "Included total", usedPercent: 3, resetsAt: reset),
+            F.grokWindow(),
+        ], deviceName: "test")
+        #expect(LimitSelection.main(in: cursor, pick: "grok-bot") == .init(sourceKey: "grok-bot", unavailablePick: nil))
+        cursor.windows.removeLast()                                          // the bot read failed
+        let fallback = LimitSelection.main(in: cursor, pick: "grok-bot")
+        #expect(fallback.sourceKey == "plan")
+        #expect(fallback.unavailablePick == "grok-bot")
+        cursor.windows.append(F.grokWindow())
+        #expect(LimitSelection.main(in: cursor, pick: "grok-bot").sourceKey == "grok-bot")
+        // No windows at all: the first capped budget.
+        let spendOnly = UsageSnapshot(provider: .claude, account: nil, plan: nil, windows: [],
+                                      credits: [UsageCredits(id: "extra", title: "Extra usage", used: 1, limit: 5, role: .cappedBudget)],
+                                      deviceName: "test")
+        #expect(LimitSelection.main(in: spendOnly, pick: nil).sourceKey == "extra")
+    }
+
+    @Test func secondaryCardsPutUrgentFirstAndKeepThemVisible() {
+        let reset = F.grokReset
+        let claude = UsageSnapshot(provider: .claude, account: nil, plan: nil, windows: [
+            UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 10, resetsAt: reset),
+            UsageWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 20, resetsAt: reset),
+            UsageWindow(id: "fable", kind: .model, title: "Fable", usedPercent: 0, resetsAt: reset),
+            UsageWindow(id: "sonnet", kind: .model, title: "Sonnet", usedPercent: 99, resetsAt: reset),
+            UsageWindow(id: "opus", kind: .model, title: "Opus", usedPercent: 98, resetsAt: reset, prominent: false),
+        ], deviceName: "test")
+        let severities: [String: Severity] = ["sonnet": .likely, "opus": .reached, "weekly": .within, "fable": .within]
+        let pick = LimitSelection.secondary(in: claude, main: "session", severity: { severities[$0] })
+        #expect(pick.shown == ["sonnet", "opus"])
+        #expect(pick.more == 2)
+        let quiet = LimitSelection.secondary(in: claude, main: "session", severity: { _ in .within })
+        #expect(quiet.shown == ["weekly", "fable"])
+        #expect(quiet.more == 1)                                            // the minor Opus row stays out while within
     }
 }

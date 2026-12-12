@@ -1,0 +1,279 @@
+import Foundation
+
+/// Local switch for the proposed assessment (Docs/redesign-astra-6.3.md §4–5, phases B2–B3): when on, a host runs
+/// `RateEstimator` and `RiskPolicy` on every new measurement, in memory beside today's forecast. Nothing on screen
+/// reads it before phase C; the release gate (phase E) turns it on. Never synced.
+public enum AssessmentFeature {
+    public static let candidatePolicyKey = "assessmentCandidatePolicy"
+
+    public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: candidatePolicyKey)
+    }
+}
+
+/// Identity of one limit across devices (§5.1): the publishing Mac, the provider instance and the namespaced source
+/// (a window's history key suffix, or `credit:<id>`). Ordered for deterministic ties.
+public struct LimitID: Hashable, Codable, Sendable, Comparable {
+    public var deviceID: String
+    public var instanceID: String
+    public var sourceID: String
+
+    public init(deviceID: String, instanceID: String, sourceID: String) {
+        self.deviceID = deviceID; self.instanceID = instanceID; self.sourceID = sourceID
+    }
+
+    public static func < (lhs: LimitID, rhs: LimitID) -> Bool {
+        (lhs.deviceID, lhs.instanceID, lhs.sourceID) < (rhs.deviceID, rhs.instanceID, rhs.sourceID)
+    }
+}
+
+/// One limit at one measurement: what was measured, the evidence and the decision. Immutable; `display(at:)` applies
+/// the clock.
+public struct LimitAssessment: Sendable, Hashable, Identifiable {
+    public enum Kind: Sendable, Hashable { case window, budget }
+
+    public var id: LimitID
+    public var provider: ProviderID
+    /// "Codex · Weekly".
+    public var title: String
+    /// The window id (picks, cards) or credit id this limit comes from.
+    public var sourceKey: String
+    public var kind: Kind
+    /// A breakdown the provider marks minor (Cursor Auto): ranked only once it is likely or reached.
+    public var isBreakdown: Bool
+    public var reading: LimitReading
+    /// Pace frozen at the measurement.
+    public var pace: UsagePace?
+    public var evidence: Evidence?
+    public var decision: RiskDecision
+
+    public var used: Double { reading.used }
+}
+
+/// Every limit of one host at one evaluation, plus the risk states to persist. Only `AssessmentEngine.ingest` makes
+/// one; the clock only enters through `display(at:)`.
+public struct AssessmentFrame: Sendable, Hashable {
+    public var limits: [LimitAssessment]
+    /// Next risk state per limit; the caller commits it once.
+    public var states: [LimitID: RiskState]
+
+    public init(limits: [LimitAssessment], states: [LimitID: RiskState]) {
+        self.limits = limits; self.states = states
+    }
+
+    public func display(at now: Date) -> DisplayFrame { DisplayFrame(frame: self, now: now) }
+}
+
+/// One provider instance's measurement as the engine takes it.
+public struct MeasurementInput: Sendable {
+    public var snapshot: UsageSnapshot
+    /// "Codex", "Claude Code · Work": prefixes limit titles.
+    public var name: String
+    /// The last read failed and `snapshot` is the cached one.
+    public var failed: Bool
+    public var staleAt: Date
+
+    public init(snapshot: UsageSnapshot, name: String, failed: Bool, staleAt: Date) {
+        self.snapshot = snapshot; self.name = name; self.failed = failed; self.staleAt = staleAt
+    }
+}
+
+/// Builds frames from measurements (§5.1 `ingest`). Pure: the history, previous states and calendar come in, the
+/// frame and the states to persist come out.
+public enum AssessmentEngine {
+    public static func ingest(_ inputs: [MeasurementInput], deviceID: String, history: UsageHistory,
+                              previous: [LimitID: RiskState], policy: ForecastPolicy = .current,
+                              calendar: Calendar = .current) -> AssessmentFrame {
+        var limits: [LimitAssessment] = []
+        var states: [LimitID: RiskState] = [:]
+        for input in inputs {
+            let snapshot = input.snapshot
+            let t = snapshot.fetchedAt
+            let alert = snapshot.alertWindows.isEmpty ? snapshot.windows : snapshot.alertWindows
+            for (window, key) in zip(snapshot.windows, UsageHistory.keys(for: snapshot)) {
+                let id = LimitID(deviceID: deviceID, instanceID: snapshot.instanceID,
+                                 sourceID: String(key.dropFirst(snapshot.instanceID.count + 1)))
+                let isBreakdown = !alert.contains(window)
+                let reading = LimitReading(used: window.usedPercent, measuredAt: t, start: window.windowStart(calendar: calendar),
+                                           reset: window.resetsAt, staleAt: input.staleAt, failed: input.failed, isCap: true)
+                // No estimate from a failed read or a stale one, however recent its cached data (§4.1.3).
+                let evidence = input.failed || t >= input.staleAt ? nil
+                    : RateEstimator.evidence(for: RateInput(window: window, measuredAt: t, staleAt: input.staleAt, calendar: calendar),
+                                             history: history.samples[key] ?? [], policy: policy)
+                let decision = RiskPolicy.decide(reading, evidence: evidence, previous: previous[id], policy: policy)
+                states[id] = decision.state
+                limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(window.title)",
+                                              sourceKey: window.id, kind: .window, isBreakdown: isBreakdown, reading: reading,
+                                              pace: window.pace(now: t, calendar: calendar), evidence: evidence, decision: decision))
+            }
+            for (line, percent) in UsageHistory.creditSeries(of: snapshot) where line.role == nil || line.role == .cappedBudget {
+                let id = LimitID(deviceID: deviceID, instanceID: snapshot.instanceID, sourceID: "credit:\(line.id)")
+                let reading = LimitReading(used: percent, measuredAt: t, start: nil, reset: line.resetsAt, staleAt: input.staleAt,
+                                           failed: input.failed, isCap: true)
+                let key = UsageHistory.creditKey(instanceID: snapshot.instanceID, creditID: line.id)
+                let evidence = input.failed || t >= input.staleAt ? nil
+                    : RateInput(credits: line, measuredAt: t, start: nil, staleAt: input.staleAt).flatMap {
+                        RateEstimator.evidence(for: $0, history: history.samples[key] ?? [], policy: policy)
+                    }
+                let decision = RiskPolicy.decide(reading, evidence: evidence, previous: previous[id], policy: policy)
+                states[id] = decision.state
+                limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(line.title)",
+                                              sourceKey: line.id, kind: .budget, isBreakdown: false, reading: reading,
+                                              pace: nil, evidence: evidence, decision: decision))
+            }
+        }
+        return AssessmentFrame(limits: limits, states: states)
+    }
+}
+
+/// A frame at a viewing instant: expiry applied, ranked, counted. No history writes, no confirmation.
+public struct DisplayFrame: Sendable, Hashable {
+    public struct Entry: Sendable, Hashable, Identifiable {
+        public var limit: LimitAssessment
+        /// nil: outside live ranking, see `reason`.
+        public var severity: Severity?
+        public var reason: PauseReason?
+        public var cause: WatchCause?
+        /// The central crossing while the estimate is still valid.
+        public var crossing: Date?
+        public var id: LimitID { limit.id }
+    }
+
+    public enum Headline: Sendable, Hashable {
+        /// Something reached or likely.
+        case mostAtRisk
+        case watch
+        /// Ordinary estimates only.
+        case closestLimit
+        /// Only gaps: unavailable or uncertain.
+        case checkReadings
+    }
+
+    public var now: Date
+    /// Live limits, worst first. Breakdowns appear only when likely or reached.
+    public var ranked: [Entry]
+    /// Failed, stale or past reset, by identity.
+    public var unavailable: [Entry]
+
+    init(frame: AssessmentFrame, now: Date) {
+        self.now = now
+        var live: [Entry] = [], paused: [Entry] = []
+        for limit in frame.limits {
+            let estimate = limit.evidence?.estimate
+            let effective = RiskPolicy.effective(limit.decision, reading: limit.reading, estimate: estimate, now: now)
+            let valid = estimate.map { now < $0.validUntil } ?? false
+            let entry = Entry(limit: limit, severity: effective.severity, reason: effective.reason, cause: effective.cause,
+                              crossing: valid && effective.severity != nil ? estimate?.crossing : nil)
+            guard let severity = entry.severity else {
+                if !limit.isBreakdown { paused.append(entry) }
+                continue
+            }
+            if limit.isBreakdown, severity < .likely { continue }
+            live.append(entry)
+        }
+        ranked = live.sorted(by: Self.outranks)
+        unavailable = paused.sorted { $0.id < $1.id }
+    }
+
+    /// §4.5 ranking. No clock inside: ties end on the stable identity, unknown dates sort last.
+    static func outranks(_ a: Entry, _ b: Entry) -> Bool {
+        let sa = a.severity ?? .uncertain, sb = b.severity ?? .uncertain
+        if sa != sb { return sa > sb }
+        func earlier(_ x: Date?, _ y: Date?) -> Bool? {
+            switch (x, y) {
+            case let (x?, y?): return x == y ? nil : x < y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return nil
+            }
+        }
+        switch sa {
+        case .likely:
+            if let first = earlier(a.crossing, b.crossing) { return first }
+            if a.limit.used != b.limit.used { return a.limit.used > b.limit.used }
+        case .reached:
+            // The longer known wait for reset first; unknown last.
+            switch (a.limit.reading.reset, b.limit.reading.reset) {
+            case let (x?, y?) where x != y: return x > y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: break
+            }
+        case .watch:
+            if let first = earlier(a.crossing, b.crossing) { return first }
+        default: break
+        }
+        if a.limit.used != b.limit.used { return a.limit.used > b.limit.used }
+        if let sooner = earlier(a.limit.reading.reset, b.limit.reading.reset) { return sooner }
+        return a.id < b.id
+    }
+
+    public struct Counts: Sendable, Hashable {
+        public var reached = 0, likely = 0, watch = 0, within = 0, uncertain = 0, unavailable = 0
+    }
+
+    /// Each distinct limit once: live by severity, the rest as unavailable.
+    public var counts: Counts {
+        var c = Counts()
+        for entry in ranked {
+            switch entry.severity {
+            case .reached?: c.reached += 1
+            case .likely?: c.likely += 1
+            case .watch?: c.watch += 1
+            case .within?: c.within += 1
+            case .uncertain?, nil: c.uncertain += 1
+            }
+        }
+        c.unavailable = unavailable.count
+        return c
+    }
+
+    /// iOS badge: reached plus likely.
+    public var urgentCount: Int { counts.reached + counts.likely }
+
+    /// Every applicable limit current and within its estimate.
+    public var allClear: Bool {
+        let c = counts
+        return c.within > 0 && c.reached + c.likely + c.watch + c.uncertain + c.unavailable == 0
+    }
+
+    public var headline: Headline? {
+        guard let top = ranked.first else { return unavailable.isEmpty ? nil : .checkReadings }
+        switch top.severity {
+        case .reached?, .likely?: return .mostAtRisk
+        case .watch?: return .watch
+        case .within?: return .closestLimit
+        default: return .checkReadings
+        }
+    }
+
+    /// "1 reached · 1 at risk · 2 watching · 1 unknown"; "3 within estimate" when that is all.
+    public var statusLabel: String {
+        let c = counts
+        var parts: [String] = []
+        if c.reached > 0 { parts.append("\(c.reached) reached") }
+        if c.likely > 0 { parts.append("\(c.likely) at risk") }
+        if c.watch > 0 { parts.append("\(c.watch) watching") }
+        let unknown = c.uncertain + c.unavailable
+        if unknown > 0 { parts.append("\(unknown) unknown") }
+        if parts.isEmpty { return c.within == 1 ? "1 within estimate" : "\(c.within) within estimate" }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The first `count` ranked limits and how many more there are; ranked before truncating.
+    public func top(_ count: Int) -> (shown: [Entry], overflow: Int) {
+        let shown = Array(ranked.prefix(max(0, count)))
+        return (shown, ranked.count - shown.count)
+    }
+
+    /// The summary for a placement: nil when hidden. Inline warnings and notifications do not depend on it.
+    public func summary(placement: RiskSummaryPlacement) -> (headline: Headline, top: Entry?, label: String)? {
+        guard placement != .hidden, let headline else { return nil }
+        return (headline, ranked.first, statusLabel)
+    }
+
+    /// The iOS badge for a placement: hidden removes it.
+    public func badge(placement: RiskSummaryPlacement) -> Int? {
+        placement == .hidden ? nil : urgentCount
+    }
+}

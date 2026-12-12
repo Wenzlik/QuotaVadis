@@ -19,11 +19,15 @@ public struct HistoryFile: Codable, Sendable, Hashable {
     /// Increases with every save of one host; a save not newer than what is on disk is skipped.
     public var revision: Int
     public var history: UsageHistory
+    /// Risk confirmation per limit, by cycle (§4.5 "Persist confirmation state by cycle on Mac"). Optional: absent
+    /// when the assessment is off, and never imported from the old store.
+    public var riskStates: [LimitID: RiskState]?
 
-    public init(revision: Int, history: UsageHistory) {
+    public init(revision: Int, history: UsageHistory, riskStates: [LimitID: RiskState]? = nil) {
         format = Self.currentFormat
         self.revision = revision
         self.history = history
+        self.riskStates = riskStates
     }
 }
 

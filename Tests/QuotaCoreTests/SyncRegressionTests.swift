@@ -190,11 +190,9 @@ private func snapshot(_ provider: ProviderID = .codex, at date: Date = measuredA
     #expect(legacy.samples(instanceID: "codex", windowID: "session") == [oldSample, UsageSample(at: measuredAt, percent: 40)])
 }
 
-/// Characterization, not a requirement: after a failed read the status is stale at once, but the Mac and the phone
-/// keep forecasting the cached snapshot until its time deadline, because forecasts receive only a time limit.
-/// Docs/redesign-astra-6.3.md §4.1.3 wants estimates paused on failure; phase B3 (RiskPolicy) changes this together
-/// with the usage-level fallback, and updates this test.
-@Test func failedReadStillForecastsUntilItsDeadline() {
+/// After a failed read the status is stale at once and there is no forecast at all, not even from the recent cached
+/// snapshot (Docs/redesign-astra-6.3.md §4.1.3, phase B3). The same snapshot published as fresh still forecasts.
+@Test func failedReadHasNoForecast() {
     let snap = snapshot()
     let failed = status(.failed(.network("offline"), last: snap), interval: 120)
     let payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snap], costs: [], providerStatuses: [failed])
@@ -202,8 +200,17 @@ private func snapshot(_ provider: ProviderID = .codex, at date: Date = measuredA
     #expect(payload.status(for: snap).freshness(now: oneMinute) == .stale)
     var history = UsageHistory()
     history.record(payloads: [payload])
-    #expect(history.forecast(for: snap.windows[0], snapshot: snap, in: payload, now: oneMinute) != nil)
-    #expect(history.forecast(for: snap.windows[0], snapshot: snap, in: payload, now: measuredAt.addingTimeInterval(900)) == nil)
+    #expect(history.forecast(for: snap.windows[0], snapshot: snap, in: payload, now: oneMinute) == nil)
+    #expect(history.forecast(for: snap.windows[0], snapshot: snap, in: payload, now: measuredAt) == nil)
+    let fresh = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snap], costs: [],
+                              providerStatuses: [status(.fresh(snap), interval: 120)])
+    #expect(history.forecast(for: snap.windows[0], snapshot: snap, in: fresh, now: oneMinute) != nil)
+    // The assessment pauses it too: no evidence, outside live ranking.
+    let frame = AssessmentEngine.ingest([MeasurementInput(snapshot: snap, name: "Codex", failed: true,
+                                                          staleAt: measuredAt.addingTimeInterval(900))],
+                                        deviceID: "mac", history: history, previous: [:])
+    #expect(frame.limits.allSatisfy { $0.evidence == nil && $0.decision.severity == nil && $0.decision.reason == .failed })
+    #expect(frame.display(at: oneMinute).ranked.isEmpty)
 }
 
 /// Two real acquisitions within one stored second (a manual refresh right after a timer one) with a different reading
