@@ -3,7 +3,13 @@ import Foundation
 /// Platform-neutral alert logic shared by the Mac app (after each refresh) and the iOS app (after each sync).
 /// Decides which notifications to raise by comparing the previous and the current snapshots.
 public struct QuotaAlert: Sendable, Hashable, Identifiable {
-    public enum Kind: String, Sendable { case threshold, reset, extraUsageUnexpected, extraUsageAtLimit }
+    public enum Kind: String, Sendable {
+        case threshold, reset, extraUsageUnexpected, extraUsageAtLimit
+        /// Forecast category (opt-in, §3.6): a confirmed estimate puts full usage within the next two hours.
+        case likely
+        /// Forecast category: the cap was measured reached; said instead of a prediction.
+        case reached
+    }
     public var id: String { "\(kind.rawValue)/\(key)" }
     public let kind: Kind
     /// "<instanceID>/<windowID>"
@@ -22,20 +28,35 @@ public struct QuotaAlertEngine: Sendable {
     /// Alert when paid extra usage grows — while limits are still available (you are paying although quota is
     /// left, e.g. a model outside your seat) and when it starts after a window hit 100%.
     public var notifyExtraUsage: Bool
+    /// Warn when a confirmed estimate puts full usage within `forecastHorizon`, and when a cap is reached. Off by
+    /// default (Decisions 6): only an explicit opt-in turns it on.
+    public var notifyForecast: Bool
     /// Keys currently above the threshold (already warned). Persist between runs.
     public var warned: Set<String>
+    /// Reset of the cycle each warned key was warned in: a reset is confirmed only by a new cycle (§3.6), so a
+    /// countdown reaching zero or a correction below the threshold never announces one, nor warns twice per cycle.
+    public var warnedCycles: [String: Date] = [:]
+    /// Forecast events already handled, "<key>#likely" or "<key>#reached" → cycle reset (`distantPast` if unknown).
+    public var forecastHandled: [String: Date] = [:]
+    /// Last evaluated measurement per instance: an older one (a replayed payload) is not evaluated again.
+    public var measuredAt: [String: Date] = [:]
+    /// Account, unit and cap per credit line: a change starts a new baseline instead of reporting a jump.
+    public var creditFingerprints: [String: String] = [:]
     /// Keys snoozed until a date.
     public var snoozed: [String: Date]
     /// Last seen paid amount per "<instanceID>/credit/<creditID>". Persist between runs.
     public var creditBaseline: [String: Double]
     /// Extra-usage alerts repeat at most once per hour per credit line.
     public static let extraUsageCooldown: TimeInterval = 3600
+    /// Decisions 6: a prediction is sent only when its crossing is at most two hours ahead.
+    public static let forecastHorizon: TimeInterval = 7_200
 
-    public init(warnAtPercent: Int, notifyOnReset: Bool, notifyExtraUsage: Bool = true, warned: Set<String> = [],
-                snoozed: [String: Date] = [:], creditBaseline: [String: Double] = [:]) {
+    public init(warnAtPercent: Int, notifyOnReset: Bool, notifyExtraUsage: Bool = true, notifyForecast: Bool = false,
+                warned: Set<String> = [], snoozed: [String: Date] = [:], creditBaseline: [String: Double] = [:]) {
         self.warnAtPercent = warnAtPercent
         self.notifyOnReset = notifyOnReset
         self.notifyExtraUsage = notifyExtraUsage
+        self.notifyForecast = notifyForecast
         self.warned = warned
         self.snoozed = snoozed
         self.creditBaseline = creditBaseline
@@ -47,23 +68,50 @@ public struct QuotaAlertEngine: Sendable {
 
     /// Starts over from `snapshots` without raising anything: the state another source left (another Mac, an older
     /// build) is dropped, so a limit it had warned about can never come back as a reset or a credit jump.
-    public mutating func seed(snapshots: [UsageSnapshot], now: Date = .now) {
-        warned = []; snoozed = [:]; creditBaseline = [:]
-        _ = evaluate(snapshots: snapshots, now: now)
+    public mutating func seed(snapshots: [UsageSnapshot], frame: AssessmentFrame? = nil, now: Date = .now) {
+        warned = []; warnedCycles = [:]; snoozed = [:]; creditBaseline = [:]; creditFingerprints = [:]
+        forecastHandled = [:]; measuredAt = [:]
+        let forecast = notifyForecast
+        notifyForecast = true                       // mark what is already likely or reached as handled
+        _ = evaluate(snapshots: snapshots, frame: frame, now: now)
+        notifyForecast = forecast
     }
 
-    /// `titles` maps instance id → display title ("Claude Code · GoodData").
-    public mutating func evaluate(snapshots: [UsageSnapshot], titles: [String: String] = [:], now: Date = .now) -> [QuotaAlert] {
+    /// `titles` maps instance id → display title ("Claude Code · GoodData"). `frame` (the host's assessment at `now`)
+    /// feeds the forecast category; without it only measured events are raised. Hosts evaluate even while delivery is
+    /// off, so turning notifications on never replays what happened meanwhile.
+    public mutating func evaluate(snapshots: [UsageSnapshot], titles: [String: String] = [:], frame: AssessmentFrame? = nil,
+                                  now: Date = .now) -> [QuotaAlert] {
         var alerts: [QuotaAlert] = []
         snoozed = snoozed.filter { $0.value > now }
+        var current: Set<String> = []
         for snapshot in snapshots {
+            // A replayed older measurement is not a new reading (§3.6 "distinct, current measurements only").
+            if let last = measuredAt[snapshot.instanceID], snapshot.fetchedAt < last { continue }
+            measuredAt[snapshot.instanceID] = snapshot.fetchedAt
+            current.insert(snapshot.instanceID)
             let title = titles[snapshot.instanceID] ?? snapshot.provider.displayName
             for window in snapshot.alertWindows {
                 let key = "\(snapshot.instanceID)/\(window.id)"
                 let above = window.usedPercent >= Double(warnAtPercent)
+                // A warned cycle ends only when the provider reports a later reset (2 min tolerance, as in RiskPolicy)
+                // and the old one has passed, or usage fell to near empty (an early reset). A sliding reset is no cycle.
+                if warned.contains(key), let old = warnedCycles[key], let reset = window.resetsAt {
+                    if reset.timeIntervalSince(old) > 120, now >= old.addingTimeInterval(-120) || window.usedPercent < 15 {
+                        warned.remove(key); warnedCycles[key] = nil
+                        if !above, notifyOnReset, snoozed[key] == nil {
+                            alerts.append(QuotaAlert(kind: .reset, key: key,
+                                                     title: "\(title): \(window.title) reset",
+                                                     body: "Back to \(Int(window.remainingPercent.rounded()))% available."))
+                        }
+                    } else {
+                        continue                    // same cycle: one event per threshold, a dip is a correction
+                    }
+                }
                 if above {
                     if !warned.contains(key) {
                         warned.insert(key)
+                        warnedCycles[key] = window.resetsAt
                         if snoozed[key] == nil {
                             let reset = window.resetsAt.map { " · resets \($0.formatted(.relative(presentation: .named)))" } ?? ""
                             alerts.append(QuotaAlert(kind: .threshold, key: key,
@@ -73,7 +121,8 @@ public struct QuotaAlertEngine: Sendable {
                         }
                     }
                 } else if warned.contains(key) {
-                    warned.remove(key)
+                    // Without a known cycle: today's rule, a fall to near empty is the reset.
+                    warned.remove(key); warnedCycles[key] = nil
                     // Went from above the threshold to (near) empty: the window reset.
                     if notifyOnReset, window.usedPercent < 15, snoozed[key] == nil {
                         alerts.append(QuotaAlert(kind: .reset, key: key,
@@ -84,6 +133,58 @@ public struct QuotaAlertEngine: Sendable {
             }
             alerts += extraUsageAlerts(for: snapshot, title: title, now: now)
         }
+        if notifyForecast, let frame {
+            let forecasts = forecastAlerts(frame: frame, instances: current, now: now)
+            // One notification per limit: reached, then likely, then threshold; the rest are handled with it.
+            let covered = Set(forecasts.map(\.key))
+            alerts.removeAll { $0.kind == .threshold && covered.contains($0.key) }
+            alerts += forecasts
+        }
+        return alerts
+    }
+
+    /// The alert key of an assessed limit: a window's "<instance>/<window>", a budget's "<instance>/credit/<id>", so a
+    /// snooze mutes the limit across categories.
+    static func key(of limit: LimitAssessment) -> String {
+        let source = limit.kind == .budget && limit.sourceKey.hasPrefix("credit:")
+            ? "credit/" + limit.sourceKey.dropFirst("credit:".count) : limit.sourceKey
+        return "\(limit.id.instanceID)/\(source)"
+    }
+
+    /// §3.6 forecast category, from limits of `instances` measured anew. Reached is said instead of a prediction;
+    /// likely only once confirmed (`RiskPolicy`), current, and full within the horizon. Once per cycle each.
+    private mutating func forecastAlerts(frame: AssessmentFrame, instances: Set<String>, now: Date) -> [QuotaAlert] {
+        var alerts: [QuotaAlert] = []
+        for limit in frame.limits where instances.contains(limit.id.instanceID) {
+            let entry = DisplayFrame.Entry(limit, at: now)
+            let key = Self.key(of: limit)
+            let cycle = limit.reading.reset ?? .distantPast
+            func handled(_ tag: String) -> Bool { forecastHandled["\(key)#\(tag)"].map { abs($0.timeIntervalSince(cycle)) <= 120 } ?? false }
+            func mark(_ tag: String) { forecastHandled["\(key)#\(tag)"] = cycle }
+            let resets = limit.reading.reset.map { " Resets \($0.resetLabel(now: now))." } ?? ""
+            let measured = " Measured \(limit.reading.measuredAt.formatted(date: .omitted, time: .shortened))."
+            switch entry.severity {
+            case .reached?:
+                guard !handled("reached") else { continue }
+                mark("reached"); mark("likely")
+                guard snoozed[key] == nil else { continue }
+                alerts.append(QuotaAlert(kind: .reached, key: key, title: "\(limit.title): reached",
+                                         body: "\(Int(limit.used.rounded()))% used.\(resets)\(measured)"))
+            case .likely?:
+                guard !handled("likely"), !handled("reached"), limit.evidence?.isLocal != true,
+                      let crossing = entry.crossing, crossing > now,
+                      crossing.timeIntervalSince(now) <= Self.forecastHorizon else { continue }
+                mark("likely")
+                guard snoozed[key] == nil else { continue }
+                let at = crossing.formatted(date: .omitted, time: .shortened)
+                alerts.append(QuotaAlert(kind: .likely, key: key, title: "\(limit.title): likely full",
+                                         body: "\(Int(limit.used.rounded()))% used. The estimate puts full usage at \(at).\(resets)\(measured)"))
+            default:
+                continue
+            }
+        }
+        // Old cycles' marks are dropped once their reset has passed by a day.
+        forecastHandled = forecastHandled.filter { $0.value == .distantPast || $0.value > now.addingTimeInterval(-86_400) }
         return alerts
     }
 
@@ -91,7 +192,17 @@ public struct QuotaAlertEngine: Sendable {
         var alerts: [QuotaAlert] = []
         for credit in snapshot.credits {
             let key = "\(snapshot.instanceID)/credit/\(credit.id)"
-            let previous = creditBaseline[key]
+            // Only paid spend grows into an alert: an included mirror or a balance never does (§3.6). nil (older
+            // payloads) keeps today's behaviour.
+            guard credit.role.map({ $0 == .cappedBudget || $0 == .paidMeter }) ?? true else {
+                creditBaseline[key] = nil; creditFingerprints[key] = nil
+                continue
+            }
+            // A new account, unit or cap starts a new baseline; a saved baseline without a fingerprint is kept.
+            let fingerprint = "\(snapshot.account ?? "-")|\(credit.currency)|\(credit.limit.map { "\($0)" } ?? "-")"
+            let changed = creditFingerprints[key].map { $0 != fingerprint } ?? false
+            creditFingerprints[key] = fingerprint
+            let previous = changed ? nil : creditBaseline[key]
             creditBaseline[key] = credit.used
             // First sighting only sets the baseline; a decrease is a new billing period.
             guard notifyExtraUsage, let previous, credit.used > previous + 0.005 else { continue }
@@ -102,7 +213,7 @@ public struct QuotaAlertEngine: Sendable {
             if exhausted.isEmpty {
                 alerts.append(QuotaAlert(kind: .extraUsageUnexpected, key: key,
                                          title: "\(title): paying extra usage while limits remain",
-                                         body: "\(credit.title) grew by \(amount(delta)) to \(amount(credit.used)) although no window is exhausted. A model outside your seat (e.g. Fable on a Standard seat) is billed separately."))
+                                         body: "\(credit.title) grew by \(amount(delta)) to \(amount(credit.used)) although no window is exhausted."))
             } else {
                 let names = exhausted.map(\.title).joined(separator: ", ")
                 // The cheapest advice: if the exhausted window resets soon, waiting beats paying.
@@ -119,5 +230,42 @@ public struct QuotaAlertEngine: Sendable {
             snoozed[key] = now.addingTimeInterval(Self.extraUsageCooldown)
         }
         return alerts
+    }
+}
+
+// MARK: - Persistence
+
+extension QuotaAlertEngine {
+    /// Everything the engine remembers between runs, one JSON value per device (§3.6: snoozes and event state survive
+    /// a restart). The pre-0.7 keys `warnedKeys` and `creditBaseline` are still written for a rollback and read once
+    /// when this value is missing.
+    struct Stored: Codable {
+        var warned: Set<String>
+        var warnedCycles: [String: Date]
+        var snoozed: [String: Date]
+        var creditBaseline: [String: Double]
+        var creditFingerprints: [String: String]
+        var forecastHandled: [String: Date]
+        var measuredAt: [String: Date]
+    }
+
+    public static let stateKey = "alertState"
+
+    public mutating func restore(from defaults: UserDefaults) {
+        if let data = defaults.data(forKey: Self.stateKey), let s = try? JSONDecoder().decode(Stored.self, from: data) {
+            warned = s.warned; warnedCycles = s.warnedCycles; snoozed = s.snoozed; creditBaseline = s.creditBaseline
+            creditFingerprints = s.creditFingerprints; forecastHandled = s.forecastHandled; measuredAt = s.measuredAt
+        } else {
+            warned = Set(defaults.stringArray(forKey: "warnedKeys") ?? [])
+            creditBaseline = defaults.dictionary(forKey: "creditBaseline") as? [String: Double] ?? [:]
+        }
+    }
+
+    public func save(to defaults: UserDefaults) {
+        let s = Stored(warned: warned, warnedCycles: warnedCycles, snoozed: snoozed, creditBaseline: creditBaseline,
+                       creditFingerprints: creditFingerprints, forecastHandled: forecastHandled, measuredAt: measuredAt)
+        if let data = try? JSONEncoder().encode(s) { defaults.set(data, forKey: Self.stateKey) }
+        defaults.set(warned.sorted(), forKey: "warnedKeys")
+        defaults.set(creditBaseline, forKey: "creditBaseline")
     }
 }
