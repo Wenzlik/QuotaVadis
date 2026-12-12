@@ -34,11 +34,11 @@ public enum LimitSelection {
     /// No " · " inside, so the limit stays the last part of "<account> · <limit>".
     public static func windowTitles(_ snapshot: UsageSnapshot) -> [String] {
         zip(snapshot.windows, windowKeys(snapshot)).map { window, key in
-            guard let rank = rank(key) else { return window.title }
+            guard let position = Self.rank(key) else { return window.title }
             if key.contains("#reset"), let reset = window.resetsAt {
                 return "\(window.title) (resets \(reset.resetClockLabel(now: snapshot.fetchedAt)))"
             }
-            return "\(window.title) \(rank)"
+            return "\(window.title) \(position)"
         }
     }
 

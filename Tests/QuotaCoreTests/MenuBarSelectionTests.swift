@@ -371,8 +371,8 @@ struct MenuBarSelectionTests {
         let context = Self.context([(snapshot, "Codex", 1_800)])
         let labels = context.options().filter { $0.source.instanceID == "codex" }.map { $0.label }
         #expect(Set(labels).count == labels.count)
-        #expect(context.reading(.window("codex", windowID: "session#reset2of2"))?
-            .accessibilityLabel(now: Self.now).hasPrefix("Codex · \(titles[1])") == true)
+        let label = context.reading(.window("codex", windowID: "session#reset2of2"))?.accessibilityLabel(now: Self.now)
+        #expect(label?.hasPrefix("Codex · \(titles[1])") == true)
         // Resets that cannot tell them apart: by rank.
         var ambiguous = snapshot
         ambiguous.windows = ambiguous.windows.map { var w = $0; w.resetsAt = nil; return w }
