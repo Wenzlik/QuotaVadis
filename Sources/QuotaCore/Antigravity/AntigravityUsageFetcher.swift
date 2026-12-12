@@ -27,9 +27,14 @@ public struct AntigravityUsageFetcher: UsageFetcher {
         var availability: [String: SourceAvailability] = [:]
         for group in summary.response?.groups ?? [] {
             for (index, bucket) in (group.buckets ?? []).enumerated() {
-                guard let remaining = bucket.remainingFraction else { continue }
+                // A named bucket without a reading is a source that did not answer: not shown, but recorded.
+                guard let remaining = bucket.remainingFraction else {
+                    if let id = bucket.bucketId { availability[id] = .unavailable }
+                    continue
+                }
                 let declared = UsageWindow.Kind(rawValue: bucket.window ?? "")
-                // An unknown bucket kind still displays as weekly, but its length is recorded as unknown.
+                // An unknown bucket kind still displays as weekly, but its length is recorded as unknown; so is a
+                // "model" bucket's, which carries no length of its own.
                 let kind = declared ?? .weekly
                 let title = Self.groupTitle(group.displayName ?? bucket.displayName ?? bucket.bucketId ?? "Quota")
                 // Stable across fetches without a bucket id, so a main-bar pick or menu bar choice survives refresh.
@@ -38,7 +43,8 @@ public struct AntigravityUsageFetcher: UsageFetcher {
                 windows.append(UsageWindow(id: id, kind: kind, title: title,
                                            usedPercent: (1 - remaining) * 100,
                                            resetsAt: ISO8601DateFormatter.parseAny(bucket.resetTime),
-                                           role: .serviceLimit, durationOrigin: declared == nil ? .unknown : .reported))
+                                           role: .serviceLimit,
+                                           durationOrigin: declared.map { [.session, .weekly, .monthly].contains($0) } == true ? .reported : .unknown))
             }
         }
         // `planInfo.planName` is legacy Windsurf/Codeium plan data ("Pro" even on a free Google account);

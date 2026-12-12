@@ -526,17 +526,27 @@ private actor Counter { var n = 0; func bump() { n += 1 } }
 }
 
 @Test func antigravityDurationsAndInvalidBuckets() throws {
-    let summary = #"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"g-week","window":"weekly","remainingFraction":0.75},{"bucketId":"g-odd","window":"daily","remainingFraction":0.5},{"bucketId":"g-bad","window":"weekly","remainingFraction":1.5},{"bucketId":"g-none","window":"weekly"}]}]}}"#
+    let summary = #"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"g-week","window":"weekly","remainingFraction":0.75},{"bucketId":"g-odd","window":"daily","remainingFraction":0.5},{"bucketId":"g-bad","window":"weekly","remainingFraction":1.5},{"bucketId":"g-none","window":"weekly"},{"bucketId":"g-model","window":"model","remainingFraction":0.9}]}]}}"#
     let s = AntigravityUsageFetcher.snapshot(summary: try JSONDecoder().decode(AntigravityQuotaSummary.self, from: Data(summary.utf8)), status: nil)
-    // A bucket without a reading is skipped, as before.
-    #expect(s.windows.map(\.id) == ["g-week", "g-odd", "g-bad"])
+    // A bucket without a reading is skipped, as before, but recorded as unavailable.
+    #expect(s.windows.map(\.id) == ["g-week", "g-odd", "g-bad", "g-model"])
     #expect(s.windows.allSatisfy { $0.role == .serviceLimit })
     // An unknown bucket kind still displays as weekly; its length is unknown.
-    #expect(s.windows.map(\.kind) == [.weekly, .weekly, .weekly])
-    #expect(s.windows.map(\.durationOrigin) == [.reported, .unknown, .reported])
+    #expect(s.windows.map(\.kind) == [.weekly, .weekly, .weekly, .model])
+    // A "model" bucket has no length of its own either.
+    #expect(s.windows.map(\.durationOrigin) == [.reported, .unknown, .reported, .unknown])
     // An out-of-range fraction keeps today's (negative) value but is flagged invalid; the snapshot is partial.
     #expect(abs(s.windows[2].usedPercent - -50) < 0.001)
-    #expect(s.sourceAvailability == ["g-bad": .invalid])
+    #expect(s.sourceAvailability == ["g-bad": .invalid, "g-none": .unavailable])
+    #expect(s.isPartial)
+}
+
+/// One valid bucket next to a named one without a reading is a partial snapshot, not a complete one.
+@Test func antigravityBucketWithoutReadingMakesItPartial() throws {
+    let summary = #"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"g-week","window":"weekly","remainingFraction":0.75},{"bucketId":"g-none","window":"weekly"}]}]}}"#
+    let s = AntigravityUsageFetcher.snapshot(summary: try JSONDecoder().decode(AntigravityQuotaSummary.self, from: Data(summary.utf8)), status: nil)
+    #expect(s.windows.map(\.id) == ["g-week"])
+    #expect(s.sourceAvailability == ["g-none": .unavailable])
     #expect(s.isPartial)
 }
 
