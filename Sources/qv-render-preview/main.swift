@@ -1,5 +1,7 @@
 // Renders the redesigned popover's provider sections (Docs/redesign-astra-6.3.md §3.1, phase C2) from QuotaUI with
 // fixture data, 392 pt wide at scale 2, light and dark, into PNG files in the directory given as the first argument.
+// Also the iPhone's Limits tab (§3.4, phase D1), 393 pt wide at scale 3: the iOS app's views are not in the package,
+// so it lays out the same QuotaUI sections the app draws, from the Mac's payload through the companion assessment.
 // No network, no Keychain: the readings below go through the real history, estimator and risk policy in memory.
 //
 //     swift run qv-render-preview /tmp/qv-preview
@@ -93,25 +95,75 @@ enum Preview {
         .environment(\.appTheme, .standard)
     }
 
+    /// iPhone 16 / 17 portrait width.
+    static let phoneWidth: CGFloat = 393
+
+    /// The iPhone's Limits tab for the same readings: the publishing Mac's header, the two provider cards (Grok Bot
+    /// picked as Cursor's main bar) and Most at risk at the bottom. The Mac shares its evidence, so the phone shows the
+    /// Mac's own estimates. Light: grouped #F2F2F7 with white cards; dark: black with #1C1C1E cards. Fonts are the
+    /// Mac's point sizes here; on a phone `LimitCard` maps them to Dynamic Type styles.
+    static func phone(now: Date, dark: Bool) -> some View {
+        let (snapshots, macFrame) = fixtures(now: now)
+        var payload = DevicePayload(deviceID: "preview", deviceName: "Work Mac", snapshots: snapshots, costs: [],
+                                    updatedAt: now.addingTimeInterval(-60))
+        payload.limitEvidence = EvidenceEnvelope.publishable(frame: macFrame, for: payload, shareEvidence: true, syncEnabled: true)
+        let device = payload
+        let frame = AssessmentEngine.companion(device, now: now)
+        let picks: [ProviderID: String] = [.cursor: "grok-bot"]
+        let card = dark ? Color(red: 0x1C / 255, green: 0x1C / 255, blue: 0x1E / 255) : Color.white
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Work Mac", systemImage: "desktopcomputer").font(.subheadline.weight(.semibold))
+                    Text("Transferred 1 min ago").font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("Check now").font(.subheadline).foregroundStyle(Color.accentColor)
+            }
+            ForEach(snapshots, id: \.instanceID) { snapshot in
+                ProviderSection(provider: snapshot.provider, title: snapshot.displayTitle, state: .fresh(snapshot),
+                                entries: frame.limits.filter { $0.id.instanceID == snapshot.instanceID }.map { DisplayFrame.Entry($0, at: now) },
+                                pick: .constant(picks[snapshot.provider]), detail: .constant(nil),
+                                isExpanded: false, now: now, syncStatus: device.status(for: snapshot), showDetails: { _ in }, toggle: {})
+                    .padding(16)
+                    .background(card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            }
+            RiskSummaryPanel(frame: frame.display(at: now), placement: .bottom) { _ in }
+                .background(card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(width: phoneWidth)
+        .background(dark ? Color.black : Color(red: 0xF2 / 255, green: 0xF2 / 255, blue: 0xF7 / 255))
+        .environment(\.colorScheme, dark ? .dark : .light)
+        .environment(\.appTheme, .standard)
+    }
+
     static func render(to directory: URL) throws {
         let now = Date()
-        for (name, dark) in [("popover-light", false), ("popover-dark", true)] {
-            let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
-            var image: CGImage?
-            // Dynamic system colours resolve against the current drawing appearance, not only the SwiftUI scheme.
-            appearance.performAsCurrentDrawingAppearance {
-                let renderer = ImageRenderer(content: content(now: now, dark: dark))
-                renderer.scale = 2
-                renderer.proposedSize = ProposedViewSize(width: width, height: nil)
-                image = renderer.cgImage
-            }
-            guard let image, let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            let url = directory.appendingPathComponent("\(name).png")
-            try png.write(to: url)
-            print(url.path)
+        try write(content(now: now, dark: false), name: "popover-light", dark: false, width: width, scale: 2, to: directory)
+        try write(content(now: now, dark: true), name: "popover-dark", dark: true, width: width, scale: 2, to: directory)
+        try write(phone(now: now, dark: false), name: "ios-light", dark: false, width: phoneWidth, scale: 3, to: directory)
+        try write(phone(now: now, dark: true), name: "ios-dark", dark: true, width: phoneWidth, scale: 3, to: directory)
+    }
+
+    static func write<Content: View>(_ view: Content, name: String, dark: Bool, width: CGFloat, scale: CGFloat,
+                                     to directory: URL) throws {
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
+        var image: CGImage?
+        // Dynamic system colours resolve against the current drawing appearance, not only the SwiftUI scheme.
+        appearance.performAsCurrentDrawingAppearance {
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = scale
+            renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+            image = renderer.cgImage
         }
+        guard let image, let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let url = directory.appendingPathComponent("\(name).png")
+        try png.write(to: url)
+        print(url.path)
     }
 }
 

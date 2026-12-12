@@ -3,8 +3,8 @@ import QuotaCore
 
 /// One limit in the redesign (Docs/redesign-astra-6.3.md §3.1–3.2): the large main bar or a secondary card for the
 /// two-up grid, both with pace, reset and the estimate. Renders `LimitPresentation` only; it never calls a
-/// forecaster. Colour follows risk, the tick is the neutral even pace. The Mac popover draws it through `ProviderSection`;
-/// `LimitBar` stays for the iPhone until phase D1.
+/// forecaster. Colour follows risk, the tick is the neutral even pace. The Mac popover and the iPhone's Limits tab draw
+/// it through `ProviderSection`; the older `LimitBar` and `LimitOverview` have no caller left.
 extension View {
     /// Outlines a limit the status item shows (§3.3). An overlay drawn just outside the card: it never moves or resizes it.
     public func menuBarSourceHighlight(_ isSource: Bool) -> some View {
