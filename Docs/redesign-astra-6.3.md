@@ -746,3 +746,15 @@ Each has a proposed default so work can proceed.
 7. **What is the acceptable cost of missing a sudden burst?** Start with immediate measured headroom warnings and confirmation for predictive red. Tune against missed five-hour session crossings separately from weekly false alarms.
 
 The strongest acceptance test is a single glance at Cursor. A person should be able to say **“I've used 31% of this limit. I'm close to even for the week. If I keep working as fast as I did this hour, I could run out today.”** The warning treatment should tell them whether QV has enough evidence to interrupt them.
+
+## Decisions (defaults taken 2026-12-12)
+
+Václav approved the full plan on 2026-12-12 and asked to go with the proposal. For each open question in §7 the proposed default is taken:
+
+1. **Speculative time:** shown inline only when the recent-rate projection materially disagrees with the estimate; otherwise it lives in the limit detail. Revisit after the comprehension test.
+2. **Mac density:** popover widens to 392 pt with full cards, plus an optional compact list. Validate against 360 pt on the smallest supported desktop.
+3. **Paid budgets:** true capped budgets appear once in Most at risk, labelled "Budget". Balances, included mirrors and uncapped paid meters stay out.
+4. **Device evidence sharing:** compact derived rates travel under the existing, explained sync choice. No raw history. Main-bar picks stay local per Mac. Local-only evidence remains the fallback when the user keeps rate evidence local.
+5. **Status item number:** keep Highest usage as default, offer Most at risk and Follow main. Never change an existing user's source automatically.
+6. **Interruptions:** existing measured notifications stay as they are; prediction alerts are opt-in with a two-hour horizon until replay data says otherwise.
+7. **Missing a sudden burst:** immediate measured headroom warnings, predictive red only after confirmation. Tune five-hour session misses separately from weekly false alarms.
