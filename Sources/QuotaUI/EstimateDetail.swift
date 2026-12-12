@@ -9,7 +9,7 @@ public struct EstimateDetail: View {
     let showMeasurements: (() -> Void)?
     let makeMain: (() -> Void)?
     @Environment(\.calendar) private var calendar
-    private var locale: Locale { AppLocale.current }
+    @Environment(\.locale) private var numberLocale
 
     public init(entry: DisplayFrame.Entry, showMeasurements: (() -> Void)? = nil, makeMain: (() -> Void)? = nil) {
         self.entry = entry; self.showMeasurements = showMeasurements; self.makeMain = makeMain
@@ -17,7 +17,7 @@ public struct EstimateDetail: View {
 
     public var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            let x = EstimateExplanation(entry, now: context.date, calendar: calendar, locale: locale)
+            let x = EstimateExplanation(entry, now: context.date, calendar: calendar, locale: AppLocale.current, numberLocale: numberLocale)
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline) {

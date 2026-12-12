@@ -312,6 +312,15 @@ struct LimitPresentationTests {
         #expect(x.notes.contains("Low confidence. Recent use changed sharply."))
     }
 
+    /// Rates keep the system's number format while clocks take the app's language (E0 limits AppLocale to dates).
+    @Test func estimateRatesKeepSystemNumberFormat() throws {
+        let entry = try #require(K.frame(F.grokBurst, provider: .cursor, name: "Cursor").display(at: F.grokMeasured).ranked.first)
+        let x = EstimateExplanation(entry, now: F.grokMeasured, calendar: F.calendar, locale: Self.locale,
+                                    numberLocale: Locale(identifier: "fr_CA"))
+        #expect(x.rows.contains(EstimateExplanation.Row(label: "Window average", value: "0,56 pts/hour")))
+        #expect(x.measured == EstimateExplanation(entry, now: F.grokMeasured, calendar: F.calendar, locale: Self.locale).measured)
+    }
+
     // MARK: Palette fixtures (§3.7)
 
     @Test func contrastFormula() {

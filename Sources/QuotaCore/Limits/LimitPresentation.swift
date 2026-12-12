@@ -343,12 +343,15 @@ public struct EstimateExplanation: Sendable, Hashable {
     public var rows: [Row] = []
     public var notes: [String] = []
 
-    /// Re-evaluates `given` at `now`, as `LimitPresentation` does.
-    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = AppLocale.current) {
+    /// Re-evaluates `given` at `now`, as `LimitPresentation` does. Clocks use `locale` (the app's language); rates use
+    /// `numberLocale` (the system's, e.g. "0,56" on fr_CA), defaulting to `locale`.
+    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = AppLocale.current,
+                numberLocale: Locale? = nil) {
         let entry = DisplayFrame.Entry(given.limit, at: now)
         let limit = entry.limit, reading = limit.reading
         func clock(_ date: Date) -> String { date.resetClockLabel(now: now, calendar: calendar, locale: locale) }
-        func rate(_ value: Double) -> String { "\(value.formatted(.number.precision(.fractionLength(2)).locale(locale))) pts/hour" }
+        let numbers = numberLocale ?? locale
+        func rate(_ value: Double) -> String { "\(value.formatted(.number.precision(.fractionLength(2)).locale(numbers))) pts/hour" }
         let window = LimitPresentation.windowName(start: reading.start, reset: reading.reset)
         typealias P = LimitPresentation
 
