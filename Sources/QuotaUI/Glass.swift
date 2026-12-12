@@ -74,7 +74,11 @@ public func riskTintPercent(_ risk: UsageForecast.Risk) -> Double {
 /// surface, ≥ 7:1 with Increase Contrast. Observatory's cards are dark in both appearances, so it always takes the
 /// dark variant.
 public func warningColor(_ role: WarningPalette.Role, theme: AppTheme, increasedContrast: Bool = false) -> Color {
-    let variant = WarningPalette.text(role, increasedContrast: increasedContrast)
+    paletteColor(WarningPalette.text(role, increasedContrast: increasedContrast), theme: theme)
+}
+
+/// A `WarningPalette` variant in a theme: Observatory's surfaces are dark in both appearances, so it takes the dark one.
+public func paletteColor(_ variant: WarningPalette.Variant, theme: AppTheme) -> Color {
     let light = WarningPalette.components(variant.light), dark = WarningPalette.components(variant.dark)
     return theme == .observatory ? adaptiveColor(light: dark, dark: dark) : adaptiveColor(light: light, dark: dark)
 }

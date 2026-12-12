@@ -5,9 +5,11 @@ import QuotaUI
 
 extension View {
     /// Theme from the Settings choice the app mirrors into the App Group, Auto resolved against the payload this
-    /// widget already read. Only GoodLimits.ai restyles widgets; Observatory never did and still does not.
+    /// widget already read. Only GoodLimits.ai restyles widgets; Observatory never did and still does not, so on the
+    /// widget's system background it reads as the standard look (its dark-only warning text would be unreadable).
     func widgetTheme(_ payload: DevicePayload?) -> some View {
-        let theme = SharedStore.appTheme.resolved(for: payload?.snapshots ?? [])
+        let resolved = SharedStore.appTheme.resolved(for: payload?.snapshots ?? [])
+        let theme: AppTheme = resolved == .observatory ? .standard : resolved
         return environment(\.appTheme, theme)
             .containerBackground(theme == .goodLimits ? AnyShapeStyle(GoodLimitsTheme.background) : AnyShapeStyle(.background),
                                  for: .widget)

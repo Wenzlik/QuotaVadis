@@ -311,6 +311,20 @@ struct LimitPresentationTests {
         #expect(WarningPalette.contrast(WarningPalette.text(.danger).light, 0xECECEC) >= 4.5)
     }
 
+    /// Primary and secondary card ink on every surface, Observatory's dark card in a light appearance included
+    /// (#383852: it takes the dark ink, as its warnings do).
+    @Test(arguments: [WarningPalette.primaryText, WarningPalette.secondaryText])
+    func cardTextIsLegibleOnEverySurface(ink: WarningPalette.Variant) {
+        for surface in WarningPalette.lightSurfaces {
+            #expect(WarningPalette.contrast(ink.light, surface) >= 4.5, "light ink on \(String(surface, radix: 16))")
+        }
+        for surface in WarningPalette.darkSurfaces {
+            #expect(WarningPalette.contrast(ink.dark, surface) >= 4.5, "dark ink on \(String(surface, radix: 16))")
+        }
+        // The bug this guards: light-appearance ink on Observatory's card.
+        #expect(WarningPalette.contrast(ink.light, 0x383852) < 4.5)
+    }
+
     @Test(arguments: WarningPalette.Role.allCases, [false, true])
     func warningTextIsLegibleOnEverySurface(role: WarningPalette.Role, increased: Bool) {
         let colour = WarningPalette.text(role, increasedContrast: increased)

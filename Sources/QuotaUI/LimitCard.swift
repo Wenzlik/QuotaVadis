@@ -68,6 +68,8 @@ public struct LimitCard: View {
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.12)))
             }
         }
+        // Every text level on the card, `.secondary` included, in ink checked on the card's real surface (§3.7).
+        .foregroundStyle(paletteColor(WarningPalette.primaryText, theme: theme), paletteColor(WarningPalette.secondaryText, theme: theme))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(p.accessibilityLabel)
         .accessibilityActions {

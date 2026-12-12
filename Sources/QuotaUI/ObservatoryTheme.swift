@@ -162,7 +162,9 @@ public struct ObservatoryCard: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         
         if isObservatory {
+            // Dark in both appearances: its content reads in the dark scheme, or system text would be dark on dark.
             content
+                .environment(\.colorScheme, .dark)
                 .background {
                     ZStack {
                         ObservatoryTheme.cardSurface
@@ -211,6 +213,7 @@ public struct ObservatoryGlass: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         
         if isObservatory {
+            let content = content.environment(\.colorScheme, .dark)
             if reduceTransparency {
                 content
                     .background(ObservatoryTheme.spaceBackground, in: shape)
@@ -247,6 +250,7 @@ public struct ObservatoryPanelBackground: ViewModifier {
     public func body(content: Content) -> some View {
         if isObservatory {
             content
+                .environment(\.colorScheme, .dark)
                 .background {
                     ZStack {
                         ObservatoryTheme.panelBackground
@@ -275,6 +279,7 @@ public struct ObservatoryChromeBackground: ViewModifier {
     public func body(content: Content) -> some View {
         if isObservatory {
             content
+                .environment(\.colorScheme, .dark)
                 .background(ObservatoryTheme.chromeBackground)
         } else {
             content
