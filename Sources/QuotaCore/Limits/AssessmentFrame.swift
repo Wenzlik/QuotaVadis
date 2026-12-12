@@ -137,10 +137,20 @@ public enum AssessmentEngine {
                 states[id] = decision.state
                 limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(line.title)",
                                               sourceKey: line.id, kind: .budget, isBreakdown: false, reading: reading,
-                                              pace: nil, evidence: evidence, decision: decision, unit: line.currency, cap: line.limit))
+                                              pace: Self.pace(used: percent, start: cycle?.start, reset: line.resetsAt, at: t),
+                                              evidence: evidence, decision: decision, unit: line.currency, cap: line.limit))
             }
         }
         return AssessmentFrame(limits: limits, states: states, unreadInstances: unread.sorted())
+    }
+
+    /// §4.2 pace of a budget whose cycle start is known, from the fifth minute on (as for windows).
+    static func pace(used: Double, start: Date?, reset: Date?, at t: Date) -> UsagePace? {
+        guard let start, let reset, t.timeIntervalSince(start) >= 300, t < reset else { return nil }
+        let length = reset.timeIntervalSince(start)
+        guard length > 0 else { return nil }
+        let expected = min(max(t.timeIntervalSince(start) / length, 0), 1) * 100
+        return UsagePace(elapsedFraction: expected / 100, expectedPercent: expected, deltaPercent: used - expected)
     }
 
     /// Login, cap and unit of a cycle, for `LimitReading.cycleIdentity`.

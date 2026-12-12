@@ -694,7 +694,12 @@ struct RiskPolicyTests {
         let estimate = try #require(withPlan.evidence?.estimate)
         #expect(abs(estimate.projectedAmount(cap: 20) - 24) < 1e-9)
         #expect(abs(try #require(estimate.crossing).timeIntervalSince(t) - 10 * 86_400) < 1)
+        // Known boundaries give the budget its own pace: $12 of $20 halfway is 60% against an even 50%.
+        let pace = try #require(withPlan.pace)
+        #expect(abs(pace.expectedPercent - 50) < 1e-9)
+        #expect(pace.evenLabel == "10 pts above even")
         let alone = try budget([])
+        #expect(alone.pace == nil)
         #expect(alone.reading.start == nil)
         #expect(alone.evidence?.estimate == nil)
         #expect(alone.evidence?.reason == .missingStart)
