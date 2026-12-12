@@ -37,7 +37,9 @@ public struct LimitCard: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(p.accessibilityLabel)
-            .accessibilityAction(named: "Explain estimate") { explain?() }
+            .accessibilityActions {
+                if let explain { Button("Explain estimate", action: explain) }
+            }
         }
     }
 
@@ -131,7 +133,15 @@ public struct LimitCard: View {
     }
 
     /// The warning lines carry the warning colour, with a shape so colour is never the only cue.
+    /// A Likely or Watch time replaces the estimate line, so the explanation opens from the warning (§3.1).
     private func statusBlock(_ p: LimitPresentation, status: String, size: CGFloat) -> some View {
+        HStack(alignment: .lastTextBaseline, spacing: 3) {
+            statusLines(p, status: status, size: size)
+            if explain != nil, p.estimate == nil, p.state == .likely || p.state == .watch { infoButton }
+        }
+    }
+
+    private func statusLines(_ p: LimitPresentation, status: String, size: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Label {
                 Text(status)
