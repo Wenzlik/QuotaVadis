@@ -145,6 +145,9 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
 
         let evidence = limit.evidence
         let valid = evidence?.estimate.flatMap { now < $0.validUntil ? $0 : nil }
+        // Expired by the clock (§4.1.4). `entry.reason` says `.expired` only below 90%: at or above it the measured
+        // headroom keeps Watch and the reason is empty, yet the estimate still needs a refresh.
+        let expired = evidence?.estimate.map { now >= $0.validUntil } ?? false
         let blended = (evidence?.recentWeight ?? 0) > 0
         let resetPart = reading.reset.map { " · resets \(clock($0))" } ?? ""
 
@@ -183,7 +186,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
                 estimate = Line(label: "Estimate", value: value, detail: detail)
                 let short = valid.projectedPercent >= 99.5 ? "Full at reset" : "~\(Self.percent(valid.projectedPercent))"
                 compactEstimate = "\(short) · " + (blended ? "blended" : "\(window?.compact ?? "window") avg")
-            } else if entry.reason == .expired {
+            } else if expired {
                 estimate = Line(label: "Estimate", value: "Needs refresh", detail: "Measured \(clock(reading.measuredAt))")
                 compactEstimate = "Estimate needs refresh"
             } else {
@@ -205,7 +208,8 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
             }
         }
 
-        let head: [String?] = [limit.title, usedText, leftText, paceSpoken, status]
+        // A headroom status already says "3% left"; speak it once.
+        let head: [String?] = [limit.title, usedText, leftText, paceSpoken, status == leftText ? nil : status]
         let tail: [String?] = [estimate.map { [$0.value, $0.detail].compactMap { $0 }.joined(separator: ", ") }, self.scenario, reset]
         accessibilityLabel = Self.spoken(head + (statusNotes as [String?]) + tail)
     }
@@ -327,6 +331,7 @@ public struct EstimateExplanation: Sendable, Hashable {
             rows.append(Row(label: "Readings in that span", value: "\(evidence.sampleCount)"))
         }
         let valid = evidence?.estimate.flatMap { now < $0.validUntil ? $0 : nil }
+        let expired = evidence?.estimate.map { now >= $0.validUntil } ?? false
         if let valid {
             let value = valid.crossing.map { "Full around \(clock($0))" }
                 ?? (valid.projectedPercent >= 99.5 ? "About full" : "~\(P.percent(valid.projectedPercent))")
@@ -350,7 +355,7 @@ public struct EstimateExplanation: Sendable, Hashable {
             if let valid, valid.projectedPercent > 100.5 {
                 notes.append("Demand equivalent to \(P.percent(valid.projectedPercent)) of allowance.")
             }
-        } else if entry.reason == .expired {
+        } else if expired {
             notes.append("This estimate needs a new reading.")
         } else {
             notes.append(P.reasonText(evidence.reason) + ".")
@@ -358,7 +363,9 @@ public struct EstimateExplanation: Sendable, Hashable {
         if evidence.recentPerHour != nil, evidence.risingIntervals == 1 {
             notes.append("One recent increase · waiting for more readings.")
         }
-        if let full = evidence.scenario?.crossing, let reset = reading.reset, entry.severity != .reached {
+        // An expired scenario hides its time, as on the card (§4.1.4).
+        if let scenario = evidence.scenario, let full = scenario.crossing, now < scenario.validUntil, let reset = reading.reset,
+           entry.severity != .reached {
             let phrase = evidence.recentSpan >= 3_570 ? "hour" : P.span(evidence.recentSpan)
             notes.append("If that last \(phrase) repeated until full, you would hit the limit at \(clock(full)), "
                          + "\(P.span(reset.timeIntervalSince(full))) early.")

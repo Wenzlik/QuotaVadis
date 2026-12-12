@@ -84,6 +84,49 @@ struct LimitPresentationTests {
         #expect(p.status == "May fill around \(crossing) · checking")
     }
 
+    /// The confirmed Session at 97% once its estimate expires: Watch on headroom, the time gone, the estimate asks for a
+    /// refresh (§4.1.4) although `RiskPolicy.effective` gives no `.expired` reason at or above 90%.
+    @Test func expiredEstimateAtHeadroomNeedsRefresh() throws {
+        let earlier = K.frame(F.sessionRise.reading(at: F.sessionEarlier), provider: .claude, name: "Claude Code")
+        let frame = K.frame(F.sessionRise, provider: .claude, name: "Claude Code", previous: earlier.states)
+        let estimate = try #require(frame.limits.first?.evidence?.estimate)
+        let now = estimate.validUntil
+        let entry = try #require(frame.display(at: now).ranked.first)
+        #expect(entry.severity == .watch)
+        #expect(entry.reason == nil)
+        #expect(entry.crossing == nil)
+        let p = present(entry, at: now)
+        #expect(p.status == "3% left")
+        #expect(p.estimate?.value == "Needs refresh")
+        #expect(p.compactEstimate == "Estimate needs refresh")
+        #expect(p.scenario == nil)
+        #expect(p.accessibilityLabel.components(separatedBy: "3 percent left").count == 2)
+        let x = EstimateExplanation(entry, now: now, calendar: F.calendar, locale: Self.locale)
+        #expect(x.notes.contains("This estimate needs a new reading."))
+        let tellsScenario = x.notes.contains { $0.hasPrefix("If that last") }
+        #expect(!tellsScenario)
+    }
+
+    /// Grok Bot after its blended estimate expired: the detail drops the recent-only time as the card does.
+    @Test func expiredGrokDetailHidesTheScenario() throws {
+        // A stale deadline past the 15-min lifetime, so the reading is still live when the estimate expires.
+        let frame = AssessmentEngine.ingest([K.input(F.grokBurst.window, at: F.grokMeasured, provider: .cursor, name: "Cursor",
+                                                     staleAfter: 3_600)],
+                                            deviceID: "mac", history: K.history(F.grokBurst, provider: .cursor), previous: [:],
+                                            calendar: F.calendar)
+        let scenario = try #require(frame.limits.first?.evidence?.scenario)
+        let estimate = try #require(frame.limits.first?.evidence?.estimate)
+        let now = max(scenario.validUntil, estimate.validUntil)
+        let entry = try #require(frame.display(at: now).ranked.first)
+        let p = present(entry, at: now)
+        #expect(p.estimate?.value == "Needs refresh")
+        #expect(p.scenario == nil)
+        let x = EstimateExplanation(entry, now: now, calendar: F.calendar, locale: Self.locale)
+        #expect(x.notes.contains("This estimate needs a new reading."))
+        let tellsScenario = x.notes.contains { $0.hasPrefix("If that last") }
+        #expect(!tellsScenario)
+    }
+
     @Test func reachedReplacesTheEstimate() throws {
         let window = UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 100, resetsAt: F.sessionReset)
         let frame = AssessmentEngine.ingest([K.input(window, at: F.sessionMeasured)], deviceID: "mac", history: UsageHistory(),
@@ -141,6 +184,7 @@ struct LimitPresentationTests {
         #expect(headroom.percentText == "99%")
         #expect(headroom.status == "<1% left")
         #expect(headroom.leftText == "<1% left")
+        #expect(headroom.accessibilityLabel.components(separatedBy: "less than 1 percent left").count == 2)
         #expect(try status(.closeAtReset, used: 80).status == "Close at reset")
         #expect(try status(.held, used: 80).status == "Easing after a warning")
     }
