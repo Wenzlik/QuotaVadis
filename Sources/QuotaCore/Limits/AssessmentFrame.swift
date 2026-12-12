@@ -92,6 +92,35 @@ public enum AssessmentEngine {
     public static func ingest(_ inputs: [MeasurementInput], unread: [String] = [], deviceID: String, history: UsageHistory,
                               previous: [LimitID: RiskState], policy: ForecastPolicy = .current,
                               calendar: Calendar = .current) -> AssessmentFrame {
+        assess(inputs, unread: unread, deviceID: deviceID, previous: previous, policy: policy, calendar: calendar) { _, key, input in
+            var rate = input
+            rate.brokenAt = history.unexplainedBreak(for: key)
+            return RateEstimator.evidence(for: rate, history: history.samples[key] ?? [], policy: policy)
+        }
+    }
+
+    /// The frame without the phase-B switches (no revised history): today's forecast and pace through the same
+    /// presentation, so the panel draws one way either way. Rebuilt at each viewing instant, never persisted. Legacy
+    /// evidence gives no predictive red (§5.3): no confirmation, an early crossing stays at Watch. Budgets get no estimate.
+    public static func legacy(_ inputs: [MeasurementInput], unread: [String] = [], deviceID: String,
+                              calendar: Calendar = .current,
+                              forecast: (MeasurementInput, UsageWindow) -> UsageForecast?) -> AssessmentFrame {
+        assess(inputs, unread: unread, deviceID: deviceID, previous: [:], policy: .current, calendar: calendar) { measurement, _, rate in
+            guard let window = measurement.window, let f = forecast(measurement.input, window) else { return nil }
+            return Evidence(legacy: f, staleAt: rate.staleAt)
+        }
+    }
+
+    /// One limit to estimate: the measurement it belongs to, and its window (nil for a budget).
+    struct Source {
+        var input: MeasurementInput
+        var window: UsageWindow?
+    }
+
+    /// Shared by `ingest` and `legacy`: everything but where the evidence comes from (`evidence(source, historyKey, rate)`).
+    static func assess(_ inputs: [MeasurementInput], unread: [String], deviceID: String, previous: [LimitID: RiskState],
+                       policy: ForecastPolicy, calendar: Calendar,
+                       evidence estimate: (Source, String, RateInput) -> Evidence?) -> AssessmentFrame {
         var limits: [LimitAssessment] = []
         var states: [LimitID: RiskState] = [:]
         for input in inputs {
@@ -102,8 +131,7 @@ public enum AssessmentEngine {
                 let id = LimitID(deviceID: deviceID, instanceID: snapshot.instanceID,
                                  sourceID: String(key.dropFirst(snapshot.instanceID.count + 1)))
                 let isBreakdown = !alert.contains(window)
-                var rate = RateInput(window: window, measuredAt: t, staleAt: input.staleAt, calendar: calendar)
-                rate.brokenAt = history.unexplainedBreak(for: key)
+                let rate = RateInput(window: window, measuredAt: t, staleAt: input.staleAt, calendar: calendar)
                 // A start inferred for a window of unknown length is no start: no pace, no length-based rule (§4.1.1).
                 let start = rate.origin == .unknown ? nil : rate.start
                 let reading = LimitReading(used: window.usedPercent, measuredAt: t, start: start, reset: window.resetsAt,
@@ -111,7 +139,7 @@ public enum AssessmentEngine {
                                            cycleIdentity: Self.identity(account: snapshot.account))
                 // No estimate from a failed read or a stale one, however recent its cached data (§4.1.3).
                 let evidence = input.failed || t >= input.staleAt ? nil
-                    : RateEstimator.evidence(for: rate, history: history.samples[key] ?? [], policy: policy)
+                    : estimate(Source(input: input, window: window), key, rate)
                 let decision = RiskPolicy.decide(reading, evidence: evidence, previous: previous[id], policy: policy)
                 states[id] = decision.state
                 // Pace only for a known start, and not in the first five minutes ("Just reset", §4.2).
@@ -128,11 +156,8 @@ public enum AssessmentEngine {
                                            cycleIdentity: Self.identity(account: snapshot.account, cap: line.limit, unit: line.currency))
                 let key = UsageHistory.creditKey(instanceID: snapshot.instanceID, creditID: line.id)
                 let evidence = input.failed || t >= input.staleAt ? nil
-                    : RateInput(credits: line, measuredAt: t, start: cycle?.start, origin: cycle?.origin ?? .unknown, staleAt: input.staleAt).flatMap {
-                        var rate = $0
-                        rate.brokenAt = history.unexplainedBreak(for: key)
-                        return RateEstimator.evidence(for: rate, history: history.samples[key] ?? [], policy: policy)
-                    }
+                    : RateInput(credits: line, measuredAt: t, start: cycle?.start, origin: cycle?.origin ?? .unknown, staleAt: input.staleAt)
+                        .flatMap { estimate(Source(input: input, window: nil), key, $0) }
                 let decision = RiskPolicy.decide(reading, evidence: evidence, previous: previous[id], policy: policy)
                 states[id] = decision.state
                 limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(line.title)",
@@ -170,6 +195,19 @@ public enum AssessmentEngine {
             if input.origin != .unknown, let start = input.start { return (start, input.origin) }
         }
         return nil
+    }
+}
+
+extension Evidence {
+    /// Today's forecast in the new shape: its projection and rate as the window average, valid until the measurement's
+    /// stale deadline or the reset. A window-average forecast is moderate, a last-hour one low confidence (it has no
+    /// sample count or span to show). `jumpCapsSeverity` keeps it from ever confirming a warning.
+    init(legacy f: UsageForecast, staleAt: Date?) {
+        self.init(baselinePerHour: f.ratePerHour, recentPerHour: nil, recentSpan: 0, sampleCount: 0, recentWeight: 0,
+                  confidence: f.basis == .windowAverage ? .moderate : .low, reason: nil, risingIntervals: 0,
+                  estimate: Projection(projectedPercent: f.projectedPercent, crossing: f.runsOutAt,
+                                       validUntil: min(staleAt ?? f.resetsAt, f.resetsAt)),
+                  scenario: nil, baselineCrossing: nil, jumpCapsSeverity: true)
     }
 }
 

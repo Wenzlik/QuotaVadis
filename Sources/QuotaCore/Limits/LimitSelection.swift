@@ -57,3 +57,29 @@ public enum LimitSelection {
         return (Array(ordered.prefix(count)), ordered.count - count)
     }
 }
+
+extension LimitSelection {
+    /// One provider card of the panel: the main bar, the secondary cards in order and what stays behind "+N more".
+    public struct Layout: Sendable, Hashable {
+        public var main: DisplayFrame.Entry?
+        /// The saved pick this snapshot does not report ("Showing Weekly · Grok Bot unavailable").
+        public var unavailablePick: String?
+        public var cards: [DisplayFrame.Entry]
+        public var more: Int
+    }
+
+    /// `entries`: this instance's limits at the viewing instant. Expanded shows every limit, minor breakdowns included,
+    /// in `secondary` order first; collapsed shows the first pair plus every reached or likely one, and counts the rest.
+    public static func layout(_ snapshot: UsageSnapshot, entries: [DisplayFrame.Entry], pick: String?,
+                              expanded: Bool) -> Layout {
+        let byKey = Dictionary(entries.map { ($0.limit.sourceKey, $0) }, uniquingKeysWith: { first, _ in first })
+        let main = Self.main(in: snapshot, pick: pick)
+        let secondary = Self.secondary(in: snapshot, main: main.sourceKey, severity: { byKey[$0]?.severity },
+                                       visible: expanded ? .max : 2)
+        var keys = secondary.shown
+        let rest = entries.map(\.limit.sourceKey).filter { $0 != main.sourceKey && !keys.contains($0) }
+        if expanded { keys += rest }
+        return Layout(main: main.sourceKey.flatMap { byKey[$0] }, unavailablePick: main.unavailablePick,
+                      cards: keys.compactMap { byKey[$0] }, more: expanded ? 0 : rest.count)
+    }
+}
