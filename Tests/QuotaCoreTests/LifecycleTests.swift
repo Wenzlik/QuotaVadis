@@ -286,3 +286,40 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     let taken = history.recordMeasurement(changed)
     #expect(taken)
 }
+
+/// The Mac's path: a sign-in on the app's actor while `onResult` for the old Claude account is on its way there.
+/// The app checks the login generation taken before the refresh, both in the callback and on the returned result,
+/// so the old account is neither written nor published, even before the service's own invalidation lands.
+@Test func loginChangeBeforeOnResultIsDeliveredDropsTheOldAccount() async throws {
+    @MainActor final class App {
+        var logins = LoginGenerations()
+        var states: [String: ProviderState] = [:]
+    }
+    let app = await App()
+    let service = UsageService(fetchers: [
+        FakeFetcher(provider: .claude) { measured(.claude, account: "old") },
+        FakeFetcher(provider: .codex) { measured(.codex) },
+    ])
+    let started = await app.logins
+    let result = await service.refresh(timeout: 5) { id, state in
+        await MainActor.run {
+            // The sign-in lands first; the service has not been told yet.
+            if id == "claude" { app.logins.invalidate([.claude]) }
+            if app.logins.accepts(id, since: started) { app.states[id] = state }
+        }
+    }
+    let kept = await MainActor.run { result.filter { app.logins.accepts($0.key, since: started) } }
+    #expect(result["claude"] != nil)                 // the service could not know
+    #expect(kept["claude"] == nil)
+    #expect(kept["codex"] != nil)
+    let states = await app.states
+    #expect(states["claude"] == nil)
+    #expect(states["codex"] != nil)
+    // Every instance id of the provider is covered; other providers are not.
+    var logins = LoginGenerations()
+    let before = logins
+    logins.invalidate([.claude])
+    #expect(["claude", "claude:work", "claude-web:org"].allSatisfy { !logins.accepts($0, since: before) })
+    #expect(logins.accepts("codex", since: before))
+    #expect(logins.accepts("claude", since: logins))
+}

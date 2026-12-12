@@ -60,7 +60,7 @@ public actor UsageService {
     public func setFetchers(_ fetchers: [any UsageFetcher], invalidating: Set<ProviderID> = []) {
         self.fetchers = fetchers
         guard !invalidating.isEmpty else { return }
-        func affected(_ id: String) -> Bool { invalidating.contains { id == $0.rawValue || id.hasPrefix($0.rawValue + ":") || id.hasPrefix($0.rawValue + "-") } }
+        func affected(_ id: String) -> Bool { invalidating.contains { LoginGenerations.instance(id, of: $0) } }
         for provider in invalidating { epochs[provider, default: 0] += 1 }
         for id in pending.keys where affected(id) { pending[id] = nil }
         last = last.filter { !affected($0.key) }
@@ -171,5 +171,29 @@ public actor UsageService {
         } catch {
             return failed(.network(error.localizedDescription))
         }
+    }
+}
+
+/// The app's own count of login changes per provider, read and bumped on one actor (the Mac's MainActor). A result
+/// delivered through `UsageService.refresh`'s `onResult` hops to that actor and may arrive after a sign-in there
+/// already cleared the old account's rows; the service re-checks its epoch only once `onResult` returns, too late
+/// for what the app wrote meanwhile. Take a copy before the refresh and keep a result only if `accepts` says so.
+public struct LoginGenerations: Sendable, Equatable {
+    private var values: [ProviderID: Int] = [:]
+    public init() {}
+
+    /// A provider's account changed (a sign-in, a sign-out): results started before now are about the old one.
+    public mutating func invalidate(_ providers: Set<ProviderID>) {
+        for provider in providers { values[provider, default: 0] += 1 }
+    }
+
+    /// Whether a result for instance `id`, from a refresh that started at `start`, is still about the current login.
+    public func accepts(_ id: String, since start: LoginGenerations) -> Bool {
+        values.allSatisfy { provider, value in !Self.instance(id, of: provider) || start.values[provider, default: 0] == value }
+    }
+
+    /// Instance ids of a provider: `claude`, `claude:<service>`, `claude-web:<org>`.
+    static func instance(_ id: String, of provider: ProviderID) -> Bool {
+        id == provider.rawValue || id.hasPrefix(provider.rawValue + ":") || id.hasPrefix(provider.rawValue + "-")
     }
 }

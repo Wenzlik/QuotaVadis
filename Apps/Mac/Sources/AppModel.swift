@@ -280,6 +280,7 @@ final class AppModel {
     private func rebuildFetchers(userRefresh: Bool = true) {
         let fetchers = UsageService.defaultFetchers(extraClaudeServices: extraClaudeServices, claudeSource: claudeSource,
                                                     coveredOrganizations: coveredOrganizations)
+        loginGenerations.invalidate([.claude])
         states = states.filter { key, _ in !key.hasPrefix("claude") }
         pendingWebStates.removeAll()
         Task {
@@ -393,6 +394,7 @@ final class AppModel {
         // Choosing Claude Code's login in the welcome flow was informed; the panel's nudge is for older installs.
         if source == .claudeCode { claudeConnectTipDismissed = true }
         let fetchers = UsageService.defaultFetchers(extraClaudeServices: extraClaudeServices, claudeSource: claudeSource)
+        loginGenerations.invalidate([.claude])
         Task {
             await service.setFetchers(fetchers, invalidating: [.claude])
             applyingOnboarding = false
@@ -720,9 +722,12 @@ final class AppModel {
         // at least 2 × delay + 1 min after the measurement, so it cannot pass before the next scheduled read.
         let upcoming = upcomingRefreshDecision()
         let upcomingDelay = upcoming.delay
+        // A sign-in on this actor while the fetch runs makes its results about the old account; the service only
+        // notices after `onResult` returns or once its own invalidation lands, so check here as well.
+        let logins = loginGenerations
         let result = await service.refresh(enabled: enabledProviders) { [weak self] id, state in
-            await self?.received(id: id, state: state, upcomingDelay: upcomingDelay)
-        }
+            await self?.received(id: id, state: state, upcomingDelay: upcomingDelay, logins: logins)
+        }.filter { loginGenerations.accepts($0.key, since: logins) }
         // History takes each measurement once, at its own time: a cached Claude result or a reused in-flight
         // fetch is a replay and adds nothing; a slow sibling no longer moves anyone's sample time.
         for state in result.values {
@@ -773,8 +778,12 @@ final class AppModel {
     /// claude-web row in immediately used to flash a duplicate "Claude" row that a moment later turned out to
     /// be the same organization and got removed. Hold web rows back until `refresh()` knows the final set.
     private var pendingWebStates: [String: ProviderState] = [:]
+    /// Login changes made here, so a result of the old account delivered late is dropped (see `refresh()`).
+    private var loginGenerations = LoginGenerations()
 
-    private func received(id: String, state: ProviderState, upcomingDelay: TimeInterval) {
+    private func received(id: String, state: ProviderState, upcomingDelay: TimeInterval, logins: LoginGenerations) {
+        // The login changed after this refresh started: its rows were cleared and must not come back.
+        guard loginGenerations.accepts(id, since: logins) else { return }
         if id.hasPrefix("claude-web:") { pendingWebStates[id] = state; return }
         // Freeze before the first write, so the widget file and iCloud never see two deadlines for one fetchedAt.
         freezeInterval(id: id, state: state, upcomingDelay: upcomingDelay)
