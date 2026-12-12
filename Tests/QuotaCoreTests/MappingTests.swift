@@ -16,7 +16,9 @@ private func fixture(_ name: String) throws -> Data {
     #expect(s.secondaryWindow?.usedPercent == 61)
     #expect(s.primaryWindow?.resetsAt != nil)
     #expect(s.worstWindow?.id == "weekly")
-    #expect(s.credits == [UsageCredits(id: "extra", title: "Extra usage", used: 15.65, limit: 5, currency: "USD", role: .cappedBudget)])
+    // Over its cap (15.65 of 5) it is still a capped budget; the newer "spend" shape states its minor unit (exponent 2).
+    #expect(s.credits == [UsageCredits(id: "extra", title: "Extra usage", used: 15.65, limit: 5, currency: "USD", role: .cappedBudget,
+                                       minorUnit: 0.01)])
 }
 
 @Test func claudeUsageLimitResets() throws {
