@@ -488,3 +488,325 @@ public extension ProviderID {
         }
     }
 }
+
+// MARK: - Redesigned panel (Docs/redesign-astra-6.3.md §3.1–3.2, phase C2)
+
+/// One provider in the redesigned panel: a header with a visible "Main" menu and the detail chevron, the chosen limit
+/// as the large bar, the other limits as two-up cards (each with reset, pace and estimate), "+N more", and paid spend
+/// as a concise line. Draws `DisplayFrame.Entry` values through `LimitCard`; it never calls a forecaster. Return on a
+/// focused limit, or its info button, opens the estimate's explanation in a popover anchored to that limit.
+public struct ProviderSection: View {
+    let provider: ProviderID
+    let title: String
+    let state: ProviderState
+    /// This instance's limits at `now`, in provider order (`AssessmentFrame.limits`), breakdowns included.
+    let entries: [DisplayFrame.Entry]
+    /// The saved main pick; it may name a limit this reading lacks, and stays saved for its return.
+    @Binding var pick: String?
+    /// The limit whose explanation is open, shared with the panel so a summary jump can open it.
+    @Binding var detail: LimitID?
+    let isExpanded: Bool
+    let now: Date
+    /// Shows "Measured 3 min ago" in the header when the panel's rows were not measured in the same minute.
+    let showsAge: Bool
+    let statusInterval: TimeInterval?
+    let action: ProviderRowAction?
+    /// Opens the dashboard, at a limit's source key or at the top.
+    let showDetails: ((String?) -> Void)?
+    let toggle: () -> Void
+    @FocusState private var focused: LimitID?
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    public init(provider: ProviderID, title: String, state: ProviderState, entries: [DisplayFrame.Entry], pick: Binding<String?>,
+                detail: Binding<LimitID?>, isExpanded: Bool, now: Date, showsAge: Bool = false, statusInterval: TimeInterval? = nil,
+                action: ProviderRowAction? = nil, showDetails: ((String?) -> Void)? = nil, toggle: @escaping () -> Void) {
+        self.provider = provider; self.title = title; self.state = state; self.entries = entries
+        _pick = pick; _detail = detail
+        self.isExpanded = isExpanded; self.now = now; self.showsAge = showsAge; self.statusInterval = statusInterval
+        self.action = action; self.showDetails = showDetails; self.toggle = toggle
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            header
+            status
+            if let snapshot = state.snapshot {
+                let layout = LimitSelection.layout(snapshot, entries: entries, pick: pick, expanded: isExpanded)
+                if let notice = snapshot.modelLimitNotice {
+                    Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if let main = layout.main { limit(main, style: .main, isMain: true) }
+                ForEach(gaps(snapshot, layout: layout), id: \.self) { line in
+                    Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if !layout.cards.isEmpty {
+                    SecondaryGrid {
+                        ForEach(layout.cards) { limit($0, style: .card, isMain: false) }
+                    }
+                }
+                let shown = Set(([layout.main].compactMap { $0 } + layout.cards).filter { $0.limit.kind == .budget }.map(\.limit.sourceKey))
+                // Money already spent stays visible; an included plan is its window, never a second spend line.
+                ForEach(snapshot.credits.filter { $0.used > 0 && $0.role != .includedMirror && !shown.contains($0.id) }) {
+                    CreditsLine(credits: $0)
+                }
+                if layout.more > 0 || isExpanded || showDetails != nil {
+                    HStack {
+                        if layout.more > 0 || isExpanded {
+                            Button(isExpanded ? "Show fewer" : "+\(layout.more) more", action: toggle)
+                                .accessibilityLabel(isExpanded ? "Show fewer limits" : "Show \(layout.more) more limits")
+                        }
+                        Spacer(minLength: 8)
+                        if let showDetails {
+                            Button("All limits & spend") { showDetails(nil) }
+                        }
+                    }
+                    .buttonStyle(.borderless).font(.caption)
+                }
+            } else if case .unavailable = state, action == nil {
+                Text("No reading yet. Open \(provider.displayName) on this Mac and sign in, then Refresh.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        // Focus follows an opened explanation (also a summary jump) and returns to the limit when it closes.
+        .onChange(of: detail) { _, new in
+            if let new, entries.contains(where: { $0.id == new }) { focused = new }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            ProviderMark(provider: provider, size: 26)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).font(.headline).lineLimit(1)
+                let age = showsAge ? state.snapshot.map { "Measured \($0.fetchedAt.formatted(.relative(presentation: .named)))" } : nil
+                if let line = [state.snapshot?.plan, age].compactMap({ $0 }).nonEmptyJoined {
+                    Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 6)
+            if entries.count > 1 { mainMenu }
+            if let showDetails {
+                Button { showDetails(nil) } label: {
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Open \(title) details")
+                .accessibilityLabel("\(title) details")
+            }
+        }
+    }
+
+    /// "Main ▾" / "Main: Grok Bot ▾": Automatic plus every limit with a reading. A saved pick this reading lacks shows
+    /// as Automatic but is not overwritten until the user chooses.
+    private var mainMenu: some View {
+        let reported = pick.flatMap { key in entries.first { $0.limit.sourceKey == key } }
+        let selection = Binding<String?>(get: { reported?.limit.sourceKey }, set: { pick = $0 })
+        return Menu {
+            Picker("Main bar", selection: selection) {
+                Text("Automatic").tag(String?.none)
+                ForEach(entries) { Text(Self.shortTitle($0)).tag(Optional($0.limit.sourceKey)) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Text(reported.map { "Main: \(Self.shortTitle($0))" } ?? "Main").font(.caption)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .help("Choose the limit shown as the large bar")
+        .accessibilityLabel("Main bar, \(reported.map(Self.shortTitle) ?? "Automatic")")
+    }
+
+    @ViewBuilder private var status: some View {
+        // Only speak up when something is wrong: a current reading stays quiet.
+        let sync = ProviderSyncStatus(instanceID: state.snapshot?.instanceID ?? provider.rawValue, provider: provider, state: state,
+                                      lastAttemptAt: nil, refreshInterval: statusInterval)
+        if sync.freshness(now: now) != .fresh, state.snapshot != nil || sync.errorCode != .unavailable {
+            MeasurementStatusView(status: sync)
+        }
+        if case .failed(let error, _) = state, action == nil {
+            Text(ProviderFailureCode(error).nextStep).font(.caption)
+                .foregroundStyle(warningColor(.watch, theme: theme, increasedContrast: contrast == .increased))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let action {
+            Button(action: action.perform) { Label(action.title, systemImage: action.systemImage) }
+                .buttonStyle(.borderedProminent).controlSize(.small)
+                .tint(action.isWarning ? .orange : provider.accent)
+        }
+    }
+
+    /// "Showing Included total · Grok Bot unavailable. Main choice saved." and other optional sources without a reading.
+    private func gaps(_ snapshot: UsageSnapshot, layout: LimitSelection.Layout) -> [String] {
+        var lines: [String] = []
+        if let missing = layout.unavailablePick {
+            let showing = layout.main.map { "Showing \(Self.shortTitle($0)) · " } ?? ""
+            lines.append("\(showing)\(Self.sourceName(missing)) unavailable. Main choice saved.")
+        }
+        let failed = (snapshot.sourceAvailability ?? [:]).filter { key, value in
+            (value == .unavailable || value == .invalid) && key != layout.unavailablePick && !entries.contains { $0.limit.sourceKey == key }
+        }
+        lines += failed.keys.sorted().map { "\(Self.sourceName($0)) unavailable" }
+        return lines
+    }
+
+    private func limit(_ entry: DisplayFrame.Entry, style: LimitCard.Style, isMain: Bool) -> some View {
+        let open = Binding<Bool>(get: { detail == entry.id }, set: { if !$0, detail == entry.id { detail = nil } })
+        let showMeasurements: (() -> Void)? = showDetails.map { show in { show(entry.limit.sourceKey) } }
+        let makeMain: (() -> Void)? = isMain ? nil : {
+            pick = entry.limit.sourceKey
+            detail = nil
+        }
+        return LimitCard(entry: entry, style: style, explain: { detail = entry.id })
+            .focusable()
+            .focused($focused, equals: entry.id)
+            .onKeyPress(.return) {
+                detail = entry.id
+                return .handled
+            }
+            .id(entry.id)
+            .popover(isPresented: open) {
+                EstimateDetail(entry: entry, showMeasurements: showMeasurements, makeMain: makeMain)
+            }
+    }
+
+    /// The limit alone ("Grok Bot"), as `LimitPresentation.title`.
+    static func shortTitle(_ entry: DisplayFrame.Entry) -> String {
+        entry.limit.title.components(separatedBy: " · ").last ?? entry.limit.title
+    }
+
+    /// A source this reading lacks has no title of its own: "grok-bot" → "Grok Bot".
+    /// ponytail: humanized id; keep the last seen title per source if an id ever reads badly.
+    static func sourceName(_ key: String) -> String {
+        key.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
+    }
+}
+
+/// Secondary cards two-up (two 168 pt cells in the 392 pt panel), one column when a cell would get under 156 pt (§3.1);
+/// an odd final card takes the whole row and the cards of a row share its height. A `Layout`, not a lazy grid: the
+/// menu panel sizes itself from intrinsic content height (fixedSize), which a lazy container does not report.
+public struct SecondaryGrid: Layout {
+    var spacing: CGFloat = 8
+    var minimumCell: CGFloat = 156
+    /// Width when nothing is proposed: the 392 pt panel less its outer and card insets.
+    static let idealWidth: CGFloat = 344
+
+    public init() {}
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [(range: Range<Int>, height: CGFloat)] {
+        let columns = width >= 2 * minimumCell + spacing ? 2 : 1
+        return stride(from: 0, to: subviews.count, by: columns).map { start in
+            let range = start..<min(start + columns, subviews.count)
+            let cell = cellWidth(range.count, width: width)
+            let height = range.map { subviews[$0].sizeThatFits(ProposedViewSize(width: cell, height: nil)).height }.max() ?? 0
+            return (range, height)
+        }
+    }
+
+    private func cellWidth(_ count: Int, width: CGFloat) -> CGFloat {
+        count > 1 ? (width - spacing * CGFloat(count - 1)) / CGFloat(count) : width
+    }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? Self.idealWidth
+        let lines = rows(subviews, width: width)
+        let height = lines.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, lines.count - 1))
+        return CGSize(width: width, height: height)
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(subviews, width: bounds.width) {
+            let cell = cellWidth(row.range.count, width: bounds.width)
+            for (column, index) in row.range.enumerated() {
+                subviews[index].place(at: CGPoint(x: bounds.minX + CGFloat(column) * (cell + spacing), y: y), anchor: .topLeading,
+                                      proposal: ProposedViewSize(width: cell, height: row.height))
+            }
+            y += row.height + spacing
+        }
+    }
+}
+
+/// "Most at risk" / "Watch" / "Closest limit" / "Check readings" (§3.2): the ranked reasons, worst first, each a jump
+/// to its limit, and the counts ("1 reached · 1 at risk · 2 watching · 1 unknown"). Nil content when hidden.
+public struct RiskSummaryPanel: View {
+    let frame: DisplayFrame
+    let placement: RiskSummaryPlacement
+    let jump: (LimitID) -> Void
+    @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
+
+    public init(frame: DisplayFrame, placement: RiskSummaryPlacement, jump: @escaping (LimitID) -> Void) {
+        self.frame = frame; self.placement = placement; self.jump = jump
+    }
+
+    public var body: some View {
+        if let summary = frame.summary(placement: placement) {
+            let reasons = Self.reasons(frame)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(Self.headline(summary.headline)).font(.caption.weight(.semibold))
+                    Spacer(minLength: 8)
+                    Text(summary.label).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                }
+                ForEach(reasons.shown) { row($0) }
+                if reasons.more > 0 {
+                    Text("+\(reasons.more) more").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            // A hairline, not a tint: warning text keeps the surface `WarningPalette` is checked on (§3.7).
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.12)))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Self.headline(summary.headline))
+        }
+    }
+
+    /// Watch or worse in rank order; otherwise the closest limit; with nothing live, the readings to check.
+    static func reasons(_ frame: DisplayFrame, limit: Int = 4) -> (shown: [DisplayFrame.Entry], more: Int) {
+        let urgent = frame.ranked.filter { ($0.severity ?? .uncertain) >= .watch }
+        let all = !urgent.isEmpty ? urgent : !frame.ranked.isEmpty ? Array(frame.ranked.prefix(1)) : frame.unavailable
+        return (Array(all.prefix(limit)), max(0, all.count - limit))
+    }
+
+    static func headline(_ headline: DisplayFrame.Headline) -> String {
+        switch headline {
+        case .mostAtRisk: "Most at risk"
+        case .watch: "Watch"
+        case .closestLimit: "Closest limit"
+        case .checkReadings: "Check readings"
+        }
+    }
+
+    private func row(_ entry: DisplayFrame.Entry) -> some View {
+        let p = LimitPresentation(entry, now: frame.now, calendar: calendar, locale: locale)
+        return Button { jump(entry.id) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(entry.limit.title).font(.callout).lineLimit(1)
+                    let line = p.status ?? p.estimate?.value ?? p.reset
+                    if let line {
+                        Label {
+                            Text(line)
+                        } icon: {
+                            if let symbol = LimitCard.symbol(p) { Image(systemName: symbol) }
+                        }
+                        .font(.caption)
+                        .limitToneStyle(p.tone)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 6)
+                Text(p.percentText).font(.callout.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(p.tone == .muted ? HierarchicalShapeStyle.secondary : .primary)
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(p.accessibilityLabel)
+        .accessibilityHint("Shows this limit")
+    }
+}

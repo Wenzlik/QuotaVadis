@@ -3,8 +3,8 @@ import QuotaCore
 
 /// One limit in the redesign (Docs/redesign-astra-6.3.md §3.1–3.2): the large main bar or a secondary card for the
 /// two-up grid, both with pace, reset and the estimate. Renders `LimitPresentation` only; it never calls a
-/// forecaster. Colour follows risk, the tick is the neutral even pace. Stands beside `LimitBar` until the popover is
-/// switched over (phase C2).
+/// forecaster. Colour follows risk, the tick is the neutral even pace. The Mac popover draws it through `ProviderSection`;
+/// `LimitBar` stays for the iPhone until phase D1.
 public struct LimitCard: View {
     public enum Style: Sendable { case main, card }
 
@@ -31,7 +31,8 @@ public struct LimitCard: View {
                 case .card:
                     card(p)
                         .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        // Fills the row `SecondaryGrid` gives it, so cards side by side share one height.
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         // A hairline, not a tint: warning text keeps the surface `WarningPalette` is checked on (§3.7).
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.12)))
                 }
