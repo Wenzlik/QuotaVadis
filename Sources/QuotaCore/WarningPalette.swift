@@ -23,6 +23,8 @@ public enum WarningPalette {
         }
     }
 
+    /// The surfaces must be the real composites under the text: a card that tints its background would leave them, so
+    /// `LimitCard` separates cards with a hairline instead.
     /// Light surfaces warning text sits on: white, GoodLimits.ai card and track, the light popover glass composite.
     public static let lightSurfaces: [UInt32] = [0xFFFFFF, 0xF2F2F2, 0xE6E6E7, 0xE5E5EA]
     /// Dark surfaces: GoodLimits.ai background and card, the dark popover glass composites, and Observatory's cards,

@@ -32,7 +32,8 @@ public struct LimitCard: View {
                     card(p)
                         .padding(8)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        // A hairline, not a tint: warning text keeps the surface `WarningPalette` is checked on (§3.7).
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.12)))
                 }
             }
             .accessibilityElement(children: .ignore)
@@ -48,13 +49,13 @@ public struct LimitCard: View {
     private func mainBar(_ p: LimitPresentation) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(p.title).font(.system(size: 13)).lineLimit(1)
+                Text(p.title).font(Self.font(13)).lineLimit(1)
                 Spacer(minLength: 6)
                 Text(p.percentText)
-                    .font(.system(size: 18, weight: .semibold, design: .monospaced))
+                    .font(Self.font(18, weight: .semibold, monospaced: true))
                     .foregroundStyle(p.tone == .muted ? HierarchicalShapeStyle.secondary : .primary)
                 Text(p.leftText.map { "\(p.usedSuffix) · \($0)" } ?? p.usedSuffix)
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .font(Self.font(12)).foregroundStyle(.secondary)
             }
             bar(p, height: 10)
             HStack(alignment: .firstTextBaseline) {
@@ -62,7 +63,7 @@ public struct LimitCard: View {
                 Spacer(minLength: 6)
                 if let countdown = p.resetCountdown { Text(countdown).monospacedDigit() }
             }
-            .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+            .font(Self.font(12)).foregroundStyle(.secondary).lineLimit(1)
             if let pace = p.pace { row(pace, help: p.paceHelp) }
             if let status = p.status { statusBlock(p, status: status, size: 13) }
             if let estimate = p.estimate { row(estimate, info: true) }
@@ -75,10 +76,10 @@ public struct LimitCard: View {
     private func card(_ p: LimitPresentation) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
-                Text(p.title).font(.system(size: 11)).lineLimit(2)
+                Text(p.title).font(Self.font(11)).lineLimit(2)
                 Spacer(minLength: 4)
                 Text(p.percentText)
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .font(Self.font(13, weight: .semibold, monospaced: true))
                     .foregroundStyle(p.tone == .muted ? HierarchicalShapeStyle.secondary : .primary)
             }
             bar(p, height: 6)
@@ -94,7 +95,7 @@ public struct LimitCard: View {
                 }
                 if let scenario = p.scenario { scenarioLine(scenario, size: 11) }
             }
-            .font(.system(size: 11)).foregroundStyle(.secondary)
+            .font(Self.font(11)).foregroundStyle(.secondary)
             .lineLimit(3).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -127,7 +128,7 @@ public struct LimitCard: View {
             Spacer(minLength: 0)
             if info, explain != nil { infoButton }
         }
-        .font(.system(size: 12))
+        .font(Self.font(12))
         .fixedSize(horizontal: false, vertical: true)
         .help(help ?? "")
     }
@@ -148,10 +149,10 @@ public struct LimitCard: View {
             } icon: {
                 if let symbol = Self.symbol(p) { Image(systemName: symbol) }
             }
-            .font(.system(size: size, weight: p.tone == .danger ? .semibold : .regular))
+            .font(Self.font(size, weight: p.tone == .danger ? .semibold : .regular))
             .limitToneStyle(p.tone)
             ForEach(p.statusNotes, id: \.self) { note in
-                Text(note).font(.system(size: max(11, size - 1))).limitToneStyle(p.tone == .muted ? .muted : p.tone)
+                Text(note).font(Self.font(max(11, size - 1))).limitToneStyle(p.tone == .muted ? .muted : p.tone)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -163,7 +164,7 @@ public struct LimitCard: View {
         } icon: {
             Image(systemName: "waveform.path").foregroundStyle(.secondary)
         }
-        .font(.system(size: size))
+        .font(Self.font(size))
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -173,6 +174,17 @@ public struct LimitCard: View {
             .foregroundStyle(.secondary)
             .help("Explain this estimate")
             .accessibilityLabel("Explain estimate")
+    }
+
+    /// The Mac's fixed point sizes (§3.2); on iOS the semantic style of that size, so Dynamic Type scales it.
+    static func font(_ size: CGFloat, weight: Font.Weight = .regular, monospaced: Bool = false) -> Font {
+        let design: Font.Design = monospaced ? .monospaced : .default
+        #if os(iOS)
+        let style: Font.TextStyle = size >= 18 ? .title3 : size >= 13 ? .footnote : size >= 12 ? .caption : .caption2
+        return .system(style, design: design, weight: weight)
+        #else
+        return .system(size: size, weight: weight, design: design)
+        #endif
     }
 
     /// Stop for reached, triangle for likely, diamond for watch, clock for a dated reading (§4.5).
