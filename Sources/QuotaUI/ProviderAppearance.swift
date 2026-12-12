@@ -44,8 +44,17 @@ public struct ProviderMark: View {
     let size: CGFloat
     public init(provider: ProviderID, size: CGFloat = 24) { self.provider = provider; self.size = size }
 
+    /// The brand icons live in the apps' asset catalogs; a host without them (qv-render-preview) gets the symbol tile.
+    static func bundled(_ name: String) -> Bool {
+        #if os(macOS)
+        NSImage(named: name) != nil
+        #else
+        UIImage(named: name) != nil
+        #endif
+    }
+
     public var body: some View {
-        if let name = provider.vendorImageName {
+        if let name = provider.vendorImageName, Self.bundled(name) {
             Image(name)
                 .resizable()
                 .interpolation(.high)
@@ -65,16 +74,18 @@ public struct ProviderMark: View {
     }
 }
 
-/// A card tinted very lightly with the provider's accent, over the platform's glass/material.
+/// A card tinted very lightly with the provider's accent, over the platform's glass/material. Untinted (accent hairline
+/// only) where warning text sits on it: `WarningPalette` is checked on the plain surfaces, not on a tint (§3.7).
 public struct AccentCard: ViewModifier {
     let accent: Color
     let cornerRadius: CGFloat
+    var tinted = true
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .background(accent.opacity(reduceTransparency ? 0.10 : 0.06), in: shape)
+            .background(accent.opacity(tinted ? (reduceTransparency ? 0.10 : 0.06) : 0), in: shape)
             .modifier(GlassCard(cornerRadius: cornerRadius))
             .overlay(shape.strokeBorder(accent.opacity(0.22), lineWidth: 1))
     }

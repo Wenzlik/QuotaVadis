@@ -11,40 +11,7 @@ import QuotaCore
 
 private let widgetLog = Logger(subsystem: "cz.zmrhal.QuotaVadis", category: "widgets")
 
-/// What the menu bar number (or one bar, in `.bars` style) represents.
-enum MenuBarSource: Hashable, Codable {
-    /// Highest usage across every visible provider.
-    case worst
-    /// One instance's primary (session) or secondary (weekly/monthly) window.
-    case provider(String, secondary: Bool)
-    /// One instance's spend against a cap (Claude "Extra usage", Cursor usage-based cost).
-    case spend(String)
-    /// One instance's specific window by id — the only way to reach a window that is neither primary nor
-    /// secondary, e.g. Cursor's Grok Bot or Claude's per-model Sonnet/Opus weekly windows.
-    case window(String, windowID: String)
-
-    var storageKey: String {
-        switch self {
-        case .worst: "worst"
-        case .provider(let id, let secondary): "\(id)|\(secondary ? "secondary" : "primary")"
-        case .spend(let id): "\(id)|spend"
-        case .window(let id, let windowID): "\(id)|window|\(windowID)"
-        }
-    }
-
-    init(storageKey: String) {
-        let parts = storageKey.split(separator: "|", omittingEmptySubsequences: false)
-        if parts.count == 3, parts[1] == "window" {
-            self = .window(String(parts[0]), windowID: String(parts[2]))
-        } else if parts.count == 2 {
-            self = parts[1] == "spend" ? .spend(String(parts[0])) : .provider(String(parts[0]), secondary: parts[1] == "secondary")
-        } else {
-            self = .worst
-        }
-    }
-}
-
-/// Icon glyph, or up to `AppModel.maxBars` CodexBar-style filled bars (see `menuBarBarSources`).
+/// Icon glyph, or up to `MenuBarSlots.max` CodexBar-style filled bars (see `menuBarBarSources`).
 enum MenuBarDisplayStyle: String, Codable, CaseIterable {
     case icon
     case bars
@@ -73,8 +40,9 @@ final class AppModel {
     var lastRefresh: Date?
     var isRefreshing = false
     var isRefreshingCosts = false
-    /// Local consumption samples for pace/forecast (~KB, Application Support/QuotaVadis/usage-history.json).
-    private(set) var usageHistory = UsageHistory.load()
+    /// Local consumption samples for pace/forecast (~KB, Application Support/QuotaVadis/usage-history.json), and
+    /// how each new measurement is accepted into them.
+    let measurements = MeasurementCoordinator()
 
     // iCloud sync
     var syncStatus: CloudSync.Status = .unknown
@@ -93,11 +61,8 @@ final class AppModel {
     // Settings. Stored directly in UserDefaults; @AppStorage inside @Observable is not supported.
     var enabledProviders: Set<ProviderID> {
         didSet {
+            // A menu bar choice of a provider turned off stays saved and shows a dash until it is back (§3.3).
             defaults.set(enabledProviders.map(\.rawValue).sorted(), forKey: "enabledProviders")
-            if case .provider(let id, _) = menuBarSource,
-               !enabledProviders.contains(where: { id == $0.rawValue || id.hasPrefix($0.rawValue + ":") }) {
-                menuBarSource = .worst
-            }
             updateWidgets()
             schedulePublish()
             if !applyingOnboarding { Task { await refresh() } }
@@ -111,6 +76,11 @@ final class AppModel {
     /// Why the current adaptive delay was chosen, for Settings.
     private(set) var adaptiveReason: AdaptiveRefreshPolicy.Reason?
     private(set) var nextRefreshAt: Date?
+    /// Delay of the refresh currently scheduled (adaptive or fixed); the basis of new measurements' deadlines.
+    private var scheduledRefreshDelay: TimeInterval = 30 * 60
+    /// Deadline interval frozen per measurement when it was acquired, keyed by instance id. A replay of the same
+    /// measurement (same `fetchedAt`) keeps it; a new measurement gets the interval in effect after its refresh.
+    private var measurementIntervals: [String: (measuredAt: Date, interval: TimeInterval)] = [:]
     private var lastPanelOpen: Date?
     var warnAtPercent: Int {
         didSet { defaults.set(warnAtPercent, forKey: "warnAtPercent"); alerts.warnAtPercent = warnAtPercent }
@@ -121,18 +91,24 @@ final class AppModel {
     var notifyExtraUsage: Bool {
         didSet { defaults.set(notifyExtraUsage, forKey: "notifyExtraUsage"); alerts.notifyExtraUsage = notifyExtraUsage }
     }
+    /// Likely-full and reached notifications (§3.6): off until the user turns them on.
+    var notifyForecast: Bool {
+        didSet { defaults.set(notifyForecast, forKey: "notifyForecast"); alerts.notifyForecast = notifyForecast }
+    }
+    /// macOS refused or has not yet asked for notification permission; Settings offers System Settings.
+    var notificationsDenied = false
     var launchAtLogin: Bool {
         didSet { applyLaunchAtLogin() }
     }
     var menuBarSource: MenuBarSource {
-        didSet { defaults.set(menuBarSource.storageKey, forKey: "menuBarSource") }
+        didSet { defaults.set(menuBarSource.storageKey, forKey: MenuBarPreferences.sourceKey) }
     }
     var menuBarDisplayStyle: MenuBarDisplayStyle {
         didSet { defaults.set(menuBarDisplayStyle.rawValue, forKey: "menuBarDisplayStyle") }
     }
     /// 1–4 sources shown as filled bars instead of the icon glyph, style `.bars` only.
     var menuBarBarSources: [MenuBarSource] {
-        didSet { defaults.set(menuBarBarSources.map(\.storageKey), forKey: "menuBarBarSources") }
+        didSet { defaults.set(menuBarBarSources.map(\.storageKey), forKey: MenuBarPreferences.barsKey) }
     }
     var menuBarStyle: MenuBarBadgeStyle {
         didSet { defaults.set(menuBarStyle.rawValue, forKey: "qv.menubarStyle") }
@@ -140,6 +116,10 @@ final class AppModel {
     /// Where the panel shows the "Most at risk / Closest limit" summary (and its "N limits at risk" badge).
     var riskSummaryPlacement: RiskSummaryPlacement {
         didSet { defaults.set(riskSummaryPlacement.rawValue, forKey: "riskSummaryPlacement") }
+    }
+    /// Full cards (default) or a compact list of each account's main bar.
+    var panelDensity: PanelDensity {
+        didSet { defaults.set(panelDensity.rawValue, forKey: PanelDensity.storageKey) }
     }
     var menuBarPercentPlacement: MenuBarPercentPlacement {
         didSet { defaults.set(menuBarPercentPlacement.rawValue, forKey: "menuBarPercentPlacement") }
@@ -154,7 +134,7 @@ final class AppModel {
     }
     /// Windows left out of the "Highest usage" menu bar number, as "<instanceID>/<windowID>". New windows count by default.
     var menuBarExcluded: Set<String> {
-        didSet { defaults.set(menuBarExcluded.sorted(), forKey: "menuBarExcluded") }
+        didSet { defaults.set(menuBarExcluded.sorted(), forKey: MenuBarPreferences.excludedKey) }
     }
     /// Colour app icon instead of the monochrome flame glyph.
     var useAppIconInMenuBar: Bool {
@@ -200,8 +180,17 @@ final class AppModel {
             syncedDevices = []
             lastSyncRead = nil
             syncReadWarning = nil
-            defaults.set(!syncEnabled, forKey: "pendingCloudRemoval")
+            defaults.set(!syncEnabled, forKey: CloudRemoval.pendingKey)
             requestSync()
+        }
+    }
+    /// Attach derived rates and estimates to what sync publishes (§5.3, decision 4). On by default; off keeps rate
+    /// evidence on this Mac, and the phone falls back to its own labelled local estimate. Applies only with sync on.
+    var shareRateEvidence: Bool {
+        didSet {
+            guard shareRateEvidence != oldValue else { return }
+            defaults.set(shareRateEvidence, forKey: EvidenceFeature.shareKey)
+            if syncEnabled { requestSync() }   // publish at once: evidence already in iCloud leaves with the next record
         }
     }
     /// Instances whose row is expanded to the full detail. Remembered across launches.
@@ -210,8 +199,16 @@ final class AppModel {
     }
     /// The window drawn as the big bar on a card, instance id → window id. No entry = the default (session, else first).
     var primaryWindowIDs: [String: String] {
-        didSet { defaults.set(primaryWindowIDs, forKey: "primaryWindowIDs") }
+        didSet {
+            defaults.set(primaryWindowIDs, forKey: "primaryWindowIDs")
+            // The widgets draw the same main bar (§3.5): hand the pick over at once, not at the next refresh.
+            guard primaryWindowIDs != oldValue else { return }
+            SharedStore.mainPicks = primaryWindowIDs
+            WidgetCenter.shared.reloadAllTimelines()
+        }
     }
+    /// Shown at the top of the panel when a widget's limit could not be found ("Selection unavailable", §3.5).
+    var panelNotice: String?
     /// Where Claude limits come from: Claude Code login, claude.ai web session (desktop app / Chrome / pasted key), or both.
     var claudeSource: UsageService.ClaudeSource {
         didSet { defaults.set(claudeSource.rawValue, forKey: "claudeSource"); rebuildFetchers() }
@@ -275,6 +272,7 @@ final class AppModel {
     private func rebuildFetchers(userRefresh: Bool = true) {
         let fetchers = UsageService.defaultFetchers(extraClaudeServices: extraClaudeServices, claudeSource: claudeSource,
                                                     coveredOrganizations: coveredOrganizations)
+        loginGenerations.invalidate([.claude])
         states = states.filter { key, _ in !key.hasPrefix("claude") }
         pendingWebStates.removeAll()
         Task {
@@ -323,20 +321,32 @@ final class AppModel {
         } else {
             refreshIntervalSeconds = 0   // adaptive by default
         }
+        // §3.6: "Never" used to silence resets as well. Keep that once for those users; from then on the reset
+        // switch stands on its own.
+        if !defaults.bool(forKey: "resetChoiceMigrated") {
+            if (defaults.object(forKey: "warnAtPercent") as? Int ?? 80) > 100 { defaults.set(false, forKey: "notifyOnReset") }
+            defaults.set(true, forKey: "resetChoiceMigrated")
+        }
         warnAtPercent = defaults.object(forKey: "warnAtPercent") as? Int ?? 80
         notifyOnReset = defaults.object(forKey: "notifyOnReset") as? Bool ?? true
         notifyExtraUsage = defaults.object(forKey: "notifyExtraUsage") as? Bool ?? true
-        alerts = QuotaAlertEngine(warnAtPercent: defaults.object(forKey: "warnAtPercent") as? Int ?? 80,
-                                  notifyOnReset: defaults.object(forKey: "notifyOnReset") as? Bool ?? true,
-                                  notifyExtraUsage: defaults.object(forKey: "notifyExtraUsage") as? Bool ?? true,
-                                  warned: Set(defaults.stringArray(forKey: "warnedKeys") ?? []),
-                                  creditBaseline: defaults.dictionary(forKey: "creditBaseline") as? [String: Double] ?? [:])
+        notifyForecast = defaults.bool(forKey: "notifyForecast")
+        shareRateEvidence = EvidenceFeature.isEnabled(in: defaults)
+        var engine = QuotaAlertEngine(warnAtPercent: defaults.object(forKey: "warnAtPercent") as? Int ?? 80,
+                                      notifyOnReset: defaults.object(forKey: "notifyOnReset") as? Bool ?? true,
+                                      notifyExtraUsage: defaults.object(forKey: "notifyExtraUsage") as? Bool ?? true,
+                                      notifyForecast: defaults.bool(forKey: "notifyForecast"))
+        engine.restore(from: defaults)
+        alerts = engine
         launchAtLogin = SMAppService.mainApp.status == .enabled
-        menuBarSource = MenuBarSource(storageKey: defaults.string(forKey: "menuBarSource") ?? "worst")
+        // Stored choices load as they are; the status item's source never changes on its own (§3.3, Decisions 5).
+        let menuBar = MenuBarPreferences.load(from: defaults)
+        menuBarSource = menuBar.source
         menuBarDisplayStyle = MenuBarDisplayStyle(rawValue: defaults.string(forKey: "menuBarDisplayStyle") ?? "") ?? .icon
-        menuBarBarSources = defaults.stringArray(forKey: "menuBarBarSources").map { $0.map(MenuBarSource.init(storageKey:)) } ?? [.worst]
+        menuBarBarSources = menuBar.bars
         menuBarStyle = MenuBarBadgeStyle(rawValue: defaults.string(forKey: "qv.menubarStyle") ?? "") ?? .circular
         riskSummaryPlacement = RiskSummaryPlacement(storedValue: defaults.string(forKey: "riskSummaryPlacement"))
+        panelDensity = PanelDensity(storedValue: defaults.string(forKey: PanelDensity.storageKey))
         menuBarPercentPlacement = MenuBarPercentPlacement(rawValue: defaults.string(forKey: "menuBarPercentPlacement") ?? "") ?? .beside
         menuBarShowVendorIcons = defaults.bool(forKey: "menuBarShowVendorIcons")
         showPercentInMenuBar = defaults.object(forKey: "showPercentInMenuBar") as? Bool ?? true
@@ -344,7 +354,7 @@ final class AppModel {
         let theme = AppTheme.migrate(defaults)
         appTheme = theme
         SharedStore.appTheme = theme
-        menuBarExcluded = Set(defaults.stringArray(forKey: "menuBarExcluded") ?? [])
+        menuBarExcluded = menuBar.excluded
         fastModeAt2x = defaults.bool(forKey: "fastModeAt2x")
         syncEnabled = defaults.object(forKey: "syncEnabled") as? Bool ?? true
         lastSyncPush = defaults.object(forKey: "lastSyncPush") as? Date
@@ -361,10 +371,16 @@ final class AppModel {
         claudeConnectTipDismissed = defaults.bool(forKey: "claudeConnectTipDismissed")
         observeScreenLock()
         scheduleRefresh()
-        if !syncEnabled && defaults.bool(forKey: "pendingCloudRemoval") { requestSync() }
+        if CloudRemoval.isPending(syncEnabled: syncEnabled, in: defaults) { requestSync() }
         // First launch reads nothing until the welcome window is finished (see `refresh`).
         if hasOnboarded { Task { await refresh() } }
         claudeSignIn.onConnected = { [weak self] in self?.claudeDidConnect() }
+        // Set before any refresh: a Snooze tapped in Notification Center can relaunch the app and arrive first.
+        notifications.onSnooze = { [weak self] key in
+            guard let self else { return }
+            alerts.snooze(key: key)
+            alerts.save(to: defaults)
+        }
         repairWidgetRegistration()
         syncAppIcon()   // a manual GoodLimits.ai choice applies before the first refresh
     }
@@ -388,6 +404,7 @@ final class AppModel {
         // Choosing Claude Code's login in the welcome flow was informed; the panel's nudge is for older installs.
         if source == .claudeCode { claudeConnectTipDismissed = true }
         let fetchers = UsageService.defaultFetchers(extraClaudeServices: extraClaudeServices, claudeSource: claudeSource)
+        loginGenerations.invalidate([.claude])
         Task {
             await service.setFetchers(fetchers, invalidating: [.claude])
             applyingOnboarding = false
@@ -465,53 +482,39 @@ final class AppModel {
         }
     }
 
-    /// The number shown in the menu bar, per the user's `menuBarSource` choice.
-    var menuBarPercent: Double? { percent(for: menuBarSource) }
-    var menuBarIsStale: Bool { isStale(for: menuBarSource) }
-    var menuBarAccessibilityLabel: String {
-        guard percent(for: menuBarSource) != nil else { return "QuotaVadis, no usage data. Open to set up tools." }
-        return accessibilityLabel(for: menuBarSource)
-    }
-
-    /// `.bars` style: one reading per bar, in order.
-    var menuBarBarPercents: [Double?] { menuBarBarSources.map { percent(for: $0) } }
-    var menuBarBarVendorIcons: [MenuBarVendorMark?] { menuBarBarSources.map { vendorIcon(for: $0) } }
-    /// Drawn smaller: a visual cue that this bar's window is the short one (session/5h) when a same-provider
-    /// pair of bars (e.g. Claude 5h + Claude weekly) would otherwise show two identical marks.
-    var menuBarBarIconIsShortWindow: [Bool] { menuBarBarSources.map { measurement(for: $0)?.window.kind == .session } }
-    var menuBarBarIsStale: Bool { menuBarBarSources.contains { isStale(for: $0) } }
-    var menuBarBarAccessibilityLabel: String {
-        menuBarBarSources.map { accessibilityLabel(for: $0) }.joined(separator: "; ")
-    }
-
-    private func measurement(for source: MenuBarSource) -> (snapshot: UsageSnapshot, window: UsageWindow)? {
-        switch source {
-        case .worst:
-            return visibleInstances.compactMap { instance -> (snapshot: UsageSnapshot, window: UsageWindow)? in
-                guard let snapshot = states[instance.id]?.snapshot else { return nil }
-                let candidates = (snapshot.alertWindows.isEmpty ? snapshot.windows : snapshot.alertWindows)
-                    .filter { !menuBarExcluded.contains("\(instance.id)/\($0.id)") }
-                guard let window = candidates.max(by: { $0.usedPercent < $1.usedPercent }) else { return nil }
-                return (snapshot, window)
-            }.max { $0.window.usedPercent < $1.window.usedPercent }
-        case .provider(let id, let secondary):
-            guard visibleInstances.contains(where: { $0.id == id }), let snapshot = states[id]?.snapshot,
-                  let window = (secondary ? snapshot.secondaryWindow : snapshot.primaryWindow) ?? snapshot.worstWindow else { return nil }
-            return (snapshot, window)
-        case .window(let id, let windowID):
-            guard let snapshot = states[id]?.snapshot, let window = snapshot.windows.first(where: { $0.id == windowID }) else { return nil }
-            return (snapshot, window)
-        case .spend:
-            return nil
+    /// Menu bar choices resolved against the panel's frame at `now` (§3.3), so the bar, the panel and the summary agree.
+    /// Only shown instances take part: a provider turned off supplies no cached value.
+    func menuBarContext(now: Date = .now) -> MenuBarContext {
+        let instances = visibleInstances.compactMap { instance in
+            states[instance.id]?.snapshot.map { MenuBarContext.Instance(id: instance.id, name: title(for: instance), snapshot: $0) }
         }
+        return MenuBarContext(frame: assessmentFrame(now: now), now: now, instances: instances, mainPicks: primaryWindowIDs,
+                              excluded: menuBarExcluded)
     }
 
-    /// Spend (Claude "Extra usage", Cursor usage-based cost) as a percent of its cap; nil without a cap.
-    private func spendPercent(for id: String) -> Double? { states[id]?.snapshot?.credits.first?.usedPercent }
+    /// What the status item shows at `now`: one reading per bar in the bars style, else the single number's.
+    func menuBarReadings(now: Date = .now) -> [MenuBarReading?] {
+        let context = menuBarContext(now: now)
+        return menuBarDisplayStyle == .bars ? menuBarBarSources.map { context.reading($0) } : [context.reading(menuBarSource)]
+    }
 
-    private func percent(for source: MenuBarSource) -> Double? {
-        if case .spend(let id) = source { return spendPercent(for: id) }
-        return measurement(for: source)?.window.usedPercent
+    /// One drawn slot: the reading's length and status mark, its vendor mark, and whether it is the short window.
+    func menuBarSlot(_ reading: MenuBarReading?) -> MenuBarSlot {
+        guard let reading else { return MenuBarSlot(percent: nil, mark: .plain) }
+        let snapshot = states[reading.entry.id.instanceID]?.snapshot
+        let window = snapshot.flatMap { snapshot in
+            zip(LimitSelection.windowKeys(snapshot), snapshot.windows).first { $0.0 == reading.entry.limit.sourceKey }?.1
+        }
+        return MenuBarSlot(percent: reading.percent, mark: reading.mark, icon: vendorIcon(for: reading),
+                           isShortWindow: window?.kind == .session)
+    }
+
+    /// VoiceOver and the tooltip: each slot's source, limit, percentage, status, age and reset.
+    func menuBarAccessibilityLabel(_ readings: [MenuBarReading?], now: Date = .now) -> String {
+        guard readings.contains(where: { $0 != nil }) else {
+            return visibleInstances.isEmpty ? "QuotaVadis, no usage data. Open to set up tools." : "QuotaVadis, no current reading."
+        }
+        return readings.map { $0?.accessibilityLabel(now: now) ?? "No current reading" }.joined(separator: "; ")
     }
 
     /// A mark to draw ahead of a bar. Claude/Cursor/Codex use menu-bar-only monochrome silhouettes derived
@@ -519,13 +522,12 @@ final class AppModel {
     /// settings keep the full-colour `Vendor*` assets via `ProviderMark`. Gemini stays a colourless template
     /// glyph. Grok Bot prefers the real icon of the installed "Grok Bot" app when present, else a hand-drawn
     /// original shape.
-    private func vendorIcon(for source: MenuBarSource) -> MenuBarVendorMark? {
-        if case .window(_, let windowID) = source, windowID == "grok-bot" {
+    private func vendorIcon(for reading: MenuBarReading) -> MenuBarVendorMark? {
+        if reading.entry.limit.sourceKey == "grok-bot" {
             if let real = Self.desaturatedAppIcon("Grok Bot") { return MenuBarVendorMark(image: real, isTemplate: false) }
             return MenuBarVendorMark(image: OriginalVendorIcons.grok, isTemplate: true)
         }
-        guard let id = instanceID(for: source), let provider = states[id]?.snapshot?.provider else { return nil }
-        switch provider {
+        switch reading.entry.limit.provider {
         case .claude: return NSImage(named: "MenuBarVendorClaude").map { MenuBarVendorMark(image: $0, isTemplate: true) }
         case .cursor: return NSImage(named: "MenuBarVendorCursor").map { MenuBarVendorMark(image: $0, isTemplate: true) }
         case .codex: return NSImage(named: "MenuBarVendorCodex").map { MenuBarVendorMark(image: $0, isTemplate: true) }
@@ -576,30 +578,6 @@ final class AppModel {
         return NSImage(cgImage: cgImage, size: NSSize(width: side, height: side))
     }
 
-    private func instanceID(for source: MenuBarSource) -> String? {
-        switch source {
-        case .worst: return measurement(for: .worst)?.snapshot.instanceID
-        case .provider(let id, _), .spend(let id), .window(let id, _): return id
-        }
-    }
-
-    private func isStale(for source: MenuBarSource) -> Bool {
-        guard let id = instanceID(for: source) else { return false }
-        let provider = states[id]?.snapshot?.provider ?? ProviderID.allCases.first { id.hasPrefix($0.rawValue) } ?? .claude
-        return ProviderSyncStatus(instanceID: id, provider: provider, state: states[id] ?? .unavailable, lastAttemptAt: nil,
-                                  refreshInterval: TimeInterval(refreshIntervalSeconds)).freshness() != .fresh
-    }
-
-    private func accessibilityLabel(for source: MenuBarSource) -> String {
-        if case .spend(let id) = source {
-            guard let snapshot = states[id]?.snapshot, let credits = snapshot.credits.first else { return "\(id), no spend data." }
-            return "\(snapshot.provider.displayName), \(credits.title), \(Int((credits.usedPercent ?? 0).rounded())) percent of cap used"
-        }
-        guard let measurement = measurement(for: source) else { return "No usage data." }
-        return "\(measurement.snapshot.provider.displayName), \(measurement.window.title), \(Int(measurement.window.usedPercent.rounded())) percent used, " +
-            "\(isStale(for: source) ? "stale measurement" : "fresh measurement")"
-    }
-
     func title(for instance: Instance) -> String {
         guard instance.provider == .claude, instance.id != "claude" else { return instance.provider.displayName }
         let base = instance.id.hasPrefix("claude-web") ? "Claude" : instance.provider.displayName
@@ -608,68 +586,110 @@ final class AppModel {
     }
 
     func forecast(instanceID: String, window: UsageWindow, now: Date = .now) -> UsageForecast? {
+        // A failed read has no forecast, however recent its cached snapshot (§4.1.3): its status is stale at once.
+        // Until phase C draws the paused state, the card falls back to the usage-level colours meanwhile.
+        if case .failed = states[instanceID] { return nil }
         let snapshot = states[instanceID]?.snapshot
-        // Stale = two missed refreshes, as in the sync status; adaptive refresh waits up to 30 min between ticks.
-        let interval = isAdaptiveRefresh ? 30 * 60 : TimeInterval(refreshIntervalSeconds)
-        return usageHistory.forecast(for: window, instanceID: snapshot?.instanceID ?? instanceID, now: now,
-                                     measuredAt: snapshot?.fetchedAt,
-                                     staleAfter: ProviderSyncStatus.staleAfter(refreshInterval: interval))
+        // Stale = the measurement's own deadline, the same one the sync status, widgets and the phone use.
+        return measurements.forecast(for: window, in: snapshot, instanceID: instanceID, now: now,
+                                     staleAfter: ProviderSyncStatus.staleAfter(refreshInterval: measurementInterval(for: instanceID)))
     }
 
-    /// The panel header: every alert window by its forecast risk (usage level without one), plus spend already
-    /// at or past its cap. Spend that mirrors a window (Cursor's included usage) is that window, not a second limit.
-    func riskSummary(now: Date = .now) -> RiskSummary? {
-        var items: [RiskItem] = []
-        for instance in visibleInstances {
-            guard let snapshot = states[instance.id]?.snapshot else { continue }
-            items += RiskItem.items(for: snapshot, name: title(for: instance), now: now) {
-                forecast(instanceID: instance.id, window: $0, now: now)
-            }
+    /// The panel's and dashboard's assessment at `now`: the revised frame while the phase-B switches are on, otherwise
+    /// today's forecast and pace through the same presentation, so the popover works without revised history.
+    func assessmentFrame(now: Date = .now) -> AssessmentFrame {
+        let inputs = assessmentInputs()
+        guard var frame = measurements.frame else { return legacyFrame(inputs.measured, unread: inputs.unread, now: now) }
+        // Taken when the last refresh finished. Instances turned off or removed since leave at once. A reading streamed
+        // in (or failed) while a refresh still runs is not the one the frame assessed: never shown with the previous
+        // measurement's estimate and risk, it is assessed alone through today's forecast until the batch commits.
+        let behind = inputs.measured.filter { input in
+            guard let limit = frame.limits.first(where: { $0.id.instanceID == input.snapshot.instanceID }) else { return true }
+            return limit.reading.measuredAt != input.snapshot.fetchedAt || limit.reading.failed != input.failed
         }
-        return RiskSummary(items: items)
+        let current = Set(inputs.measured.map(\.snapshot.instanceID)).subtracting(behind.map(\.snapshot.instanceID))
+        frame.limits.removeAll { !current.contains($0.id.instanceID) }
+        frame.limits += legacyFrame(behind, unread: [], now: now).limits
+        frame.unreadInstances = inputs.unread.sorted()
+        frame.missingSources = AssessmentEngine.missingSources(inputs.measured.map(\.snapshot))
+        return frame
+    }
+
+    private func legacyFrame(_ measured: [MeasurementInput], unread: [String], now: Date) -> AssessmentFrame {
+        AssessmentEngine.legacy(measured, unread: unread, deviceID: DeviceIdentity.id) { input, window in
+            forecast(instanceID: input.snapshot.instanceID, window: window, now: now)
+        }
+    }
+
+    /// The limit a dashboard window should bring into view when it opens, by instance id (a window or credit id).
+    var dashboardFocus: [String: String] = [:]
+
+    /// Every shown instance's current measurement for `MeasurementCoordinator`'s assessment, with its frozen deadline,
+    /// and the shown instances that failed with nothing cached (never "all clear" while one is unread).
+    private func assessmentInputs() -> (measured: [MeasurementInput], unread: [String]) {
+        var measured: [MeasurementInput] = [], unread: [String] = []
+        for instance in visibleInstances {
+            guard let state = states[instance.id] else { continue }
+            var failed = false
+            if case .failed = state { failed = true }
+            guard let snapshot = state.snapshot else {
+                if failed { unread.append(instance.id) }
+                continue
+            }
+            measured.append(MeasurementInput(snapshot: snapshot, name: title(for: instance), failed: failed,
+                                             staleAt: MeasurementPolicy.staleAt(measuredAt: snapshot.fetchedAt,
+                                                                                interval: measurementInterval(for: instance.id))))
+        }
+        return (measured, unread)
+    }
+
+    /// The interval behind an instance's current measurement deadline: frozen at acquisition, or for a measurement
+    /// not frozen yet (streamed in before its refresh finished) the one in effect now.
+    func measurementInterval(for id: String) -> TimeInterval {
+        let snapshot = states[id]?.snapshot
+        if let snapshot, let frozen = measurementIntervals[id], frozen.measuredAt == snapshot.fetchedAt { return frozen.interval }
+        let provider = snapshot?.provider ?? ProviderID.allCases.first { id.hasPrefix($0.rawValue) } ?? .claude
+        return MeasurementPolicy.effectiveInterval(scheduled: scheduledRefreshDelay, provider: provider)
     }
 
     /// Every window that can feed "Highest usage", for the Settings checklist.
-    var menuBarCandidates: [(key: String, label: String)] {
-        visibleInstances.flatMap { instance -> [(key: String, label: String)] in
+    var menuBarCandidates: [(key: String, instanceID: String, windowKey: String, label: String)] {
+        visibleInstances.flatMap { instance -> [(key: String, instanceID: String, windowKey: String, label: String)] in
             guard let snapshot = states[instance.id]?.snapshot else { return [] }
             let windows = snapshot.alertWindows.isEmpty ? snapshot.windows : snapshot.alertWindows
-            return windows.map { ("\(instance.id)/\($0.id)", "\(title(for: instance)) · \($0.title)") }
+            // Keyed like the limits (`LimitSelection.windowKeys`): windows sharing an id stay two toggles.
+            let titles = LimitSelection.windowTitles(snapshot)
+            return zip(LimitSelection.windowKeys(snapshot), snapshot.windows).enumerated().filter { windows.contains($0.element.1) }
+                .map { ("\(instance.id)/\($0.element.0)", instance.id, $0.element.0, "\(title(for: instance)) · \(titles[$0.offset])") }
         }
     }
 
-    /// Menu bar choices that make sense right now: only windows the providers actually report.
-    var menuBarSourceOptions: [(MenuBarSource, String)] {
-        var options: [(MenuBarSource, String)] = [(.worst, "Highest usage")]
-        for instance in visibleInstances {
-            let snapshot = states[instance.id]?.snapshot
-            let name = title(for: instance)
-            if let w = snapshot?.primaryWindow { options.append((.provider(instance.id, secondary: false), "\(name) · \(w.title)")) }
-            if let w = snapshot?.secondaryWindow, w.id != snapshot?.primaryWindow?.id {
-                options.append((.provider(instance.id, secondary: true), "\(name) · \(w.title)"))
-            }
-            if let credits = snapshot?.credits.first, credits.limit != nil {
-                options.append((.spend(instance.id), "\(name) · \(credits.title)"))
-            }
-            // Any window beyond primary/secondary (Cursor's Grok Bot, Claude's per-model Sonnet/Opus weekly
-            // windows) is otherwise unreachable — primary/secondary only ever resolve to one window each.
-            let extras = (snapshot?.windows ?? []).filter { $0.id != snapshot?.primaryWindow?.id && $0.id != snapshot?.secondaryWindow?.id }
-            for w in extras { options.append((.window(instance.id, windowID: w.id), "\(name) · \(w.title)")) }
-        }
-        return options
+    /// Whether a window counts in Highest usage; a plain id excluded before windows shared it covers all of them.
+    func isCountedInHighestUsage(instanceID: String, windowKey: String) -> Bool {
+        !MenuBarPreferences.excludes(menuBarExcluded, instanceID: instanceID, windowKey: windowKey)
     }
 
-    /// `.bars` style holds 1–4; a picker binds to `barSource(at:)`/`setBarSource(_:at:)`.
-    static let maxBars = 4
-    func barSource(at index: Int) -> MenuBarSource { menuBarBarSources.indices.contains(index) ? menuBarBarSources[index] : .worst }
-    func setBarSource(_ source: MenuBarSource, at index: Int) {
-        var sources = menuBarBarSources
-        while sources.count <= index { sources.append(.worst) }
-        sources[index] = source
-        menuBarBarSources = Array(sources.prefix(Self.maxBars))
+    func setCountedInHighestUsage(_ counted: Bool, instanceID: String, windowKey: String) {
+        let keys = states[instanceID]?.snapshot.map(LimitSelection.windowKeys) ?? [windowKey]
+        menuBarExcluded = MenuBarPreferences.excluding(menuBarExcluded, instanceID: instanceID, windowKey: windowKey,
+                                                       counted: counted, windowKeys: keys)
     }
-    func addBar() { if menuBarBarSources.count < Self.maxBars { menuBarBarSources.append(.worst) } }
-    func removeBar(at index: Int) { if menuBarBarSources.count > 1 { menuBarBarSources.remove(at: index) } }
+
+    /// Bar slots (§3.3): up to four, in the user's order; each edit keeps the cap.
+    func setBarSource(_ source: MenuBarSource, at index: Int) { menuBarBarSources = MenuBarSlots.set(source, at: index, in: menuBarBarSources) }
+    func addBar() { menuBarBarSources = MenuBarSlots.adding(to: menuBarBarSources) }
+    func removeBar(at index: Int) { menuBarBarSources = MenuBarSlots.removing(at: index, from: menuBarBarSources) }
+    func moveBar(at index: Int, by offset: Int) { menuBarBarSources = MenuBarSlots.moving(at: index, by: offset, in: menuBarBarSources) }
+
+    /// Legacy first-credit pins become typed cap pins once a reading shows which budget they meant (§5.3); an
+    /// ambiguous one stays as stored.
+    private func concretizeCapPins() {
+        let snapshots = states.compactMapValues(\.snapshot)
+        let source = menuBarSource.concretized(snapshots)
+        if source != menuBarSource { menuBarSource = source }
+        let bars = menuBarBarSources.map { $0.concretized(snapshots) }
+        if bars != menuBarBarSources { menuBarBarSources = bars }
+    }
 
     /// com.apple.screenIsLocked/Unlocked fire for both the screensaver lock and the login window after sleep.
     private func observeScreenLock() {
@@ -699,22 +719,12 @@ final class AppModel {
             if refreshAgain { refreshAgain = false; Task { await ProviderInteractionContext.$userInitiated.withValue(false) { await refresh() } } }
         }
         for instance in visibleInstances { lastAttempts[instance.id] = .now }
+        // A sign-in on this actor while the fetch runs makes its results about the old account; the service only
+        // notices after `onResult` returns or once its own invalidation lands, so check here as well.
+        let logins = loginGenerations
         let result = await service.refresh(enabled: enabledProviders) { [weak self] id, state in
-            await self?.received(id: id, state: state)
-        }
-        for state in result.values {
-            if case .fresh(let snapshot) = state { usageHistory.record(snapshot) }
-        }
-        var validKeys: Set<String> = []
-        for state in result.values {
-            if case .fresh(let snapshot) = state {
-                for window in snapshot.windows {
-                    validKeys.insert(UsageHistory.key(instanceID: snapshot.instanceID, windowID: window.id))
-                }
-            }
-        }
-        usageHistory.prune(keeping: validKeys)
-        try? usageHistory.save()
+            await self?.received(id: id, state: state, logins: logins)
+        }.filter { loginGenerations.accepts($0.key, since: logins) }
         // claude-web rows were held back in `pendingWebStates` while streaming (see `received`) precisely so
         // they land already deduped, in the same tick as this cleanup — never shown then yanked a moment later.
         for (id, state) in pendingWebStates { states[id] = state }
@@ -727,11 +737,29 @@ final class AppModel {
         for (key, state) in states where key.hasPrefix("claude-web:") {
             if let org = state.snapshot?.organization, covered.contains(org) { states[key] = nil }
         }
+        // The delay that follows this refresh, decided once and only now that the fetch is over: a cadence switch,
+        // an opened panel or low-power mode during the fetch is already in it. Every measurement this refresh
+        // brought freezes it before its first write to the widget file or iCloud, and the timer below is armed with
+        // the same decision, so a deadline (at least 2 × delay + 1 min) cannot pass before the next scheduled read.
+        let decision = upcomingRefreshDecision()
+        for (id, state) in result { freezeInterval(id: id, state: state, upcomingDelay: decision.delay) }
+        // A measurement already written while the fetch ran keeps the interval it was written with (see
+        // `freezeWrittenMeasurements`); the next read comes before that shorter deadline can pass.
+        let written = result.compactMap { entry -> TimeInterval? in
+            guard case .fresh(let snapshot) = entry.value, let frozen = measurementIntervals[entry.key],
+                  frozen.measuredAt == snapshot.fetchedAt else { return nil }
+            return frozen.interval
+        }.min()
+        measurementIntervals = measurementIntervals.filter { states[$0.key] != nil }
+        // History takes each measurement once, at its own time; the assessment (when on) uses the deadlines just frozen.
+        measurements.accept(result.values) { assessmentInputs() }
+        concretizeCapPins()
         updateWidgets()
         lastRefresh = .now
         notifyIfNeeded()
         schedulePublish()
-        if isAdaptiveRefresh { scheduleRefresh() }
+        // The fixed cadence's repeating timer was armed by its setting; the adaptive one takes the decision above.
+        if isAdaptiveRefresh { scheduleRefresh(decision: (min(decision.delay, written ?? decision.delay), decision.reason)) }
         if lastCostRefresh.map({ !Calendar.current.isDateInToday($0) || Date.now.timeIntervalSince($0) > costInterval }) ?? true {
             Task { await refreshCosts() }
         }
@@ -741,12 +769,17 @@ final class AppModel {
     /// claude-web row in immediately used to flash a duplicate "Claude" row that a moment later turned out to
     /// be the same organization and got removed. Hold web rows back until `refresh()` knows the final set.
     private var pendingWebStates: [String: ProviderState] = [:]
+    /// Login changes made here, so a result of the old account delivered late is dropped (see `refresh()`).
+    private var loginGenerations = LoginGenerations()
 
-    private func received(id: String, state: ProviderState) {
+    private func received(id: String, state: ProviderState, logins: LoginGenerations) {
+        // The login changed after this refresh started: its rows were cleared and must not come back.
+        guard loginGenerations.accepts(id, since: logins) else { return }
         if id.hasPrefix("claude-web:") { pendingWebStates[id] = state; return }
+        // Shown in the panel at once. The widget file and iCloud normally get it at the end of `refresh()`, once its
+        // deadline is frozen from the final decision; a write before that ("Refresh widgets now", a cost publish)
+        // freezes the interval in effect then, so they never see two deadlines for one fetchedAt.
         states[id] = state
-        updateWidgets()
-        schedulePublish()
     }
 
     func refreshCosts() async {
@@ -779,14 +812,30 @@ final class AppModel {
                       providerStatuses: visibleInstances.map {
                           ProviderSyncStatus(instanceID: $0.id, provider: $0.provider,
                                              state: states[$0.id] ?? .unavailable, lastAttemptAt: lastAttempts[$0.id],
-                                             refreshInterval: TimeInterval(refreshIntervalSeconds))
+                                             refreshInterval: measurementInterval(for: $0.id))
                       })
+    }
+
+    /// Every measurement about to be written to the widget file or iCloud keeps one deadline: one not frozen yet
+    /// (streamed in while its refresh runs) is frozen now with the interval in effect, and `refresh()` keeps it.
+    private func freezeWrittenMeasurements() {
+        for instance in visibleInstances {
+            guard let snapshot = states[instance.id]?.snapshot, measurementIntervals[instance.id]?.measuredAt != snapshot.fetchedAt
+            else { continue }
+            measurementIntervals[instance.id] = (snapshot.fetchedAt, measurementInterval(for: instance.id))
+        }
     }
 
     /// Widgets on this Mac read the App Group file; no iCloud round trip.
     private func updateWidgets() {
         syncAppIcon()   // every states change ends here, so Auto's result is followed without a separate observer
-        let payload = currentPayload
+        freezeWrittenMeasurements()
+        var payload = currentPayload
+        // The widgets assess what the panel assesses: this Mac's evidence for the very measurements in the file. Local,
+        // so the sync and evidence-sharing switches do not apply; without the proposed assessment there is none and the
+        // widgets fall back to a labelled local estimate, never red.
+        payload.limitEvidence = EvidenceEnvelope.publishable(frame: measurements.frame, for: payload, shareEvidence: true, syncEnabled: true)
+        SharedStore.mainPicks = primaryWindowIDs
         widgetLog.info("Writing widget payload: device=\(payload.deviceName) snapshots=\(payload.snapshots.count) updated=\(payload.updatedAt)")
         SharedStore.write(payload)
         widgetHandoffError = SharedStore.lastError
@@ -987,8 +1036,9 @@ final class AppModel {
         do {
             if !enabled {
                 // A queued removal runs after every older write, even if disabled during accountStatus.
-                try await withTimeout(seconds: 60) { try await self.cloud.unpublish(deviceID: DeviceIdentity.id) }
-                defaults.set(false, forKey: "pendingCloudRemoval")
+                try await CloudRemoval.run(in: defaults) {
+                    try await withTimeout(seconds: 60) { try await self.cloud.unpublish(deviceID: DeviceIdentity.id) }
+                }
                 lastSyncPush = nil
                 lastSyncError = nil
             } else {
@@ -996,7 +1046,14 @@ final class AppModel {
                 syncStatus = try await withTimeout(seconds: 20) { await self.cloud.accountStatus() }
                 guard generation == syncGeneration, syncEnabled else { return }
                 guard syncStatus == .available else { throw ProviderError.network("iCloud not available: \(syncStatus)") }
-                let payload = currentPayload
+                freezeWrittenMeasurements()
+                var draft = currentPayload
+                // Compact rate evidence only with its own switch on (and its disclosure shown); never raw samples, and
+                // only for the very measurements this payload publishes (a disabled provider's frame stays home).
+                draft.limitEvidence = EvidenceEnvelope.publishable(frame: measurements.frame, for: draft,
+                                                                   shareEvidence: shareRateEvidence,
+                                                                   syncEnabled: syncEnabled)
+                let payload = draft
                 try await withTimeout(seconds: 60) { try await self.cloud.publish(payload) }
                 guard generation == syncGeneration, syncEnabled else { return }
                 lastSyncPush = .now
@@ -1018,16 +1075,32 @@ final class AppModel {
         defaults.set(lastSyncError, forKey: "lastSyncError")
     }
 
+    /// What the next timer would be armed with right now: the policy's adaptive delay, or the fixed interval.
+    private func upcomingRefreshDecision() -> (delay: TimeInterval, reason: AdaptiveRefreshPolicy.Reason?) {
+        guard isAdaptiveRefresh else { return (TimeInterval(refreshIntervalSeconds), nil) }
+        let input = AdaptiveRefreshPolicy.Input(
+            lastPanelOpen: lastPanelOpen,
+            lastCodingActivity: ActivityProbe.lastCodingActivity(),
+            lowPowerOrHot: ProcessInfo.processInfo.isLowPowerModeEnabled || [.serious, .critical].contains(ProcessInfo.processInfo.thermalState))
+        let next = AdaptiveRefreshPolicy.next(input)
+        return (next.delay, next.reason)
+    }
+
+    /// Freezes a new measurement's deadline interval the first time it is seen; a replay (same `fetchedAt`) keeps it.
+    private func freezeInterval(id: String, state: ProviderState, upcomingDelay: TimeInterval) {
+        guard case .fresh(let snapshot) = state, measurementIntervals[id]?.measuredAt != snapshot.fetchedAt else { return }
+        measurementIntervals[id] = (snapshot.fetchedAt,
+                                    MeasurementPolicy.effectiveInterval(scheduled: upcomingDelay, provider: snapshot.provider))
+    }
+
     /// Fixed cadence: repeating timer. Adaptive: one-shot timer re-armed after every tick with the policy's delay.
-    private func scheduleRefresh() {
+    /// `decision`: an adaptive decision already taken (and frozen into measurements) by `refresh()`; nil = decide now.
+    private func scheduleRefresh(decision: (delay: TimeInterval, reason: AdaptiveRefreshPolicy.Reason?)? = nil) {
         timer?.invalidate()
         if isAdaptiveRefresh {
-            let input = AdaptiveRefreshPolicy.Input(
-                lastPanelOpen: lastPanelOpen,
-                lastCodingActivity: ActivityProbe.lastCodingActivity(),
-                lowPowerOrHot: ProcessInfo.processInfo.isLowPowerModeEnabled || [.serious, .critical].contains(ProcessInfo.processInfo.thermalState))
-            let (delay, reason) = AdaptiveRefreshPolicy.next(input)
+            let (delay, reason) = decision ?? upcomingRefreshDecision()
             adaptiveReason = reason
+            scheduledRefreshDelay = delay
             nextRefreshAt = .now.addingTimeInterval(delay)
             timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { _ in
                 Task { @MainActor in await self.refresh() }
@@ -1035,6 +1108,7 @@ final class AppModel {
             timer?.tolerance = min(60, delay / 10)
         } else {
             adaptiveReason = nil
+            scheduledRefreshDelay = TimeInterval(refreshIntervalSeconds)
             nextRefreshAt = .now.addingTimeInterval(TimeInterval(refreshIntervalSeconds))
             timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(refreshIntervalSeconds), repeats: true) { _ in
                 Task { @MainActor in await self.refresh() }
@@ -1077,29 +1151,42 @@ final class AppModel {
                        body: "15% left · resets \(soon.resetLabel(now: now))"),
             QuotaAlert(kind: .reset, key: "test/reset", title: "Codex: Weekly reset", body: "Back to 100% available."),
             QuotaAlert(kind: .extraUsageUnexpected, key: "test/extra-unexpected", title: "Claude Code: paying extra usage while limits remain",
-                       body: "Extra usage grew by $0.42 to $3.17 although no window is exhausted. A model outside your seat (e.g. Fable on a Standard seat) is billed separately."),
+                       body: "Extra usage grew by $0.42 to $3.17 although no window is exhausted."),
             QuotaAlert(kind: .extraUsageAtLimit, key: "test/extra-limit", title: "Claude Code: paying extra usage, reset in 30 min",
-                       body: "Session is exhausted; further use is billed. Extra usage is at $3.59. Resets \(soon.resetLabel(now: now))."),
+                       body: "Session is exhausted; further use is billed. Extra usage grew by $0.42 to $3.59. Resets \(soon.resetLabel(now: now))."),
+            QuotaAlert(kind: .likely, key: "test/likely", title: "Claude Code · Session: likely full",
+                       body: "97% used. The estimate puts full usage at \(now.addingTimeInterval(20 * 60).appFormatted(date: .omitted, time: .shortened)). Resets \(soon.resetLabel(now: now))."),
         ]
-        notifications.onSnooze = { _ in }
         notifications.deliver(samples)
     }
 
-    /// Threshold crossings and resets, via the shared alert engine. Snooze comes back from the notification action.
+    /// Threshold crossings, resets, paid growth and (opted in) likely/reached, via the shared alert engine, on the
+    /// panel's frame. Snooze comes back from the notification action (`init`) and is saved with the rest of the state.
     private func notifyIfNeeded() {
         var titles: [String: String] = [:]
         for instance in visibleInstances { titles[instance.id] = title(for: instance) }
         let snapshots = visibleInstances.compactMap { instance -> UsageSnapshot? in
             if case .fresh(let snapshot) = states[instance.id] { return snapshot }; return nil
         }
-        let due = alerts.evaluate(snapshots: snapshots, titles: titles)
-        defaults.set(alerts.warned.sorted(), forKey: "warnedKeys")
-        defaults.set(alerts.creditBaseline, forKey: "creditBaseline")
-        // Threshold/reset alerts respect "Never"; extra-usage alerts have their own switch.
-        let filtered = due.filter { $0.kind == .extraUsageUnexpected || $0.kind == .extraUsageAtLimit || warnAtPercent <= 100 }
-        guard !filtered.isEmpty else { return }
-        notifications.onSnooze = { [weak self] key in self?.alerts.snooze(key: key) }
-        notifications.deliver(filtered)
+        let now = Date.now
+        let due = alerts.evaluate(snapshots: snapshots, titles: titles, frame: assessmentFrame(now: now), now: now)
+        alerts.save(to: defaults)
+        // "Never" is applied in the engine (no threshold alert); resets, extra usage and forecasts have their own switches.
+        guard !due.isEmpty else { return }
+        notifications.deliver(due)
+    }
+
+    /// Whether macOS lets QuotaVadis notify; Settings shows a way to System Settings when it does not.
+    func checkNotificationPermission() async {
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        notificationsDenied = status == .denied
+    }
+
+    func openNotificationSettings() {
+        let id = Bundle.main.bundleIdentifier ?? ""
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
 }

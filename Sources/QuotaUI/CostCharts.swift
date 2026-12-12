@@ -47,8 +47,13 @@ public struct CostSection: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    if style != .glance { Text(report.source) }
-                    Text("Computed \(report.generatedAt.formatted(.relative(presentation: .named)))")
+                    if style != .glance {
+                        // Local logs cannot be split per account: say whose total this is and whose calendar days (§3.2).
+                        // The phone shows a report synced from a Mac, so "this Mac" is said only on the Mac.
+                        Text("Provider total \(style == .dashboard ? "on this Mac" : "from your Mac") · days in \(report.timeZoneID ?? TimeZone.current.identifier)")
+                        Text(report.source)
+                    }
+                    Text("Computed \(report.generatedAt.relativeLabel)")
                 }
                 .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             }
@@ -155,7 +160,7 @@ public struct UsageHistoryChart: View {
             .chartXAxis {
                 AxisMarks(values: .stride(by: .day, count: height > 150 ? 5 : 10)) { _ in
                     AxisGridLine().foregroundStyle(.secondary.opacity(0.15))
-                    AxisValueLabel(format: .dateTime.day().month(.abbreviated), centered: false).font(.caption2)
+                    AxisValueLabel(format: .dateTime.day().month(.abbreviated).locale(AppLocale.current), centered: false).font(.caption2)
                 }
             }
             .chartYAxis {
@@ -174,7 +179,7 @@ public struct UsageHistoryChart: View {
     private func readout(_ point: Point?) -> some View {
         HStack(spacing: 6) {
             if let point {
-                Text(point.date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: report.bucketCalendar.timeZone)))
+                Text(point.date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: AppLocale.current, timeZone: report.bucketCalendar.timeZone)))
                     .fontWeight(.medium)
                 Text("·")
                 Text(CostFormat.money(point.bucket.costUSD))
@@ -193,7 +198,7 @@ public struct UsageHistoryChart: View {
         let total = metric == .cost ? CostFormat.money(report.totalCostUSD) : "\(CostFormat.tokens(report.totalTokens)) tokens"
         var text = "Daily \(metric == .cost ? "estimated cost" : "tokens") for the last \(points.count) days, total \(total)."
         if let peak, peak.bucket.value(metric) > 0 {
-            text += " Highest on \(peak.date.formatted(date: .abbreviated, time: .omitted)): " +
+            text += " Highest on \(peak.date.appFormatted(date: .abbreviated, time: .omitted)): " +
                 (metric == .cost ? CostFormat.money(peak.bucket.costUSD) : "\(CostFormat.tokens(peak.bucket.tokens.total)) tokens") + "."
         }
         return text
@@ -338,5 +343,155 @@ enum CostFormat {
 
     static func percent(_ share: Double) -> String {
         share > 0 && share < 0.01 ? "<1%" : share.formatted(.percent.precision(.fractionLength(0)))
+    }
+}
+
+/// One limit's measurements over time (Docs/redesign-astra-6.3.md §3.2, dashboard Limits): the kept readings as points,
+/// joined only across short gaps, a dashed even-use guide from the cycle start to reset, and a dotted estimate from the
+/// measurement to full or reset while it is valid. The last hour or this window; the same readings as a data table.
+/// Nothing is drawn that was not measured: no line across a gap, nothing before the first kept reading.
+public struct LimitHistoryChart: View {
+    public enum Period: String, CaseIterable, Sendable { case hour = "Last hour", window = "This window" }
+
+    let entry: DisplayFrame.Entry
+    /// The limit's kept readings (`UsageHistory.samples`), oldest first; older cycles are left out by the range.
+    let samples: [UsageSample]
+    let now: Date
+    let accent: Color
+    @State private var period: Period = .window
+    @State private var showsTable = false
+
+    public init(entry: DisplayFrame.Entry, samples: [UsageSample], now: Date, accent: Color) {
+        self.entry = entry; self.samples = samples; self.now = now; self.accent = accent
+    }
+
+    /// Readings further apart than this are a gap, and the line breaks there.
+    /// ponytail: fixed 30 min (twice the 15 min stale floor); derive it from the cadence if slow polling shows false breaks.
+    static let gap: TimeInterval = 1_800
+
+    struct Vertex: Identifiable {
+        let id: Int
+        let at: Date
+        let percent: Double
+        /// Points of one unbroken run share a segment.
+        var segment = 0
+    }
+
+    static func vertices(_ samples: [UsageSample], from lower: Date, to upper: Date) -> [Vertex] {
+        var segment = 0
+        var previous: Date?
+        return samples.enumerated().compactMap { index, sample in
+            guard sample.at >= lower, sample.at <= upper else { return nil }
+            if let previous, sample.at.timeIntervalSince(previous) > gap { segment += 1 }
+            previous = sample.at
+            return Vertex(id: index, at: sample.at, percent: sample.percent, segment: segment)
+        }
+    }
+
+    public var body: some View {
+        let reading = entry.limit.reading
+        let upper = period == .hour ? reading.measuredAt : max(reading.measuredAt, reading.reset ?? reading.measuredAt)
+        let lower = period == .hour ? reading.measuredAt.addingTimeInterval(-3_600)
+            : reading.start ?? samples.first?.at ?? reading.measuredAt.addingTimeInterval(-3_600)
+        let domain = lower...max(upper, lower.addingTimeInterval(60))
+        let points = Self.vertices(samples, from: lower, to: upper)
+        // The estimate only while valid and the clock has caught up (§4.1.4): to full when it crosses, else to reset.
+        let estimate = entry.limit.evidence?.estimate.flatMap { now >= reading.measuredAt && now < $0.validUntil ? $0 : nil }
+        let forecastEnd: Vertex? = estimate.flatMap { e in
+            if let crossing = e.crossing { return Vertex(id: 1, at: crossing, percent: 100) }
+            return reading.reset.map { Vertex(id: 1, at: $0, percent: e.projectedPercent) }
+        }
+        let forecast = forecastEnd.map { [Vertex(id: 0, at: reading.measuredAt, percent: reading.used), $0] } ?? []
+        let even = reading.start.flatMap { s in reading.reset.map { [Vertex(id: 0, at: s, percent: 0), Vertex(id: 1, at: $0, percent: 100)] } } ?? []
+        let top = max(100, points.map(\.percent).max() ?? 0, forecastEnd?.percent ?? 0)
+        let firstKept = samples.first.flatMap { first in points.first { $0.at == first.at } }
+
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Period", selection: $period) {
+                ForEach(Period.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            if points.isEmpty {
+                Text(samples.isEmpty ? "No readings kept for this limit yet." : "No readings kept in this range.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Chart {
+                ForEach(even) { v in
+                    LineMark(x: .value("Time", v.at), y: .value("Used", v.percent), series: .value("Line", "Even use"))
+                        .foregroundStyle(Color.secondary)
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                }
+                ForEach(points) { v in
+                    LineMark(x: .value("Time", v.at), y: .value("Used", v.percent), series: .value("Line", "Measured \(v.segment)"))
+                        .foregroundStyle(accent)
+                    PointMark(x: .value("Time", v.at), y: .value("Used", v.percent))
+                        .foregroundStyle(accent).symbolSize(14)
+                }
+                ForEach(forecast) { v in
+                    LineMark(x: .value("Time", v.at), y: .value("Used", v.percent), series: .value("Line", "Estimate"))
+                        .foregroundStyle(accent.opacity(0.8))
+                        .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [1, 4]))
+                }
+                if let firstKept {
+                    PointMark(x: .value("Time", firstKept.at), y: .value("Used", firstKept.percent))
+                        .foregroundStyle(accent).symbolSize(14)
+                        .annotation(position: .top, alignment: .leading) {
+                            Text("First kept reading").font(.caption2).foregroundStyle(.secondary)
+                        }
+                }
+            }
+            .chartXScale(domain: domain)
+            .chartYScale(domain: 0...top)
+            // The automatic time axis follows the environment locale: the app's language, not the system's.
+            .environment(\.locale, AppLocale.current)
+            .chartPlotStyle { $0.clipped() }
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: [0.0, 50.0, 100.0]) { v in
+                    AxisGridLine().foregroundStyle(.secondary.opacity(0.15))
+                    AxisValueLabel { if let d = v.as(Double.self) { Text("\(Int(d))%").font(.caption2) } }
+                }
+            }
+            .frame(height: 140)
+            .accessibilityElement()
+            .accessibilityLabel(summary(points, estimate: estimate))
+            Text("Points: readings. Dashed: even use to reset. Dotted: estimate to \(estimate?.crossing != nil ? "full" : "reset").")
+                .font(.caption2).foregroundStyle(.secondary)
+            if !points.isEmpty {
+                DisclosureGroup("Data table", isExpanded: $showsTable) {
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 2) {
+                        GridRow {
+                            Text("Measured").font(.caption.weight(.semibold))
+                            Text("Used").font(.caption.weight(.semibold))
+                        }
+                        ForEach(points.reversed()) { v in
+                            GridRow {
+                                Text(v.at.appFormatted(date: .abbreviated, time: .shortened))
+                                Text(LimitHistoryChart.percent(v.percent)).monospacedDigit()
+                            }
+                            .font(.caption)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    static func percent(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...1))) + "%"
+    }
+
+    private func summary(_ points: [Vertex], estimate: Projection?) -> String {
+        guard let first = points.first, let last = points.last else { return "No readings in this range." }
+        var text = "\(points.count) readings from \(first.at.appFormatted(date: .omitted, time: .shortened)), "
+            + "\(Self.percent(first.percent)), to \(last.at.appFormatted(date: .omitted, time: .shortened)), \(Self.percent(last.percent))."
+        if let crossing = estimate?.crossing {
+            text += " Estimate: full around \(crossing.appFormatted(date: .abbreviated, time: .shortened))."
+        } else if let estimate {
+            text += " Estimate: \(Self.percent(estimate.projectedPercent)) at reset."
+        }
+        return text
     }
 }

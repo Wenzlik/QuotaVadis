@@ -24,21 +24,40 @@ public struct AntigravityUsageFetcher: UsageFetcher {
 
     static func snapshot(summary: AntigravityQuotaSummary, status: AntigravityUserStatus?) -> UsageSnapshot {
         var windows: [UsageWindow] = []
+        var availability: [String: SourceAvailability] = [:]
         for group in summary.response?.groups ?? [] {
             for (index, bucket) in (group.buckets ?? []).enumerated() {
-                guard let remaining = bucket.remainingFraction else { continue }
-                let kind = UsageWindow.Kind(rawValue: bucket.window ?? "") ?? .weekly
+                let declared = UsageWindow.Kind(rawValue: bucket.window ?? "")
+                // An unknown bucket kind still displays as weekly, but its length is recorded as unknown; so is a
+                // "model" bucket's, which carries no length of its own.
+                let kind = declared ?? .weekly
                 let title = Self.groupTitle(group.displayName ?? bucket.displayName ?? bucket.bucketId ?? "Quota")
                 // Stable across fetches without a bucket id, so a main-bar pick or menu bar choice survives refresh.
-                windows.append(UsageWindow(id: bucket.bucketId ?? "\(title)·\(kind.rawValue)·\(index)", kind: kind, title: title,
+                let id = bucket.bucketId ?? "\(title)·\(kind.rawValue)·\(index)"
+                // A bucket without a reading is a source that did not answer: not shown, but recorded under the same
+                // id it has when it reads, so a pick on it and the partial state line up.
+                guard let remaining = bucket.remainingFraction else {
+                    availability[id] = .unavailable
+                    continue
+                }
+                // Out of range is no reading either: -0.1 would read as 110% used, a reached limit that never was.
+                guard remaining.isFinite, (0...1).contains(remaining) else {
+                    availability[id] = .invalid
+                    continue
+                }
+                windows.append(UsageWindow(id: id, kind: kind, title: title,
                                            usedPercent: (1 - remaining) * 100,
-                                           resetsAt: ISO8601DateFormatter.parseAny(bucket.resetTime)))
+                                           resetsAt: ISO8601DateFormatter.parseAny(bucket.resetTime),
+                                           role: .serviceLimit,
+                                           durationOrigin: declared.map { [.session, .weekly, .monthly].contains($0) } == true ? .reported : .unknown))
             }
         }
         // `planInfo.planName` is legacy Windsurf/Codeium plan data ("Pro" even on a free Google account);
         // the Antigravity tier lives in `userTier`.
         let us = status?.userStatus
-        return UsageSnapshot(provider: .gemini, account: us?.email, plan: Self.tierLabel(us?.userTier), seat: nil, windows: windows)
+        var snapshot = UsageSnapshot(provider: .gemini, account: us?.email, plan: Self.tierLabel(us?.userTier), seat: nil, windows: windows)
+        snapshot.sourceAvailability = availability.isEmpty ? nil : availability
+        return snapshot
     }
 
     static func tierLabel(_ tier: AntigravityUserStatus.Tier?) -> String? {

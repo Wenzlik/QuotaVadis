@@ -74,9 +74,12 @@ public struct CodexUsageFetcher: UsageFetcher {
             let baseTitle = kind == .session ? "Session" : kind == .weekly ? "Weekly" : "Monthly"
             let id = [prefix, kind.rawValue].compactMap { $0 }.joined(separator: "-")
             let title = prefix.map { "\($0) \(baseTitle.lowercased())" } ?? baseTitle
+            // A missing or nonpositive length keeps the 5 h fallback for layout, but is recorded as unknown, not as a
+            // session contract (§4.1.2 "nonpositive length").
             windows.append(UsageWindow(id: id, kind: kindOverride ?? kind, title: title, usedPercent: Double(w.usedPercent),
                                        resetsAt: Date(timeIntervalSince1970: TimeInterval(w.resetAt)), prominent: kindOverride == nil,
-                                       windowSeconds: TimeInterval(seconds)))
+                                       windowSeconds: TimeInterval(seconds), role: .serviceLimit,
+                                       durationOrigin: (w.limitWindowSeconds ?? 0) > 0 ? .reported : .unknown))
         }
         add(prefix: nil, r.rateLimit?.primaryWindow)
         add(prefix: nil, r.rateLimit?.secondaryWindow)
@@ -95,15 +98,19 @@ public struct CodexUsageFetcher: UsageFetcher {
             credits.append(UsageCredits(id: "monthly", title: cap.currency == nil ? "Monthly credits" : "Monthly spend",
                                         used: used, limit: cap.limit, currency: cap.currency ?? UsageCredits.creditUnit,
                                         resetsAt: cap.resetsAt.map { Date(timeIntervalSince1970: TimeInterval($0)) },
-                                        approxUSDPerCredit: cap.currency == nil ? approxUSDPerCredit : nil))
+                                        approxUSDPerCredit: cap.currency == nil ? approxUSDPerCredit : nil, role: LimitRole.spend(cap: cap.limit)))
         }
         // Personal plans: prepaid credit balance (only a balance, no "used" figure is exposed).
         if let c = r.credits, c.hasCredits, !c.unlimited, let balance = c.balance {
+            // `used: 0, limit: balance` keeps the existing display; the role says it is a balance, not 0% of a cap.
             credits.append(UsageCredits(id: "balance", title: "Credit balance", used: 0, limit: balance,
-                                        currency: UsageCredits.creditUnit, approxUSDPerCredit: approxUSDPerCredit))
+                                        currency: UsageCredits.creditUnit, approxUSDPerCredit: approxUSDPerCredit, role: .balance))
         }
-        return UsageSnapshot(provider: .codex, account: account, plan: plan, seat: seat, windows: windows, credits: credits,
-                             resetCreditsAvailable: r.rateLimitResetCredits?.availableCount)
+        var snapshot = UsageSnapshot(provider: .codex, account: account, plan: plan, seat: seat, windows: windows, credits: credits,
+                                     resetCreditsAvailable: r.rateLimitResetCredits?.availableCount)
+        // Explicit unlimited credits have no line to show; record the fact instead of inventing a ratio.
+        if r.credits?.unlimited == true { snapshot.sourceAvailability = ["balance": .unlimited] }
+        return snapshot
     }
 }
 

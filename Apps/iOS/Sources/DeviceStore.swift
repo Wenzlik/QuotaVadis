@@ -12,37 +12,76 @@ final class DeviceStore {
     static let shared = DeviceStore()
     enum RefreshResult { case newData, noData, failed }
     private var refreshTask: Task<RefreshResult, Never>?
-    var devices: [DevicePayload] = []
+    /// The last good devices and how the latest iCloud read went: a failed read keeps them, a confirmed empty one
+    /// clears them (`CompanionRead`).
+    private(set) var read = CompanionRead()
+    var devices: [DevicePayload] { read.devices }
     var status: CloudSync.Status = .unknown
     var lastRefresh: Date?
-    var lastError: String?
+    /// Beside data that did arrive: a Mac record that could not be read, or the widget file that could not be written.
+    var note: String?
+    /// What the screen says after a refresh: the failure, else the note.
+    var lastError: String? { read.failure ?? note }
     var isRefreshing = false
+    /// Cards showing every limit ("+N more" opened), by `MainBarPicks` key. Not saved: a view of the list.
     var expanded: Set<String> = []
     /// Samples of what the Macs measured, recorded here as payloads arrive (foreground, push, background refresh).
-    /// The Mac's own history is not synced; see `recordHistory`.
-    private(set) var history = UsageHistory.load()
+    /// The Mac's own history is not synced; see `recordHistory`. With revised acceptance (`HistoryFeature`, a local
+    /// flag) it lives in its own revisioned file; the old one stays for rollback.
+    private(set) var history = UsageHistory()
+    private let revisedHistory = HistoryFeature.revisedAcceptance()
     private let historyWriter = UsageHistoryWriter()
+    private let historyStore = HistoryStore()
     @ObservationIgnored private var historyRevision = 0
-    /// Big-bar pick per provider instance, same key and format as the Mac app (its own defaults, not synced).
-    var primaryWindowIDs: [String: String] {
-        didSet { UserDefaults.standard.set(primaryWindowIDs, forKey: "primaryWindowIDs") }
+    /// Main bar pick per Mac and provider instance, local to this phone (§5.3). The pre-0.7 `primaryWindowIDs` stay
+    /// untouched as the fallback.
+    private(set) var picks: MainBarPicks {
+        didSet {
+            guard picks != oldValue else { return }
+            UserDefaults.standard.set(picks.scoped, forKey: MainBarPicks.storageKey)
+            // The widgets draw the confirmed Mac's main bars (§3.5): a new pick reaches them at once.
+            if let device = selection.confirmed, picks.picks(for: device) != oldValue.picks(for: device) {
+                SharedStore.mainPicks = picks.picks(for: device)
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+        }
+    }
+    /// The Mac whose readings the alert engine last evaluated; another Mac is seeded first, not announced.
+    @ObservationIgnored private var alertedDeviceID: String? {
+        didSet { UserDefaults.standard.set(alertedDeviceID, forKey: "alertedDeviceID") }
     }
 
     // Notifications, evaluated locally whenever new numbers arrive (foreground or silent push).
     var notificationsEnabled: Bool {
         didSet {
             UserDefaults.standard.set(notificationsEnabled, forKey: "notificationsEnabled")
-            if notificationsEnabled { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in } }
+            // A refusal shows the way to Settings at once, on the screen that asked.
+            if notificationsEnabled {
+                Task {
+                    _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+                    await self.checkNotificationPermission()
+                }
+            }
         }
     }
     var warnAtPercent: Int { didSet { UserDefaults.standard.set(warnAtPercent, forKey: "warnAtPercent"); alerts.warnAtPercent = warnAtPercent } }
     var notifyOnReset: Bool { didSet { UserDefaults.standard.set(notifyOnReset, forKey: "notifyOnReset"); alerts.notifyOnReset = notifyOnReset } }
     var notifyExtraUsage: Bool { didSet { UserDefaults.standard.set(notifyExtraUsage, forKey: "notifyExtraUsage"); alerts.notifyExtraUsage = notifyExtraUsage } }
+    /// Likely-full and reached notifications (§3.6): off until the user turns them on.
+    var notifyForecast: Bool { didSet { UserDefaults.standard.set(notifyForecast, forKey: "notifyForecast"); alerts.notifyForecast = notifyForecast } }
+    /// iOS refused notification permission; Settings offers the app's notification settings.
+    var notificationsDenied = false
     private var alerts: QuotaAlertEngine
 
-    /// Remembered device choice; falls back to the most recently updated Mac.
+    /// Remembered device choice; without one the most recently updated Mac. Switching hands the new Mac to the widgets
+    /// in the same step (§3.4); its alerts are seeded on the next evaluation.
     var selectedDeviceID: String? {
-        didSet { UserDefaults.standard.set(selectedDeviceID, forKey: "selectedDeviceID"); updateWidgets() }
+        didSet {
+            guard selectedDeviceID != oldValue else { return }
+            UserDefaults.standard.set(selectedDeviceID, forKey: "selectedDeviceID")
+            if let device = selectedDevice { picks.migrate(device) }
+            updateWidgets()
+        }
     }
 
     /// Same samples as the Mac app's Settings button.
@@ -52,9 +91,11 @@ final class DeviceStore {
             QuotaAlert(kind: .threshold, key: "test/threshold", title: "Claude Code: Session at 85%", body: "15% left · resets \(soon.resetLabel(now: now))"),
             QuotaAlert(kind: .reset, key: "test/reset", title: "Codex: Weekly reset", body: "Back to 100% available."),
             QuotaAlert(kind: .extraUsageUnexpected, key: "test/extra-unexpected", title: "Claude Code: paying extra usage while limits remain",
-                       body: "Extra usage grew by $0.42 to $3.17 although no window is exhausted. A model outside your seat (e.g. Fable on a Standard seat) is billed separately."),
+                       body: "Extra usage grew by $0.42 to $3.17 although no window is exhausted."),
             QuotaAlert(kind: .extraUsageAtLimit, key: "test/extra-limit", title: "Claude Code: paying extra usage, reset in 30 min",
-                       body: "Session is exhausted; further use is billed. Extra usage is at $3.59. Resets \(soon.resetLabel(now: now))."),
+                       body: "Session is exhausted; further use is billed. Extra usage grew by $0.42 to $3.59. Resets \(soon.resetLabel(now: now))."),
+            QuotaAlert(kind: .likely, key: "test/likely", title: "Claude Code · Session: likely full",
+                       body: "97% used. The estimate puts full usage at \(now.addingTimeInterval(20 * 60).appFormatted(date: .omitted, time: .shortened)). Resets \(soon.resetLabel(now: now))."),
         ]
         Task {
             let center = UNUserNotificationCenter.current()
@@ -63,19 +104,39 @@ final class DeviceStore {
                 let content = UNMutableNotificationContent()
                 content.title = alert.title; content.body = alert.body
                 content.sound = alert.kind == .reset ? nil : .default
+                content.categoryIdentifier = Self.alertCategory   // the samples show the Snooze action, as real alerts do
+                content.userInfo = ["key": alert.key]
                 try? await center.add(UNNotificationRequest(identifier: alert.id + "/" + UUID().uuidString, content: content,
                                                  trigger: UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false)))
             }
         }
     }
 
+    /// Only for the Mac the user chose (or the newest, without a choice): never for one shown in place of a missing
+    /// choice. A Mac evaluated for the first time is seeded silently. Evaluated with the switch off too, so turning it
+    /// on never replays what happened meanwhile. Predictions come only from the Mac's confirmed decisions.
     private func evaluateAlerts() async {
-        guard notificationsEnabled, let device = selectedDevice else { return }
+        guard let device = selection.confirmed else { return }
         var titles: [String: String] = [:]
         for s in device.snapshots { titles[s.instanceID] = s.displayTitle }
-        let due = alerts.evaluate(snapshots: device.alertableSnapshots, titles: titles)
-        UserDefaults.standard.set(alerts.warned.sorted(), forKey: "warnedKeys")
-        UserDefaults.standard.set(alerts.creditBaseline, forKey: "creditBaseline")
+        let now = Date.now
+        let frame = AssessmentEngine.companion(device, now: now)
+        // Snoozes are this Mac's: the same limit on another Mac stays loud (§3.6 per device).
+        alerts.snoozeScope = device.deviceID + "|"
+        var due: [QuotaAlert] = []
+        if CompanionSelection.seedsAlerts(lastAlertedDeviceID: alertedDeviceID, device: device) {
+            // Seeding takes every measured limit, stale too, so none of them is announced later. Its frame is built at
+            // the instant it seeds at, so a reading from a Mac slightly ahead already carries the Mac's evidence.
+            let instant = QuotaAlertEngine.seedInstant(snapshots: device.alertableSnapshots, now: now)
+            alerts.seed(snapshots: device.alertableSnapshots, frame: AssessmentEngine.companion(device, now: instant), now: now)
+            alertedDeviceID = device.deviceID
+        } else {
+            // Only current measurements raise alerts (§3.6): a stale reading opened hours later stays silent.
+            let current = device.alertableSnapshots.filter { device.status(for: $0).freshness(now: now) == .fresh }
+            due = alerts.evaluate(snapshots: current, titles: titles, frame: frame, now: now)
+        }
+        alerts.save(to: .standard)
+        guard notificationsEnabled else { return }
         let center = UNUserNotificationCenter.current()
         for alert in due {
             let content = UNMutableNotificationContent()
@@ -83,13 +144,35 @@ final class DeviceStore {
             content.body = alert.body
             content.sound = alert.kind == .reset ? nil : .default
             content.threadIdentifier = alert.key.split(separator: "/").first.map(String.init) ?? "quota"
+            content.categoryIdentifier = Self.alertCategory
+            content.userInfo = ["key": alerts.snoozeKey(for: alert)]
             try? await center.add(UNNotificationRequest(identifier: alert.id + "/" + UUID().uuidString, content: content, trigger: nil))
         }
     }
 
+    /// The widgets follow the confirmed Mac. A confirmed empty read clears them; a failed read or a missing choice
+    /// leaves the last handoff, which ages to stale on its own rather than showing another Mac.
+    nonisolated static let alertCategory = "quota"
+    nonisolated static let snoozeAction = "snooze"
+
+    /// The alert's "Snooze 1 hour": mutes that limit across categories, kept across a relaunch.
+    func snooze(key: String) {
+        alerts.snooze(key: key)
+        alerts.save(to: .standard)
+    }
+
+    /// Whether iOS lets the app notify; Settings links to the app's notification settings when it does not.
+    func checkNotificationPermission() async {
+        notificationsDenied = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    }
+
     private func updateWidgets() {
-        if let device = selectedDevice { SharedStore.write(device) }
-        else { SharedStore.clear() }
+        if let device = selection.confirmed {
+            SharedStore.mainPicks = picks.picks(for: device)
+            SharedStore.write(device)
+        }
+        else if read.outcome == .confirmedEmpty { SharedStore.clear() }
+        else { return }
         WidgetCenter.shared.reloadAllTimelines()
     }
 
@@ -102,25 +185,43 @@ final class DeviceStore {
         warnAtPercent = d.object(forKey: "warnAtPercent") as? Int ?? 80
         notifyOnReset = d.object(forKey: "notifyOnReset") as? Bool ?? true
         notifyExtraUsage = d.object(forKey: "notifyExtraUsage") as? Bool ?? true
-        alerts = QuotaAlertEngine(warnAtPercent: d.object(forKey: "warnAtPercent") as? Int ?? 80,
-                                  notifyOnReset: d.object(forKey: "notifyOnReset") as? Bool ?? true,
-                                  notifyExtraUsage: d.object(forKey: "notifyExtraUsage") as? Bool ?? true,
-                                  warned: Set(d.stringArray(forKey: "warnedKeys") ?? []),
-                                  creditBaseline: d.dictionary(forKey: "creditBaseline") as? [String: Double] ?? [:])
+        notifyForecast = d.bool(forKey: "notifyForecast")
+        var engine = QuotaAlertEngine(warnAtPercent: d.object(forKey: "warnAtPercent") as? Int ?? 80,
+                                      notifyOnReset: d.object(forKey: "notifyOnReset") as? Bool ?? true,
+                                      notifyExtraUsage: d.object(forKey: "notifyExtraUsage") as? Bool ?? true,
+                                      notifyForecast: d.bool(forKey: "notifyForecast"))
+        engine.restore(from: d)
+        alerts = engine
         selectedDeviceID = UserDefaults.standard.string(forKey: "selectedDeviceID")
         // The old Observatory toggle becomes the theme picker's choice; the widgets get a copy in the App Group.
         SharedStore.appTheme = AppTheme.migrate(d)
-        primaryWindowIDs = d.dictionary(forKey: "primaryWindowIDs") as? [String: String] ?? [:]
+        picks = MainBarPicks(defaults: d)
+        alertedDeviceID = d.string(forKey: "alertedDeviceID")
+        if revisedHistory {
+            let loaded = HistoryStore.load()
+            history = loaded.file.history
+            historyRevision = loaded.file.revision
+        } else {
+            history = UsageHistory.load()
+        }
         // Last known payloads so the app opens with content offline.
         if let data = try? Data(contentsOf: Self.cacheURL),
            let cached = try? JSONDecoder.iso.decode([DevicePayload].self, from: data) {
-            devices = cached
+            read = CompanionRead(cached: cached)
         }
     }
 
-    var selectedDevice: DevicePayload? {
-        devices.first { $0.deviceID == selectedDeviceID } ?? devices.first
+    var selection: CompanionSelection { CompanionSelection(devices: devices, selectedID: selectedDeviceID) }
+
+    /// For a device Picker: the confirmed Mac, nil ("Choose a Mac…") while the choice is missing; only a Mac the user
+    /// picks is written (§3.4).
+    var devicePickBinding: Binding<String?> {
+        Binding(get: { self.selection.pickedID },
+                set: { self.selectedDeviceID = CompanionSelection.choice(afterPicking: $0, saved: self.selectedDeviceID) })
     }
+
+    /// The Mac on screen: the chosen one, or the newest while there is no choice or the choice is missing.
+    var selectedDevice: DevicePayload? { selection.shown }
 
     func start() async {
         // After an app update the widget file is still there; let the new extension draw it before iCloud answers.
@@ -150,25 +251,29 @@ final class DeviceStore {
         do {
             status = try await withTimeout(seconds: 10) { await self.cloud.accountStatus() }
             guard status == .available else {
-                lastError = "iCloud is unavailable. Check your account and connection, then refresh."
+                read.fail("iCloud is unavailable. Check your account and connection, then refresh.")
                 return .failed
             }
             let fetched = try await withTimeout(seconds: 15) { try await self.cloud.fetchAll() }
-            let changed = devices != fetched
-            // A successful empty response clears the cache; a read failure keeps the last good devices.
-            let data = try JSONEncoder.iso.encode(fetched)
-            try data.write(to: Self.cacheURL, options: .atomic)
-            devices = fetched
+            let readWarning = await cloud.lastReadWarning
+            // A confirmed empty read clears the cache; a failed one (or one that decoded no record) keeps the last
+            // good devices and says so. The screen takes the new devices only once the cache holds them: a failed
+            // write keeps app, cache and widgets on the old ones, and the next read tries again.
+            var next = read
+            let changed = next.apply(fetched: fetched, warning: readWarning)
+            if next.isConfirmed, changed { try JSONEncoder.iso.encode(fetched).write(to: Self.cacheURL, options: .atomic) }
+            read = next
+            guard read.isConfirmed else { return .failed }
+            if let device = selectedDevice { picks.migrate(device) }
             await recordHistory()
             updateWidgets()
             await evaluateAlerts()
             lastRefresh = .now
             // Data arrived; a widget-file problem or a skipped Mac record is shown as a note, not as a failed refresh.
-            let readWarning = await cloud.lastReadWarning
-            lastError = SharedStore.lastError.map { "Widgets could not be updated: \($0)" } ?? readWarning
+            note = SharedStore.lastError.map { "Widgets could not be updated: \($0)" } ?? readWarning
             return changed ? .newData : .noData
         } catch {
-            lastError = error.localizedDescription
+            read.fail(error.localizedDescription)
             return .failed
         }
     }
@@ -179,28 +284,39 @@ extension DeviceStore {
     /// the refresh waits for the save, so a background refresh reports completion only once it is on disk. The file
     /// is a few hundred KB at most (600 samples per window, pruned to the window's length).
     private func recordHistory() async {
-        history.record(payloads: devices)
+        history.record(payloads: devices, revised: revisedHistory)
         historyRevision += 1
-        try? await historyWriter.save(history, revision: historyRevision)
+        if revisedHistory { try? await historyStore.save(HistoryFile(revision: historyRevision, history: history)) }
+        else { try? await historyWriter.save(history, revision: historyRevision) }
     }
 
-    func forecast(_ window: UsageWindow, of snapshot: UsageSnapshot, in device: DevicePayload, now: Date) -> UsageForecast? {
-        history.forecast(for: window, snapshot: snapshot, in: device, now: now)
+    /// One Mac's limits at a viewing instant: the Mac's own estimate where its evidence matches, a local one
+    /// elsewhere (`AssessmentEngine.companion`). Pure, so a view may call it while rendering.
+    func frame(of device: DevicePayload, now: Date) -> AssessmentFrame {
+        AssessmentEngine.companion(device, now: now)
     }
 
-    /// The overview's "Most at risk" card and the Limits tab badge, for the selected Mac.
-    func riskSummary(now: Date = .now) -> RiskSummary? {
-        guard let device = selectedDevice else { return nil }
-        let items = device.snapshots.flatMap { snapshot in
-            RiskItem.items(for: snapshot, name: snapshot.displayTitle, now: now) { forecast($0, of: snapshot, in: device, now: now) }
-        }
-        return RiskSummary(items: items)
+    /// The shown Mac's summary and badge at `now`; nil without a Mac.
+    func display(now: Date) -> DisplayFrame? {
+        selectedDevice.map { frame(of: $0, now: now).display(at: now) }
     }
 
-    /// Picker binding: a pick the snapshot no longer reports reads as Default but stays saved for its return.
-    func primaryWindowBinding(_ snapshot: UsageSnapshot) -> Binding<String?> {
-        Binding(get: { snapshot.reportedWindowID(self.primaryWindowIDs[snapshot.instanceID]) },
-                set: { self.primaryWindowIDs[snapshot.instanceID] = $0 })
+    /// The saved main pick of an instance on a Mac, as saved: it may name a limit this reading lacks.
+    func pick(_ snapshot: UsageSnapshot, on device: DevicePayload) -> String? {
+        picks.pick(device: device.deviceID, instance: snapshot.instanceID)
+    }
+
+    func pickBinding(_ snapshot: UsageSnapshot, on device: DevicePayload) -> Binding<String?> {
+        Binding(get: { self.pick(snapshot, on: device) },
+                set: { self.picks.set($0, device: device.deviceID, instance: snapshot.instanceID) })
+    }
+
+    /// For a Picker: the pick while one of `entries` is it, Automatic otherwise (a Picker with no matching tag would
+    /// write its first tag back). A pick this reading lacks stays saved until the user picks again.
+    func reportedPickBinding(_ snapshot: UsageSnapshot, on device: DevicePayload, entries: [LimitAssessment]) -> Binding<String?> {
+        Binding(get: {
+            self.pick(snapshot, on: device).flatMap { LimitSelection.resolve($0, among: entries.map(\.sourceKey)) }
+        }, set: { self.picks.set($0, device: device.deviceID, instance: snapshot.instanceID) })
     }
 }
 

@@ -78,7 +78,8 @@ public struct ClaudeUsageFetcher: UsageFetcher {
         var windows: [UsageWindow] = []
         func add(_ id: String, _ kind: UsageWindow.Kind, _ title: String, _ w: ClaudeUsageResponse.Window?, windowSeconds: TimeInterval? = nil) {
             guard let w, let pct = w.utilization else { return }
-            windows.append(UsageWindow(id: id, kind: kind, title: title, usedPercent: pct, resetsAt: ISO8601DateFormatter.parseAny(w.resetsAt), windowSeconds: windowSeconds))
+            windows.append(UsageWindow(id: id, kind: kind, title: title, usedPercent: pct, resetsAt: ISO8601DateFormatter.parseAny(w.resetsAt), windowSeconds: windowSeconds,
+                                       role: .serviceLimit, durationOrigin: .providerContract))
         }
         add("session", .session, "Session", r.fiveHour, windowSeconds: 18_000)
         add("weekly", .weekly, "Weekly", r.sevenDay, windowSeconds: 604_800)
@@ -89,17 +90,21 @@ public struct ClaudeUsageFetcher: UsageFetcher {
             guard let pct = entry.percent, let name = entry.scope?.model?.displayName else { continue }
             let id = "weekly-" + name.lowercased().replacingOccurrences(of: " ", with: "-")
             guard !windows.contains(where: { $0.id == id }) else { continue }
-            windows.append(UsageWindow(id: id, kind: .model, title: name, usedPercent: pct, resetsAt: ISO8601DateFormatter.parseAny(entry.resetsAt), windowSeconds: 604_800))
+            // Scoped model limits are weekly by contract; the entry itself does not state a length.
+            windows.append(UsageWindow(id: id, kind: .model, title: name, usedPercent: pct, resetsAt: ISO8601DateFormatter.parseAny(entry.resetsAt), windowSeconds: 604_800,
+                                       role: .serviceLimit, durationOrigin: .providerContract))
         }
         var credits: [UsageCredits] = []
         if let spend = r.spend, spend.enabled == true, let used = spend.used?.amount {
             // Newer shape: minor units with an explicit exponent.
             credits.append(UsageCredits(id: "extra", title: "Extra usage", used: used, limit: spend.limit?.amount,
-                                        currency: spend.used?.currency ?? "USD"))
+                                        currency: spend.used?.currency ?? "USD", role: LimitRole.spend(cap: spend.limit?.amount),
+                                        minorUnit: spend.used?.exponent.map { pow(10, -Double($0)) }))
         } else if let extra = r.extraUsage, extra.isEnabled == true, let used = extra.usedCredits {
             // Older shape: cents.
             credits.append(UsageCredits(id: "extra", title: "Extra usage", used: used / 100,
-                                        limit: extra.monthlyLimit.map { $0 / 100 }, currency: extra.currency ?? "USD"))
+                                        limit: extra.monthlyLimit.map { $0 / 100 }, currency: extra.currency ?? "USD",
+                                        role: LimitRole.spend(cap: extra.monthlyLimit)))
         }
         // Usage-limit resets ("cedar_ember"): Claude's counterpart of Codex's rate limit reset credits.
         var resetsAvailable: Int?

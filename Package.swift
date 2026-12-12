@@ -15,5 +15,7 @@ let package = Package(
             linkerSettings: [.linkedLibrary("sqlite3", .when(platforms: [.macOS])), .linkedFramework("CloudKit")]),
         .target(name: "QuotaUI", dependencies: ["QuotaCore"]),
         .executableTarget(name: "quotavadis", dependencies: ["QuotaCore"]),
+        // macOS only: renders the popover's provider sections from fixtures to PNG (`swift run qv-render-preview <dir>`).
+        .executableTarget(name: "qv-render-preview", dependencies: ["QuotaCore", "QuotaUI"]),
         .testTarget(name: "QuotaCoreTests", dependencies: ["QuotaCore"], resources: [.copy("Fixtures")]),
     ])

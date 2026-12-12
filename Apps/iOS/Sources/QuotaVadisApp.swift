@@ -1,6 +1,7 @@
 import BackgroundTasks
 import SwiftUI
 import UIKit
+import UserNotifications
 import os
 import QuotaCore
 
@@ -60,11 +61,23 @@ enum BackgroundRefresh {
 
 /// Registers the background refresh before launch ends; silent pushes from the CloudKit subscription land here and
 /// trigger a refresh.
-@MainActor final class AppDelegate: NSObject, UIApplicationDelegate {
+@MainActor final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         BackgroundRefresh.register()
+        // "Snooze 1 hour" on an alert mutes that limit across categories, saved at once (§3.6).
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let snooze = UNNotificationAction(identifier: DeviceStore.snoozeAction, title: "Snooze 1 hour")
+        center.setNotificationCategories([UNNotificationCategory(identifier: DeviceStore.alertCategory, actions: [snooze],
+                                                                 intentIdentifiers: [])])
         application.registerForRemoteNotifications()
         return true
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == DeviceStore.snoozeAction,
+              let key = response.notification.request.content.userInfo["key"] as? String else { return }
+        await MainActor.run { DeviceStore.shared.snooze(key: key) }
     }
 
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {

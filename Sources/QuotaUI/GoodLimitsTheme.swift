@@ -48,12 +48,13 @@ public enum GoodLimitsTheme {
     static var markerCore: Color { color(light: white, dark: black) }
     static var markerOutline: Color { color(light: black, dark: white) }
 
-    /// Risk text, colour only: 300 shades on light, 200 shades on dark.
+    /// Risk text, colour only: success 300 on light, 200 on dark. Watch and red come from `WarningPalette`: the brand's
+    /// error 300/200 fall below 4.5:1 on Gray 1 and the dark glass.
     static func riskText(_ risk: UsageForecast.Risk) -> Color {
         switch risk {
         case .safe: color(light: success300, dark: success200)
-        case .watch: color(light: warning300, dark: warning200)
-        case .atRisk, .exhausted: color(light: error300, dark: error200)
+        case .watch: warningColor(.watch, theme: .goodLimits)
+        case .atRisk, .exhausted: warningColor(.danger, theme: .goodLimits)
         }
     }
 
@@ -156,6 +157,7 @@ public extension AppTheme {
 public struct ThemedCard: ViewModifier {
     let accent: Color
     let cornerRadius: CGFloat
+    var tinted = true
     @Environment(\.appTheme) private var theme
 
     public func body(content: Content) -> some View {
@@ -165,7 +167,8 @@ public struct ThemedCard: ViewModifier {
                 .background(GoodLimitsTheme.card, in: shape)
                 .overlay(shape.strokeBorder(GoodLimitsTheme.border.opacity(0.6), lineWidth: 0.5))
         } else {
-            content.modifier(ObservatoryCard(accent: accent, cornerRadius: cornerRadius, isObservatory: theme == .observatory))
+            content.modifier(ObservatoryCard(accent: accent, cornerRadius: cornerRadius, isObservatory: theme == .observatory,
+                                             tinted: tinted))
         }
     }
 }
@@ -195,8 +198,9 @@ struct ThemedChromeBackground: ViewModifier {
 }
 
 public extension View {
-    func themedCard(_ accent: Color, cornerRadius: CGFloat = 14) -> some View {
-        modifier(ThemedCard(accent: accent, cornerRadius: cornerRadius))
+    /// `tinted: false` under warning text (the popover's provider sections): no accent wash, §3.7.
+    func themedCard(_ accent: Color, cornerRadius: CGFloat = 14, tinted: Bool = true) -> some View {
+        modifier(ThemedCard(accent: accent, cornerRadius: cornerRadius, tinted: tinted))
     }
     func themedPanelBackground() -> some View { modifier(ThemedPanelBackground()) }
     func themedChromeBackground() -> some View { modifier(ThemedChromeBackground()) }
@@ -208,9 +212,10 @@ struct GoodLimitsBar: View {
     let height: CGFloat
     let marker: Double?
     let tintPercent: Double?
+    var fill: Color? = nil
 
     var body: some View {
-        let fill = GoodLimitsTheme.barFill(UsageLevel(tintPercent ?? percent))
+        let fill = fill ?? GoodLimitsTheme.barFill(UsageLevel(tintPercent ?? percent))
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule().fill(GoodLimitsTheme.barTrack)

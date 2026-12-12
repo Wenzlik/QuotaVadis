@@ -47,6 +47,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
+        CFBundleURLTypes:
+          - CFBundleURLName: cz.zmrhal.QuotaVadis.widget
+            CFBundleURLSchemes: [quotavadis]
         CFBundleDisplayName: QuotaVadis
         NSHumanReadableCopyright: "© 2026 Václav Zmrhal"
         SUFeedURL: https://zmrhal.cz/quotavadis/appcast.xml
@@ -87,6 +90,9 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: QuotaVadis
         UILaunchScreen: {}
+        CFBundleURLTypes:
+          - CFBundleURLName: cz.zmrhal.QuotaVadis.widget
+            CFBundleURLSchemes: [quotavadis]
         UIBackgroundModes: [remote-notification, fetch]
         BGTaskSchedulerPermittedIdentifiers: [cz.zmrhal.QuotaVadis.refresh]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

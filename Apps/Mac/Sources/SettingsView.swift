@@ -1,16 +1,18 @@
 import SwiftUI
 import QuotaCore
 import QuotaUI
+import WidgetKit
 
 /// Settings sidebar sections. Kept on the model so the panel can open Settings straight at Accounts.
 enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, accounts, appearance, notifications, sync, updates, cost
+    case general, accounts, limits, appearance, notifications, sync, updates, cost
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .general: "General"
         case .accounts: "Accounts"
+        case .limits: "Limits & appearance"
         case .appearance: "Menu Bar"
         case .notifications: "Notifications"
         case .sync: "Sync & Widgets"
@@ -23,6 +25,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: "gearshape.fill"
         case .accounts: "person.2.fill"
+        case .limits: "rectangle.3.group.fill"
         case .appearance: "menubar.rectangle"
         case .notifications: "bell.badge.fill"
         case .sync: "icloud.fill"
@@ -35,6 +38,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: .gray
         case .accounts: ProviderID.claude.accent
+        case .limits: .orange
         case .appearance: .indigo
         case .notifications: .red
         case .sync: .blue
@@ -55,7 +59,7 @@ struct SettingsView: View {
             ? "Adaptive: every 2 min right after you open the panel, 5 min while you work with the tools or looked within the hour, 15–30 min when idle, 30 min on Low Power. Opening the panel always refreshes."
             : "Fixed interval. Claude is still read at most every 5 minutes: Anthropic's usage API throttles faster polling."
         if let reason = model.adaptiveReason, let next = model.nextRefreshAt {
-            text += " Now: \(reasonLabel(reason)), next check \(next.formatted(.relative(presentation: .named)))."
+            text += " Now: \(reasonLabel(reason)), next check \(next.relativeLabel)."
         }
         text += " After an HTTP 429 the app backs off and keeps the last values."
         return text
@@ -84,7 +88,7 @@ struct SettingsView: View {
         case .unavailable(let why): return why
         case .unknown, .available:
             if let error = model.lastSyncError { return "Last push failed: \(error)" }
-            if let date = model.lastSyncPush { return "Last pushed \(date.formatted(.relative(presentation: .named))). " }
+            if let date = model.lastSyncPush { return "Last pushed \(date.relativeLabel). " }
             return "Publishes this Mac's numbers to your iCloud private database for the iOS app. No credentials leave this Mac."
         }
     }
@@ -119,6 +123,7 @@ struct SettingsView: View {
         switch section {
         case .general: general
         case .accounts: accounts
+        case .limits: limits
         case .appearance: appearance
         case .notifications: notifications
         case .sync: syncAndWidgets
@@ -142,34 +147,6 @@ struct SettingsView: View {
                 }
                 Toggle("Launch at login", isOn: $model.launchAtLogin)
                 Text(refreshDescription).font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                Picker("Show", selection: $model.riskSummaryPlacement) {
-                    Text("Below the providers").tag(RiskSummaryPlacement.bottom)
-                    Text("Above the providers").tag(RiskSummaryPlacement.top)
-                    Text("Hidden").tag(RiskSummaryPlacement.hidden)
-                }
-            } header: {
-                Text("Most at risk")
-            } footer: {
-                Text("The panel’s summary of the limit closest to running out, with the “N limits at risk” count.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            let pickable = model.visibleInstances.filter { (model.states[$0.id]?.snapshot?.windows.count ?? 0) > 1 }
-            if !pickable.isEmpty {
-                Section {
-                    ForEach(pickable) { instance in
-                        Picker(model.title(for: instance), selection: model.primaryWindowBinding(instance.id)) {
-                            Text("Default").tag(String?.none)
-                            ForEach(model.states[instance.id]?.snapshot?.windows ?? []) { Text($0.title).tag(Optional($0.id)) }
-                        }
-                    }
-                } header: {
-                    Text("Main bar")
-                } footer: {
-                    Text("Which limit gets the big bar on each card in the panel; the others move to the small cards below. Also in the card’s right-click menu.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
             Section {
                 HStack {
@@ -250,11 +227,42 @@ struct SettingsView: View {
         }
     }
 
-    private var appearance: some View {
-        pane {
-            Section("Preview") {
-                MenuBarPreview(model: model)
+    /// §3.3 "Limits & appearance": theme, where the summary goes, density and each account's main bar. Every change
+    /// applies at once; the card menus bind to the same values.
+    private typealias MainBarPick = (instance: AppModel.Instance, choices: [(key: String, title: String)])
+
+    /// Accounts with more than one limit to choose the main bar from.
+    private var mainBarPicks: [MainBarPick] {
+        var picks: [MainBarPick] = []
+        for instance in model.visibleInstances {
+            guard let snapshot = model.states[instance.id]?.snapshot else { continue }
+            let choices: [(key: String, title: String)] = LimitSelection.mainChoices(in: snapshot)
+            if choices.count > 1 { picks.append((instance: instance, choices: choices)) }
+        }
+        return picks
+    }
+
+    private func mainBarsSection(_ pickable: [MainBarPick]) -> some View {
+        Section {
+            ForEach(pickable, id: \.instance) { (item: MainBarPick) in
+                Picker(model.title(for: item.instance), selection: model.primaryWindowBinding(item.instance.id)) {
+                    Text("Automatic").tag(String?.none)
+                    ForEach(item.choices, id: \.key) { (choice: (key: String, title: String)) in
+                        Text(choice.title).tag(Optional(choice.key))
+                    }
+                }
             }
+        } header: {
+            Text("Main bars")
+        } footer: {
+            Text("Which limit gets the big bar on each card; the others move to the small cards below. Automatic shows the session, else the first limit. Also in the card’s right-click menu.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var limits: some View {
+        let pickable = mainBarPicks
+        return pane {
             Section {
                 Picker("Theme", selection: $model.appTheme) {
                     ForEach(AppTheme.allCases, id: \.self) { Text(verbatim: $0.displayName).tag($0) }
@@ -271,18 +279,107 @@ struct SettingsView: View {
                 Text("Auto uses GoodLimits.ai when a tracked account belongs to GoodData, otherwise the default look; GoodLimits.ai also styles the widgets. Observatory is a space-inspired look for the popover and cards. Themes compose with your layout and main-bar choices.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Menu bar") {
-                Picker("Style", selection: $model.menuBarDisplayStyle) {
-                    Text("Icon").tag(MenuBarDisplayStyle.icon)
+            Section {
+                Picker("Most at risk", selection: $model.riskSummaryPlacement) {
+                    Text("Bottom").tag(RiskSummaryPlacement.bottom)
+                    Text("Top").tag(RiskSummaryPlacement.top)
+                    Text("Hidden").tag(RiskSummaryPlacement.hidden)
+                }
+                .pickerStyle(.segmented)
+                Picker("Density", selection: $model.panelDensity) {
+                    Text("Full cards").tag(PanelDensity.full)
+                    Text("Compact list").tag(PanelDensity.compact)
+                }
+            } header: {
+                Text("Panel")
+            } footer: {
+                Text("Most at risk sums up the limit closest to running out, with the “1 reached · 1 at risk” count. Hidden removes the summary only: warnings on the cards and notifications stay. The compact list shows each account’s main bar; open an account for the rest.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !pickable.isEmpty {
+                mainBarsSection(pickable)
+            }
+        }
+    }
+
+    /// Whether any shown number or bar is Highest usage, the only choice exclusions apply to.
+    private var usesHighestUsage: Bool {
+        model.menuBarDisplayStyle == .icon ? model.menuBarSource == .worst : model.menuBarBarSources.contains(.worst)
+    }
+
+    /// §3.3 "Menu Bar": the preview, then the source, then the look.
+    private var appearance: some View {
+        let context = model.menuBarContext()
+        let options = context.options(keeping: [model.menuBarSource] + model.menuBarBarSources)
+        return pane {
+            Section {
+                MenuBarPreview(model: model)
+                MenuBarExamples(model: model)
+            } header: {
+                Text("Preview")
+            } footer: {
+                Text("Top: your menu bar now. Below: the same look without a current reading, with a fresh one, a likely limit and a last reading.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Picker("Show", selection: $model.menuBarDisplayStyle) {
+                    Text("Icon and number").tag(MenuBarDisplayStyle.icon)
                     Text("Filled bars").tag(MenuBarDisplayStyle.bars)
                 }
                 .pickerStyle(.segmented)
                 if model.menuBarDisplayStyle == .icon {
-                    Picker("Show", selection: $model.menuBarSource) {
-                        ForEach(model.menuBarSourceOptions, id: \.0) { option in
-                            Text(option.1).tag(option.0)
-                        }
+                    Picker("Number", selection: Binding(get: { context.listed(model.menuBarSource) }, set: { model.menuBarSource = $0 })) {
+                        ForEach(options, id: \.source) { Text($0.label).tag($0.source) }
                     }
+                } else {
+                    let count = model.menuBarBarSources.count
+                    ForEach(Array(model.menuBarBarSources.enumerated()), id: \.offset) { index, source in
+                        HStack {
+                            Picker("Bar \(index + 1)", selection: Binding(get: { context.listed(source) }, set: { model.setBarSource($0, at: index) })) {
+                                ForEach(options, id: \.source) { Text($0.label).tag($0.source) }
+                            }
+                            Button { model.moveBar(at: index, by: -1) } label: { Image(systemName: "chevron.left") }
+                                .disabled(index == 0)
+                                .help("Move left")
+                                .accessibilityLabel("Move bar \(index + 1) left")
+                            Button { model.moveBar(at: index, by: 1) } label: { Image(systemName: "chevron.right") }
+                                .disabled(index == count - 1)
+                                .help("Move right")
+                                .accessibilityLabel("Move bar \(index + 1) right")
+                            if count > 1 {
+                                Button(role: .destructive) { model.removeBar(at: index) } label: { Image(systemName: "minus.circle") }
+                                    .help("Remove")
+                                    .accessibilityLabel("Remove bar \(index + 1)")
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    if count < MenuBarSlots.max {
+                        Button("Add bar") { model.addBar() }
+                    }
+                }
+            } header: {
+                Text("Source")
+            } footer: {
+                Text("Highest usage: the highest current limit, leaving out the ones unticked below. Most at risk: the panel’s top limit, else the closest one, else the highest reading. Follow main bar: whatever that card shows big. A chosen limit stays fixed: while it is not current it shows its last reading with a clock, and a dash while its account is off. Up to \(MenuBarSlots.max) bars.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if usesHighestUsage {
+                Section {
+                    ForEach(model.menuBarCandidates, id: \.key) { candidate in
+                        Toggle(candidate.label, isOn: Binding(
+                            get: { model.isCountedInHighestUsage(instanceID: candidate.instanceID, windowKey: candidate.windowKey) },
+                            set: { model.setCountedInHighestUsage($0, instanceID: candidate.instanceID, windowKey: candidate.windowKey) }))
+                    }
+                } header: {
+                    Text("Counted in “Highest usage”")
+                } footer: {
+                    Text("Untick a limit to leave it out of Highest usage. New limits count by default. Most at risk and fixed choices ignore this list.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                if model.menuBarDisplayStyle == .icon {
                     Toggle("Show percentage", isOn: $model.showPercentInMenuBar)
                     Toggle("Colour icon", isOn: $model.useAppIconInMenuBar)
                 } else {
@@ -292,71 +389,50 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     Toggle("Show percentage", isOn: $model.showPercentInMenuBar)
-                    Toggle("Show vendor mark", isOn: $model.menuBarShowVendorIcons)
                     if model.showPercentInMenuBar {
                         Picker("Percentage", selection: $model.menuBarPercentPlacement) {
                             Text("Beside each bar").tag(MenuBarPercentPlacement.beside)
                             Text("Inside each bar").tag(MenuBarPercentPlacement.inside)
                         }
                     }
-                    ForEach(Array(model.menuBarBarSources.enumerated()), id: \.offset) { index, source in
-                        HStack {
-                            Picker("Bar \(index + 1)", selection: Binding(
-                                get: { source },
-                                set: { model.setBarSource($0, at: index) })) {
-                                ForEach(model.menuBarSourceOptions, id: \.0) { option in
-                                    Text(option.1).tag(option.0)
-                                }
-                            }
-                            if model.menuBarBarSources.count > 1 {
-                                Button(role: .destructive) { model.removeBar(at: index) } label: { Image(systemName: "minus.circle") }
-                                    .buttonStyle(.borderless)
-                            }
-                        }
-                    }
-                    if model.menuBarBarSources.count < AppModel.maxBars {
-                        Button("Add bar") { model.addBar() }
-                    }
-                    Text(model.menuBarStyle == .circular
-                         ? "Each badge's rim fills clockwise with its usage (or spend, against a cap) percent. Up to \(AppModel.maxBars) bars."
-                         : "Each bar fills bottom-up with its usage (or spend, against a cap) percent. Up to \(AppModel.maxBars) bars.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Toggle("Show vendor mark", isOn: $model.menuBarShowVendorIcons)
                 }
-            }
-            if model.menuBarDisplayStyle == .icon, model.menuBarSource == .worst {
-                Section {
-                    ForEach(model.menuBarCandidates, id: \.key) { candidate in
-                        Toggle(candidate.label, isOn: Binding(
-                            get: { !model.menuBarExcluded.contains(candidate.key) },
-                            set: { on in if on { model.menuBarExcluded.remove(candidate.key) } else { model.menuBarExcluded.insert(candidate.key) } }))
-                    }
-                } header: {
-                    Text("Counted in “Highest usage”")
-                } footer: {
-                    Text("Untick a window to leave it out of the menu bar number. New windows count by default.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+            } header: {
+                Text("Look")
+            } footer: {
+                Text("The fill shows how much is used, in one neutral colour. A mark after it shows the status: a diamond to watch, a triangle when likely to run out, a stop sign when reached, a clock for a last reading. Marks stay with the percentage off.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
 
     private var notifications: some View {
         pane {
+            if model.notificationsDenied {
+                Section {
+                    Text("Notifications for QuotaVadis are off in System Settings, so none of the alerts below can appear.")
+                    Button("Open System Settings") { model.openNotificationSettings() }
+                }
+            }
             Section("Notifications") {
-                Picker("Notify at", selection: $model.warnAtPercent) {
-                    Text("Never").tag(101)
-                    Text("70%").tag(70)
-                    Text("80%").tag(80)
-                    Text("90%").tag(90)
+                Picker("Notify when a limit reaches", selection: $model.warnAtPercent) {
+                    Text("Never (no threshold alerts)").tag(101)
+                    Text("70% used").tag(70)
+                    Text("80% used").tag(80)
+                    Text("90% used").tag(90)
                 }
                 Toggle("Notify when a window resets", isOn: $model.notifyOnReset)
-                    .disabled(model.warnAtPercent > 100)
-                Text("One alert per window when it crosses the threshold, with a “Snooze 1 hour” action. Reset alerts fire when a nearly used-up window is available again.")
+                Text("One alert per limit and cycle when it crosses the threshold, with a “Snooze 1 hour” action that mutes that limit. A reset alert follows only once the provider reports a new cycle after the threshold, or 100% with Never, was reached.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Predictions") {
+                Toggle("Warn when a limit is likely full within 2 hours", isOn: $model.notifyForecast)
+                Text("Off unless you turn it on. Sent once per cycle, only after the estimate has been confirmed on current readings; a limit already at its cap is reported as reached instead. If your iPhone notifies as well, you can get both.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Extra usage") {
                 Toggle("Alert when paid extra usage grows", isOn: $model.notifyExtraUsage)
-                Text("Two cases: extra usage grows while your limits are not exhausted (a model outside your seat, e.g. Fable on a Standard seat, is billed separately), and extra usage starts after a window hit 100%. At most once per hour per account.")
+                Text("Only paid spend counts, never included plan dollars. Two cases: extra usage grows while your limits are not exhausted, and extra usage starts after a window hit 100%. At most once per hour per account.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -365,6 +441,7 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .task { await model.checkNotificationPermission() }
     }
 
     private var syncAndWidgets: some View {
@@ -377,10 +454,17 @@ struct SettingsView: View {
                     if model.isSyncing { ProgressView().controlSize(.small) }
                     Spacer()
                     if let attempt = model.lastSyncAttempt {
-                        Text("Last attempt \(attempt.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.tertiary)
+                        Text("Last attempt \(attempt.relativeLabel)").font(.caption).foregroundStyle(.tertiary)
                     }
                 }
-                Text(SyncPrivacy.summary).font(.caption).foregroundStyle(.secondary)
+                // Settable with sync off too, so evidence can be kept on this Mac before the first publish.
+                Toggle("Share estimates with other devices", isOn: $model.shareRateEvidence)
+                Text(SyncPrivacy.summary(includingRateEvidence: model.shareRateEvidence))
+                    .font(.caption).foregroundStyle(.secondary)
+                if !model.shareRateEvidence {
+                    Text("Rate evidence stays on this Mac. Your iPhone shows measured values with its own local estimate, without predictive warnings.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(syncDescription).font(.caption).foregroundStyle(model.lastSyncError == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
             }
             // Widgets read an App Group file the app writes after every refresh. When that write fails the
@@ -389,11 +473,15 @@ struct SettingsView: View {
                 if let error = model.widgetHandoffError {
                     Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                 } else if let written = model.widgetHandoffWrittenAt {
-                    Text("Desktop widgets updated \(written.formatted(.relative(presentation: .named))).")
+                    Text("Desktop widgets updated \(written.relativeLabel).")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("Nothing written for the widgets yet. Refresh once and come back.")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                // Fixed tool widgets: the account for a tool with several (§3.5).
+                WidgetAccountPickers(snapshots: model.visibleInstances.compactMap { model.states[$0.id]?.snapshot }) {
+                    WidgetCenter.shared.reloadAllTimelines()
                 }
                 // After a Sparkle update the old extension process can linger and chronod drops what it draws.
                 if let stale = model.staleWidgetExtensionVersion {
@@ -441,7 +529,7 @@ struct SettingsView: View {
                     Button("Check for Updates…") { updater.check() }.disabled(!updater.canCheck)
                     Spacer()
                     if let date = updater.lastCheck {
-                        Text("Last checked \(date.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary)
+                        Text("Last checked \(date.relativeLabel)").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -482,6 +570,33 @@ private struct MenuBarPreview: View {
         .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Menu bar preview")
+    }
+}
+
+/// The same look for the states a reading can be in: none, fresh, likely and a last reading (§3.3).
+private struct MenuBarExamples: View {
+    let model: AppModel
+
+    var body: some View {
+        HStack(spacing: 14) {
+            example("No reading", MenuBarSlot(percent: nil, mark: .plain))
+            example("Fresh", MenuBarSlot(percent: 42, mark: .plain))
+            example("Likely", MenuBarSlot(percent: 88, mark: .likely))
+            example("Last reading", MenuBarSlot(percent: 64, mark: .lastRead))
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 4)
+    }
+
+    private func example(_ title: String, _ slot: MenuBarSlot) -> some View {
+        VStack(spacing: 4) {
+            MenuBarLabelContent(model: model, slots: [slot])
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(.bar, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title) example")
     }
 }
 
@@ -575,7 +690,7 @@ struct ClaudeKeychainPicker: View {
                                 HStack {
                                     Text(entry.suffix).font(.body.monospaced())
                                     Spacer()
-                                    Text(entry.modified.map { $0.formatted(.relative(presentation: .named)) } ?? "")
+                                    Text(entry.modified.map { $0.relativeLabel } ?? "")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 .padding(.vertical, 4).padding(.horizontal, 6)

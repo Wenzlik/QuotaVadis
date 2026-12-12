@@ -69,3 +69,20 @@ public func withTimeout<T: Sendable>(seconds: Double, _ body: @escaping @Sendabl
         return next
     }
 }
+
+/// The queued iCloud removal after sync is switched off (`pendingCloudRemoval`). The mark is cleared only by a removal
+/// that succeeded, so a failed one is retried by the next sync request or the next launch.
+@MainActor public enum CloudRemoval {
+    public static let pendingKey = "pendingCloudRemoval"
+
+    /// Runs `unpublish`; a thrown error leaves the removal pending and is rethrown for the caller's message.
+    public static func run(in defaults: UserDefaults, _ unpublish: () async throws -> Void) async throws {
+        try await unpublish()
+        defaults.set(false, forKey: pendingKey)
+    }
+
+    /// Whether a launch with sync off still owes a removal.
+    public static func isPending(syncEnabled: Bool, in defaults: UserDefaults) -> Bool {
+        !syncEnabled && defaults.bool(forKey: pendingKey)
+    }
+}

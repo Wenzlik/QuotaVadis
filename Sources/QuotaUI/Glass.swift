@@ -70,31 +70,69 @@ public func riskTintPercent(_ risk: UsageForecast.Risk) -> Double {
     }
 }
 
-/// Risk-coloured text, colour only (no backdrop). Green, orange and red use a deeper (light) or paler (dark) shade than
-/// the bars: ≥ 4.5:1 on the grey popover glass (#e5e5ea light, #3a3a3c–#48484a dark), the bar colours are not.
+/// Warning text (and warning fill) for a role in a theme: `WarningPalette`, checked ≥ 4.5:1 on every card and popover
+/// surface, ≥ 7:1 with Increase Contrast. Observatory's cards are dark in both appearances, so it always takes the
+/// dark variant.
+public func warningColor(_ role: WarningPalette.Role, theme: AppTheme, increasedContrast: Bool = false) -> Color {
+    paletteColor(WarningPalette.text(role, increasedContrast: increasedContrast), theme: theme)
+}
+
+/// A `WarningPalette` variant in a theme: Observatory's surfaces are dark in both appearances, so it takes the dark one.
+public func paletteColor(_ variant: WarningPalette.Variant, theme: AppTheme) -> Color {
+    let light = WarningPalette.components(variant.light), dark = WarningPalette.components(variant.dark)
+    return theme == .observatory ? adaptiveColor(light: dark, dark: dark) : adaptiveColor(light: light, dark: dark)
+}
+
+/// Risk-coloured text, colour only (no backdrop). Watch and red come from `WarningPalette`; green uses a deeper (light)
+/// or paler (dark) shade than the bars: ≥ 4.5:1 on the grey popover glass (#e5e5ea light, #3a3a3c–#48484a dark).
 struct RiskTextStyle: ViewModifier {
     let risk: UsageForecast.Risk
     @Environment(\.appTheme) private var theme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
-        if theme == .goodLimits {
-            content.foregroundStyle(GoodLimitsTheme.riskText(risk))
-        } else {
-            standard(content)
+        switch risk {
+        case .watch: content.foregroundStyle(warningColor(.watch, theme: theme, increasedContrast: contrast == .increased))
+        case .atRisk, .exhausted: content.foregroundStyle(warningColor(.danger, theme: theme, increasedContrast: contrast == .increased))
+        case .safe:
+            if theme == .goodLimits {
+                content.foregroundStyle(GoodLimitsTheme.riskText(risk))
+            } else {
+                content.foregroundStyle(adaptiveColor(light: (0.08, 0.45, 0.24), dark: (0.36, 0.82, 0.52)))
+            }
         }
     }
+}
 
-    @ViewBuilder private func standard(_ content: Content) -> some View {
-        switch risk {
-        case .safe: content.foregroundStyle(adaptiveColor(light: (0.08, 0.45, 0.24), dark: (0.36, 0.82, 0.52)))
-        case .watch: content.foregroundStyle(adaptiveColor(light: (0.55, 0.31, 0.00), dark: (1.00, 0.76, 0.40)))
-        case .atRisk, .exhausted: content.foregroundStyle(adaptiveColor(light: (0.66, 0.07, 0.07), dark: (1.00, 0.64, 0.60)))
+/// A bar fill in a `LimitPresentation.Tone`: risk drives the fill; neutral is ink, not a verdict.
+func toneFill(_ tone: LimitPresentation.Tone, theme: AppTheme, increasedContrast: Bool) -> Color {
+    switch tone {
+    case .danger: warningColor(.danger, theme: theme, increasedContrast: increasedContrast)
+    case .watch: warningColor(.watch, theme: theme, increasedContrast: increasedContrast)
+    case .muted: Color.secondary.opacity(0.45)
+    case .neutral: theme == .goodLimits ? GoodLimitsTheme.usageFill(0) : Color.primary.opacity(0.55)
+    }
+}
+
+/// Text in a `LimitPresentation.Tone`: warnings from `WarningPalette`, neutral in primary ink, muted secondary.
+struct LimitToneStyle: ViewModifier {
+    let tone: LimitPresentation.Tone
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        switch tone {
+        case .danger: content.foregroundStyle(warningColor(.danger, theme: theme, increasedContrast: contrast == .increased))
+        case .watch: content.foregroundStyle(warningColor(.watch, theme: theme, increasedContrast: contrast == .increased))
+        case .neutral: content.foregroundStyle(.primary)
+        case .muted: content.foregroundStyle(.secondary)
         }
     }
 }
 
 public extension View {
     func riskTextStyle(_ risk: UsageForecast.Risk) -> some View { modifier(RiskTextStyle(risk: risk)) }
+    func limitToneStyle(_ tone: LimitPresentation.Tone) -> some View { modifier(LimitToneStyle(tone: tone)) }
 }
 
 /// Rounded, glowing progress bar used everywhere a window or credit line is drawn.
@@ -103,21 +141,23 @@ public struct GlowBar: View {
     let height: CGFloat
     let marker: Double?
     let tintPercent: Double?
+    /// An explicit fill (the redesign's risk tone) instead of the usage-level tint.
+    let fill: Color?
     @Environment(\.appTheme) private var theme
-    public init(percent: Double, height: CGFloat = 7, marker: Double? = nil, tintPercent: Double? = nil) {
-        self.percent = percent; self.height = height; self.marker = marker; self.tintPercent = tintPercent
+    public init(percent: Double, height: CGFloat = 7, marker: Double? = nil, tintPercent: Double? = nil, fill: Color? = nil) {
+        self.percent = percent; self.height = height; self.marker = marker; self.tintPercent = tintPercent; self.fill = fill
     }
 
     public var body: some View {
         if theme == .goodLimits {
-            GoodLimitsBar(percent: percent, height: height, marker: marker, tintPercent: tintPercent)
+            GoodLimitsBar(percent: percent, height: height, marker: marker, tintPercent: tintPercent, fill: fill)
         } else {
             standardBody
         }
     }
 
     @ViewBuilder private var standardBody: some View {
-        let tint = usageTint(tintPercent ?? percent)
+        let tint = fill ?? usageTint(tintPercent ?? percent)
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule().fill(.primary.opacity(0.08))
@@ -137,8 +177,14 @@ public struct GlowBar: View {
             if let marker {
                 GeometryReader { geo in
                     let x = geo.size.width * min(1, max(0, marker / 100))
+                    // Two-tone, as in GoodLimits.ai: an outline of the opposite colour keeps the tick visible on the
+                    // empty track and on any fill, a pale warning fill in dark mode included (§3.2).
                     Capsule()
-                        .fill(.primary.opacity(0.75))
+                        .fill(GoodLimitsTheme.markerOutline)
+                        .frame(width: 3.5, height: height + 4)
+                        .position(x: x, y: height / 2)
+                    Capsule()
+                        .fill(GoodLimitsTheme.markerCore)
                         .frame(width: 1.5, height: height + 2)
                         .position(x: x, y: height / 2)
                     PaceTriangle()

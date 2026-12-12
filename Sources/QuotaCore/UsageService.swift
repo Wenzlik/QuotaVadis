@@ -50,11 +50,6 @@ public actor UsageService {
     /// Bumped when a provider's login changes; work started under an older value belongs to the old account.
     private var epochs: [ProviderID: Int] = [:]
 
-    /// Providers whose usage API throttles aggressively are polled no more often than this, whatever the user's
-    /// refresh interval. Anthropic's /api/oauth/usage answers 429 to sub-minute polling (claude-code #31021, #31637);
-    /// CodexBar's default cadence there is 5 minutes.
-    public static let minimumInterval: [ProviderID: TimeInterval] = [.claude: 300]
-
     public init(fetchers: [any UsageFetcher] = UsageService.defaultFetchers()) {
         self.fetchers = fetchers
     }
@@ -65,7 +60,7 @@ public actor UsageService {
     public func setFetchers(_ fetchers: [any UsageFetcher], invalidating: Set<ProviderID> = []) {
         self.fetchers = fetchers
         guard !invalidating.isEmpty else { return }
-        func affected(_ id: String) -> Bool { invalidating.contains { id == $0.rawValue || id.hasPrefix($0.rawValue + ":") || id.hasPrefix($0.rawValue + "-") } }
+        func affected(_ id: String) -> Bool { invalidating.contains { LoginGenerations.instance(id, of: $0) } }
         for provider in invalidating { epochs[provider, default: 0] += 1 }
         for id in pending.keys where affected(id) { pending[id] = nil }
         last = last.filter { !affected($0.key) }
@@ -81,7 +76,9 @@ public actor UsageService {
                 let epoch = epochs[fetcher.provider, default: 0]
                 let provider = fetcher.provider
                 // Too soon for this provider: hand back the last good snapshots without touching the network.
-                if let floor = Self.minimumInterval[fetcher.provider], let at = lastSuccessAt[id],
+                // A replay, not a measurement: each keeps the `fetchedAt` of its acquisition, so consumers that
+                // record or date it (`UsageHistory.recordMeasurement`, sync status) see nothing new.
+                if let floor = MeasurementPolicy.minimumInterval[fetcher.provider], let at = lastSuccessAt[id],
                    let cached = lastByFetcher[id], !cached.isEmpty, Date.now.timeIntervalSince(at) < floor {
                     group.addTask { (id, provider, epoch, cached.map { ($0.instanceID, .fresh($0)) }) }
                     continue
@@ -116,14 +113,26 @@ public actor UsageService {
                 }
             }
             var result: [String: ProviderState] = [:]
+            // Login epoch each result entry was taken under, re-checked once every fetcher has answered.
+            var resultEpochs: [String: (provider: ProviderID, epoch: Int)] = [:]
             for await (fetcherID, provider, epoch, states) in group {
                 // The login changed while this fetch ran: its answer is about the previous account.
                 guard epoch == epochs[provider, default: 0] else { continue }
                 var freshOnes: [UsageSnapshot] = []
+                var invalidated = false
                 for (id, state) in states {
+                    // Re-checked around every suspension: a sign-in can invalidate this provider while `onResult`
+                    // waits, and nothing of the old account may refill the cache, throttle floor or result after it.
+                    guard epoch == epochs[provider, default: 0] else { invalidated = true; break }
                     await onResult(id, state)
+                    guard epoch == epochs[provider, default: 0] else { invalidated = true; break }
                     result[id] = state
+                    resultEpochs[id] = (provider, epoch)
                     if case .fresh(let s) = state { freshOnes.append(s); last[id] = s }
+                }
+                if invalidated {
+                    for (id, _) in states { result[id] = nil }
+                    continue
                 }
                 if !freshOnes.isEmpty {
                     lastByFetcher[fetcherID] = freshOnes
@@ -132,6 +141,9 @@ public actor UsageService {
                     }
                 }
             }
+            // A sign-in may have invalidated a provider while later fetchers were still awaited: an entry stored
+            // before that belongs to the previous account and must not be returned (its caches were already cleared).
+            result = result.filter { entry in resultEpochs[entry.key].map { epochs[$0.provider, default: 0] == $0.epoch } ?? true }
             // Automatic mode: an organization already served by a Claude Code login is not shown twice via the web.
             let covered = Set(result.filter { $0.key == "claude" || $0.key.hasPrefix("claude:") }.compactMap { $0.value.snapshot?.organization })
             for (key, state) in result where key.hasPrefix("claude-web:") {
@@ -159,5 +171,29 @@ public actor UsageService {
         } catch {
             return failed(.network(error.localizedDescription))
         }
+    }
+}
+
+/// The app's own count of login changes per provider, read and bumped on one actor (the Mac's MainActor). A result
+/// delivered through `UsageService.refresh`'s `onResult` hops to that actor and may arrive after a sign-in there
+/// already cleared the old account's rows; the service re-checks its epoch only once `onResult` returns, too late
+/// for what the app wrote meanwhile. Take a copy before the refresh and keep a result only if `accepts` says so.
+public struct LoginGenerations: Sendable, Equatable {
+    private var values: [ProviderID: Int] = [:]
+    public init() {}
+
+    /// A provider's account changed (a sign-in, a sign-out): results started before now are about the old one.
+    public mutating func invalidate(_ providers: Set<ProviderID>) {
+        for provider in providers { values[provider, default: 0] += 1 }
+    }
+
+    /// Whether a result for instance `id`, from a refresh that started at `start`, is still about the current login.
+    public func accepts(_ id: String, since start: LoginGenerations) -> Bool {
+        values.allSatisfy { provider, value in !Self.instance(id, of: provider) || start.values[provider, default: 0] == value }
+    }
+
+    /// Instance ids of a provider: `claude`, `claude:<service>`, `claude-web:<org>`.
+    static func instance(_ id: String, of provider: ProviderID) -> Bool {
+        id == provider.rawValue || id.hasPrefix(provider.rawValue + ":") || id.hasPrefix(provider.rawValue + "-")
     }
 }
