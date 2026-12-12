@@ -53,7 +53,8 @@ trap cleanup EXIT
 open -n "$APP" --args -qv.launchIdleToken "$TOKEN" "$@"
 
 for _ in {1..20}; do
-  PID=$(ps -axww -o pid=,args= | awk -v exe="$EXE" -v tok="$TOKEN" '{ pid = $1; sub(/^ *[0-9]+ +/, "") } index($0, exe " ") == 1 && index($0, tok) { print pid; exit }')
+  # awk reads to the end rather than exiting at the match: an early exit can SIGPIPE ps, fatal under pipefail.
+  PID=$(ps -axww -o pid=,args= | awk -v exe="$EXE" -v tok="$TOKEN" '{ pid = $1; sub(/^ *[0-9]+ +/, "") } !found && index($0, exe " ") == 1 && index($0, tok) { print pid; found = 1 }')
   [[ -n $PID ]] && break
   sleep 0.5
 done
