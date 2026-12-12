@@ -53,10 +53,7 @@ struct MenuBarLabel: View {
 
     var body: some View {
         let now = Date.now
-        let context = model.menuBarContext(now: now)
-        let readings = model.menuBarDisplayStyle == .bars
-            ? model.menuBarBarSources.map { context.reading($0) }
-            : [context.reading(model.menuBarSource)]
+        let readings = model.menuBarReadings(now: now)
         let text = model.menuBarAccessibilityLabel(readings, now: now)
         MenuBarLabelContent(model: model, slots: readings.map { model.menuBarSlot($0) })
             .accessibilityLabel(text)

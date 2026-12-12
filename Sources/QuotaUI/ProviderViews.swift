@@ -509,6 +509,8 @@ public struct ProviderSection: View {
     let now: Date
     /// Shows "Measured 3 min ago" in the header when the panel's rows were not measured in the same minute.
     let showsAge: Bool
+    /// The limits the status item shows now, outlined in place (§3.3).
+    let menuBarSources: Set<LimitID>
     let statusInterval: TimeInterval?
     let action: ProviderRowAction?
     /// Opens the dashboard, at a limit's source key or at the top.
@@ -519,12 +521,13 @@ public struct ProviderSection: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     public init(provider: ProviderID, title: String, state: ProviderState, entries: [DisplayFrame.Entry], pick: Binding<String?>,
-                detail: Binding<LimitID?>, isExpanded: Bool, now: Date, showsAge: Bool = false, statusInterval: TimeInterval? = nil,
-                action: ProviderRowAction? = nil, showDetails: ((String?) -> Void)? = nil, toggle: @escaping () -> Void) {
+                detail: Binding<LimitID?>, isExpanded: Bool, now: Date, showsAge: Bool = false, menuBarSources: Set<LimitID> = [],
+                statusInterval: TimeInterval? = nil, action: ProviderRowAction? = nil, showDetails: ((String?) -> Void)? = nil,
+                toggle: @escaping () -> Void) {
         self.provider = provider; self.title = title; self.state = state; self.entries = entries
         _pick = pick; _detail = detail
-        self.isExpanded = isExpanded; self.now = now; self.showsAge = showsAge; self.statusInterval = statusInterval
-        self.action = action; self.showDetails = showDetails; self.toggle = toggle
+        self.isExpanded = isExpanded; self.now = now; self.showsAge = showsAge; self.menuBarSources = menuBarSources
+        self.statusInterval = statusInterval; self.action = action; self.showDetails = showDetails; self.toggle = toggle
     }
 
     public var body: some View {
@@ -668,6 +671,7 @@ public struct ProviderSection: View {
             detail = nil
         }
         return LimitCard(entry: entry, style: style, explain: { detail = entry.id })
+            .menuBarSourceHighlight(menuBarSources.contains(entry.id))
             .focusable()
             .focused($focused, equals: entry.id)
             .onKeyPress(.return) {

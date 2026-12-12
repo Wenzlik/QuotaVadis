@@ -454,6 +454,12 @@ final class AppModel {
                               excluded: menuBarExcluded)
     }
 
+    /// What the status item shows at `now`: one reading per bar in the bars style, else the single number's.
+    func menuBarReadings(now: Date = .now) -> [MenuBarReading?] {
+        let context = menuBarContext(now: now)
+        return menuBarDisplayStyle == .bars ? menuBarBarSources.map { context.reading($0) } : [context.reading(menuBarSource)]
+    }
+
     /// One drawn slot: the reading's length and status mark, its vendor mark, and whether it is the short window.
     func menuBarSlot(_ reading: MenuBarReading?) -> MenuBarSlot {
         guard let reading else { return MenuBarSlot(percent: nil, mark: .plain) }

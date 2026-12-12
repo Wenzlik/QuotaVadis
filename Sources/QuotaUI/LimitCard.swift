@@ -5,6 +5,21 @@ import QuotaCore
 /// two-up grid, both with pace, reset and the estimate. Renders `LimitPresentation` only; it never calls a
 /// forecaster. Colour follows risk, the tick is the neutral even pace. The Mac popover draws it through `ProviderSection`;
 /// `LimitBar` stays for the iPhone until phase D1.
+extension View {
+    /// Outlines a limit the status item shows (§3.3). An overlay drawn just outside the card: it never moves or resizes it.
+    public func menuBarSourceHighlight(_ isSource: Bool) -> some View {
+        overlay {
+            if isSource {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1.5)
+                    .padding(-4)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityHint(isSource ? "Shown in the menu bar" : "")
+    }
+}
+
 public struct LimitCard: View {
     public enum Style: Sendable { case main, card }
 
