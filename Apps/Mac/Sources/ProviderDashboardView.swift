@@ -2,12 +2,17 @@ import SwiftUI
 import QuotaCore
 import QuotaUI
 
-/// One provider instance in a resizable window: limits and notices first, then tokens/cost, the history chart,
-/// breakdowns, and account/source details last. Opened from "View details" on a panel card.
+/// One provider instance in a resizable window (Docs/redesign-astra-6.3.md §3.2): Limits, Costs and Account. Limits
+/// draws every limit with the popover's presentation and its explanation; opened at a limit, it brings that one into
+/// view. Opened from the panel's chevron, "All limits & spend" or "Show measurements".
 struct ProviderDashboardView: View {
+    enum Pane: String, CaseIterable { case limits = "Limits", costs = "Costs", account = "Account" }
+
     @Bindable var model: AppModel
     let instanceID: String
     @Environment(\.openSettings) private var openSettings
+    @State private var pane: Pane = .limits
+    @State private var detail: LimitID?
 
     private var instance: AppModel.Instance? { model.visibleInstances.first { $0.id == instanceID } }
 
@@ -29,76 +34,127 @@ struct ProviderDashboardView: View {
         let state = model.states[instance.id] ?? .unavailable
         let snapshot = state.snapshot
         // Local logs are not split per organization, so only the primary instance carries a cost report.
-        let cost = instance.id == instance.provider.rawValue ? model.costs[instance.provider] : nil
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 12) {
-                    ProviderMark(provider: instance.provider, size: 40)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.title(for: instance)).font(.title2.weight(.semibold))
-                        if let plan = snapshot?.plan { Text(plan).foregroundStyle(.secondary) }
-                    }
-                    Spacer()
-                    Button { model.refreshNow() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                        .disabled(model.isRefreshing)
-                }
-
-                section("Limits", systemImage: "gauge.with.dots.needle.50percent", accent: instance.provider.accent) {
-                    if let snapshot {
-                        if let notice = snapshot.modelLimitNotice {
-                            Label(notice, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange)
+        let isPrimary = instance.id == instance.provider.rawValue
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 12) {
+                        ProviderMark(provider: instance.provider, size: 40)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.title(for: instance)).font(.title2.weight(.semibold))
+                            if let plan = snapshot?.subtitle { Text(plan).foregroundStyle(.secondary) }
                         }
-                        ForEach(snapshot.windows) { window in
-                            // Same forecast-risk colouring as the popover, so bar and % don't change colour here.
-                            UsageBar(window: window, compact: !window.prominent,
-                                     forecast: { model.forecast(instanceID: instance.id, window: window, now: $0) })
-                        }
-                        ForEach(snapshot.credits) { CreditsLine(credits: $0) }
-                    } else {
-                        Text("No limits read yet.").foregroundStyle(.secondary)
-                    }
-                    if case .failed(let error, _) = state {
-                        Label(error.localizedDescription, systemImage: "exclamationmark.circle").font(.callout).foregroundStyle(.orange)
-                    }
-                    // The fix for a rejected Claude login lives in Settings; offer it where the failure is shown.
-                    if instance.id == "claude", model.claudeConnection == .reconnectRequired {
-                        Button {
-                            model.settingsSection = .accounts
-                            bringToFront { openSettings() }
-                        } label: { Label("Reconnect Claude…", systemImage: "arrow.triangle.2.circlepath") }
-                            .buttonStyle(.borderedProminent).tint(.orange)
-                    }
-                }
-
-                if let cost {
-                    section("Tokens & estimated cost", systemImage: "chart.bar.fill", accent: instance.provider.accent) {
-                        CostSection(report: cost, style: .dashboard)
-                    }
-                } else if instance.id == instance.provider.rawValue {
-                    section("Tokens & estimated cost", systemImage: "chart.bar.fill", accent: instance.provider.accent) {
-                        Text(model.isRefreshingCosts ? "Reading local logs…" : "No cost data for this provider yet.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                section("Account", systemImage: "person.crop.circle", accent: instance.provider.accent) {
-                    if let org = snapshot?.organization { DetailLine(title: "Organization", value: org) }
-                    if let account = snapshot?.account { DetailLine(title: "Account", value: account) }
-                    if let seat = snapshot?.seat { DetailLine(title: "Seat", value: seat) }
-                    if let fetched = snapshot?.fetchedAt {
-                        DetailLine(title: "Updated", value: fetched.formatted(.relative(presentation: .named)))
-                    }
-                    HStack(spacing: 14) {
-                        Link(destination: instance.provider.dashboardURL) { Label("Open provider website", systemImage: "arrow.up.right.square") }
-                        Link(destination: instance.provider.statusURL) { Label("Status", systemImage: "waveform.path.ecg") }
                         Spacer()
+                        Button { model.refreshNow() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                            .disabled(model.isRefreshing)
                     }
-                    .font(.callout)
+                    Picker("Show", selection: $pane) {
+                        ForEach(Pane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden()
+
+                    switch pane {
+                    case .limits: limits(instance, state: state)
+                    case .costs: costs(instance, isPrimary: isPrimary)
+                    case .account: account(instance, snapshot: snapshot)
+                    }
                 }
+                .padding(20)
             }
-            .padding(20)
+            .onAppear { focusRequested(instance, proxy: proxy) }
+            .onChange(of: model.dashboardFocus[instance.id]) { focusRequested(instance, proxy: proxy) }
         }
         .navigationTitle(model.title(for: instance))
+    }
+
+    /// A limit asked for by the panel: Limits pane, scrolled to it, its explanation open. Taken once.
+    private func focusRequested(_ instance: AppModel.Instance, proxy: ScrollViewProxy) {
+        guard let key = model.dashboardFocus.removeValue(forKey: instance.id) else { return }
+        pane = .limits
+        guard let limit = model.assessmentFrame().limits.first(where: { $0.id.instanceID == instance.id && $0.sourceKey == key })
+        else { return }
+        Task { @MainActor in
+            proxy.scrollTo(limit.id, anchor: .top)
+            detail = limit.id
+        }
+    }
+
+    private func limits(_ instance: AppModel.Instance, state: ProviderState) -> some View {
+        section("Limits", systemImage: "gauge.with.dots.needle.50percent", accent: instance.provider.accent) {
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                let entries = model.assessmentFrame(now: context.date).limits
+                    .filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: context.date) }
+                VStack(alignment: .leading, spacing: 12) {
+                    if entries.isEmpty {
+                        Text("No limits read yet.").foregroundStyle(.secondary)
+                    }
+                    // Every limit at full size, breakdowns included, in provider order.
+                    ForEach(entries) { entry in
+                        let open = Binding<Bool>(get: { detail == entry.id }, set: { if !$0, detail == entry.id { detail = nil } })
+                        LimitCard(entry: entry, style: .main, explain: { detail = entry.id })
+                            .id(entry.id)
+                            .popover(isPresented: open) { EstimateDetail(entry: entry) }
+                    }
+                }
+            }
+            if let snapshot = state.snapshot {
+                if let notice = snapshot.modelLimitNotice {
+                    Label(notice, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+                }
+                // Lines that are not limits: paid meters, balances, the included plan in money.
+                ForEach(snapshot.credits.filter { $0.limit == nil || ($0.role != nil && $0.role != .cappedBudget) }) { CreditsLine(credits: $0) }
+            }
+            if case .failed(let error, _) = state {
+                Label(ProviderFailureCode(error).nextStep, systemImage: "exclamationmark.circle").font(.callout)
+            }
+            // The fix for a rejected Claude login lives in Settings; offer it where the failure is shown.
+            if instance.id == "claude", model.claudeConnection == .reconnectRequired {
+                Button {
+                    model.settingsSection = .accounts
+                    bringToFront { openSettings() }
+                } label: { Label("Reconnect Claude…", systemImage: "arrow.triangle.2.circlepath") }
+                    .buttonStyle(.borderedProminent).tint(.orange)
+            }
+        }
+    }
+
+    @ViewBuilder private func costs(_ instance: AppModel.Instance, isPrimary: Bool) -> some View {
+        section("Tokens & estimated cost", systemImage: "chart.bar.fill", accent: instance.provider.accent) {
+            if let cost = isPrimary ? model.costs[instance.provider] : nil {
+                CostSection(report: cost, style: .dashboard)
+            } else if isPrimary {
+                Text(model.isRefreshingCosts ? "Reading local logs…" : "No cost data for this provider yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                // Logs on this Mac cannot be split per organization: the total sits on the provider's first account.
+                Text("Costs are a provider total on this Mac, shown on the first \(instance.provider.displayName) account.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func account(_ instance: AppModel.Instance, snapshot: UsageSnapshot?) -> some View {
+        section("Account", systemImage: "person.crop.circle", accent: instance.provider.accent) {
+            if let plan = snapshot?.plan { DetailLine(title: "Plan", value: plan) }
+            if let org = snapshot?.organization { DetailLine(title: "Organization", value: org) }
+            if let account = snapshot?.account { DetailLine(title: "Account", value: account) }
+            if let seat = snapshot?.seat { DetailLine(title: "Seat", value: seat) }
+            if let resets = snapshot?.resetCreditsAvailable {
+                DetailLine(title: "Limit resets available", value: "\(resets)")
+                if let expiries = snapshot?.resetCreditExpiries, !expiries.isEmpty {
+                    DetailLine(title: "Expire", value: expiries.map { $0.formatted(.dateTime.day().month(.abbreviated)) }.joined(separator: ", "))
+                }
+            }
+            if let fetched = snapshot?.fetchedAt {
+                DetailLine(title: "Measured", value: fetched.formatted(.relative(presentation: .named)))
+            }
+            HStack(spacing: 14) {
+                Link(destination: instance.provider.dashboardURL) { Label("Open provider website", systemImage: "arrow.up.right.square") }
+                Link(destination: instance.provider.statusURL) { Label("Status", systemImage: "waveform.path.ecg") }
+                Spacer()
+            }
+            .font(.callout)
+        }
     }
 
     private func section<Content: View>(_ title: String, systemImage: String, accent: Color,

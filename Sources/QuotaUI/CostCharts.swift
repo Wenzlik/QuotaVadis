@@ -47,7 +47,11 @@ public struct CostSection: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    if style != .glance { Text(report.source) }
+                    if style != .glance {
+                        // Local logs cannot be split per account: say whose total this is and whose calendar days (§3.2).
+                        Text("Provider total on this Mac · days in \(report.timeZoneID ?? TimeZone.current.identifier)")
+                        Text(report.source)
+                    }
                     Text("Computed \(report.generatedAt.formatted(.relative(presentation: .named)))")
                 }
                 .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
