@@ -120,4 +120,15 @@ struct E3Fix3Tests {
         entry.risingIntervals = nil
         #expect(Evidence(mac: entry, policy: .current).risingIntervals == 1)
     }
+
+    // #10: a Codex prepaid balance reads as what is left, with no ratio or bar.
+    @Test func prepaidBalanceHasNoRatio() {
+        let balance = UsageCredits(id: "balance", title: "Credit balance", used: 0, limit: 500, currency: UsageCredits.creditUnit,
+                                   approxUSDPerCredit: 0.04, role: .balance)
+        let en = Locale(identifier: "en_US")
+        #expect(balance.usedPercent == nil)
+        #expect(balance.valueLabel(locale: en) == "500 credits left")
+        #expect(balance.approxUSDLabel(locale: en) == "~$20")
+        #expect(!balance.isOverLimit)
+    }
 }

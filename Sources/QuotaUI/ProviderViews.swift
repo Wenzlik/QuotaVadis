@@ -392,10 +392,10 @@ public struct CreditsLine: View {
             HStack {
                 Text(credits.title).font(.caption)
                 Spacer()
-                if let reset = credits.resetsAt, credits.limit != nil {
+                if let reset = credits.resetsAt, credits.usedPercent != nil {
                     ResetLabel(reset: reset)
                 }
-                if credits.limit == nil {
+                if credits.usedPercent == nil {
                     Text(credits.valueLabel()).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
                 } else {
                     Text(credits.valueLabel()).font(.caption.weight(.semibold).monospacedDigit()).riskTextStyle(risk)

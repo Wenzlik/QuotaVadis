@@ -356,8 +356,10 @@ public struct UsageCredits: Codable, Sendable, Hashable, Identifiable {
         return value.formatted(.currency(code: currency).precision(.fractionLength(2)).locale(locale))
     }
 
-    /// "$15.65 / $5.00", or "1,240 / 2,500 credits" for credit pools.
+    /// "$15.65 / $5.00", or "1,240 / 2,500 credits" for credit pools. A prepaid balance says what is left: "500 credits
+    /// left", never "0 / 500" (§4.7).
     public func valueLabel(locale: Locale = .current) -> String {
+        if role == .balance { return amount(limit ?? used, locale: locale) + (isCredits ? " credits left" : " left") }
         let core = amount(used, locale: locale) + (limit.map { " / " + amount($0, locale: locale) } ?? "")
         return isCredits ? core + " credits" : core
     }
@@ -372,6 +374,7 @@ public struct UsageCredits: Codable, Sendable, Hashable, Identifiable {
 
     /// "~$49.60 / ~$100" next to a credit line; nil when there is nothing to convert.
     public func approxUSDLabel(locale: Locale = .current) -> String? {
+        if role == .balance { return approxUSD(limit ?? used, locale: locale) }
         guard let usedUSD = approxUSD(used, locale: locale) else { return nil }
         return usedUSD + (limit.flatMap { approxUSD($0, locale: locale) }.map { " / " + $0 } ?? "")
     }
@@ -383,8 +386,9 @@ public struct UsageCredits: Codable, Sendable, Hashable, Identifiable {
         return approxUSD(value, locale: locale).map { "\(base) (\($0))" } ?? base
     }
 
+    /// Percent of a cap; none for a prepaid balance, which has no ratio, bar or tick (§4.7).
     public var usedPercent: Double? {
-        guard let limit, limit > 0 else { return nil }
+        guard role != .balance, let limit, limit > 0 else { return nil }
         return used / limit * 100
     }
 

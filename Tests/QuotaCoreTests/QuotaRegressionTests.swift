@@ -95,7 +95,7 @@ private func cursorFixture() throws -> CursorUsageSummary {
     let balance = try JSONDecoder().decode(CodexUsageResponse.self, from: Data(#"{"credits":{"has_credits":true,"balance":10}}"#.utf8))
     let b = try CodexUsageFetcher.snapshot(from: balance, account: nil, fallbackPlan: nil).validated()
     #expect(b.credits.map(\.role) == [.balance])
-    #expect(b.credits.first?.usedPercent == 0)          // today's display: "0 / 10 credits"
+    #expect(b.credits.first?.usedPercent == nil)        // a balance has no ratio: "10 credits left" (§4.7)
 }
 
 /// Characterization: an Antigravity answer without usable buckets maps to an empty snapshot that `validated()` would
