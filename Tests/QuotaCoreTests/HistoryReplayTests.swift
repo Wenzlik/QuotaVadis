@@ -108,6 +108,9 @@ struct HistoryReplayTests {
         var leads: [TimeInterval] = []
         /// Per trace, in order.
         var likelyEntries: [Int] = []
+        /// Per trace, in order: entries into the warning band (Watch or above) from below it. More than one in a
+        /// cycle is Watch/Likely flapping against Within or Uncertain.
+        var warningEntries: [Int] = []
         var covered = 0
         var measured = 0
         var endErrors: [Double] = []
@@ -123,6 +126,8 @@ struct HistoryReplayTests {
             }
             let previous: [Severity?] = [nil] + steps.map { $0.proposed }
             m.likelyEntries.append(zip(previous, steps).filter { $1.proposed == .likely && $0 != .likely }.count)
+            let warns = { (severity: Severity?) in (severity ?? .uncertain) >= .watch }
+            m.warningEntries.append(zip(previous, steps).filter { !warns($0) && warns($1.proposed) }.count)
             let open = steps.filter { $0.used < 100 }
             m.measured += open.count
             m.covered += open.filter { $0.estimate != nil }.count
@@ -232,6 +237,7 @@ struct HistoryReplayTests {
         #expect(sessions.score == Score())
         #expect(sessions.leads.count == 2 && sessions.leads.allSatisfy { $0 >= 300 })
         #expect(sessions.likelyEntries == [1, 0, 1] as [Int])
+        #expect(sessions.warningEntries.allSatisfy { $0 <= 1 })
         #expect(sessions.coverage >= 0.9)
         // 60% projected all along, 59% measured five minutes before the reset.
         #expect(sessions.endErrors.count == 1 && sessions.endErrors.allSatisfy { $0 <= 1.5 })
@@ -239,12 +245,16 @@ struct HistoryReplayTests {
         let plans = Self.metrics([Self.weeklyBurst, Self.weeklyOneJump, Self.mirroredPlan].map { ($0, Self.replay($0)) })
         #expect(plans.score == Score())
         #expect(plans.likelyEntries == [0, 0, 0] as [Int])
+        #expect(plans.warningEntries.allSatisfy { $0 <= 1 })
         #expect(plans.coverage >= 0.8)
-        #expect(plans.endErrors.count == 3)
+        // Two flat hours after the burst leave the window average alone: 31% over 57.4h since Wed 22:57, so about
+        // 90.7% at reset against 94% measured seven minutes before it.
+        #expect(plans.endErrors.count == 3 && plans.endErrors.allSatisfy { $0 <= 5 })
 
         let capped = Self.metrics([(Self.budgetSteady, Self.replay(Self.budgetSteady, staleAfter: 7_200))])
         #expect(capped.score == Score())
         #expect(capped.likelyEntries == [0] as [Int])
+        #expect(capped.warningEntries == [0] as [Int])
         #expect(capped.coverage >= 0.9)
         #expect(capped.endErrors.count == 1 && capped.endErrors.allSatisfy { $0 <= 1 })
     }
@@ -258,6 +268,7 @@ struct HistoryReplayTests {
         let m10 = Self.metrics([(Self.sessionHeavyEvery10, every10)])
         #expect(m5.score == Score() && m10.score == Score())
         #expect(m5.likelyEntries == [1] as [Int] && m10.likelyEntries == [1] as [Int])
+        #expect(m5.warningEntries == [1] as [Int] && m10.warningEntries == [1] as [Int])
         let lead5 = try #require(m5.leads.first)
         let lead10 = try #require(m10.leads.first)
         #expect(lead5 >= 3_600 && lead10 >= 3_600)
