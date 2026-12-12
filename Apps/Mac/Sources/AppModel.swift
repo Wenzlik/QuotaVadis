@@ -312,6 +312,12 @@ final class AppModel {
         } else {
             refreshIntervalSeconds = 0   // adaptive by default
         }
+        // §3.6: "Never" used to silence resets as well. Keep that once for those users; from then on the reset
+        // switch stands on its own.
+        if !defaults.bool(forKey: "resetChoiceMigrated") {
+            if (defaults.object(forKey: "warnAtPercent") as? Int ?? 80) > 100 { defaults.set(false, forKey: "notifyOnReset") }
+            defaults.set(true, forKey: "resetChoiceMigrated")
+        }
         warnAtPercent = defaults.object(forKey: "warnAtPercent") as? Int ?? 80
         notifyOnReset = defaults.object(forKey: "notifyOnReset") as? Bool ?? true
         notifyExtraUsage = defaults.object(forKey: "notifyExtraUsage") as? Bool ?? true
@@ -1124,7 +1130,7 @@ final class AppModel {
             QuotaAlert(kind: .extraUsageUnexpected, key: "test/extra-unexpected", title: "Claude Code: paying extra usage while limits remain",
                        body: "Extra usage grew by $0.42 to $3.17 although no window is exhausted."),
             QuotaAlert(kind: .extraUsageAtLimit, key: "test/extra-limit", title: "Claude Code: paying extra usage, reset in 30 min",
-                       body: "Session is exhausted; further use is billed. Extra usage is at $3.59. Resets \(soon.resetLabel(now: now))."),
+                       body: "Session is exhausted; further use is billed. Extra usage grew by $0.42 to $3.59. Resets \(soon.resetLabel(now: now))."),
             QuotaAlert(kind: .likely, key: "test/likely", title: "Claude Code · Session: likely full",
                        body: "97% used. The estimate puts full usage at \(now.addingTimeInterval(20 * 60).formatted(date: .omitted, time: .shortened)). Resets \(soon.resetLabel(now: now))."),
         ]
@@ -1142,10 +1148,9 @@ final class AppModel {
         let now = Date.now
         let due = alerts.evaluate(snapshots: snapshots, titles: titles, frame: assessmentFrame(now: now), now: now)
         alerts.save(to: defaults)
-        // Threshold/reset alerts respect "Never"; extra-usage and forecast alerts have their own switches.
-        let filtered = due.filter { ![.threshold, .reset].contains($0.kind) || warnAtPercent <= 100 }
-        guard !filtered.isEmpty else { return }
-        notifications.deliver(filtered)
+        // "Never" is applied in the engine (no threshold alert); resets, extra usage and forecasts have their own switches.
+        guard !due.isEmpty else { return }
+        notifications.deliver(due)
     }
 
     /// Whether macOS lets QuotaVadis notify; Settings shows a way to System Settings when it does not.

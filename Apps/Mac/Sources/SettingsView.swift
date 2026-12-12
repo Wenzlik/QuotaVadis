@@ -415,14 +415,13 @@ struct SettingsView: View {
             }
             Section("Notifications") {
                 Picker("Notify when a limit reaches", selection: $model.warnAtPercent) {
-                    Text("Never (no usage or reset alerts)").tag(101)
+                    Text("Never (no threshold alerts)").tag(101)
                     Text("70% used").tag(70)
                     Text("80% used").tag(80)
                     Text("90% used").tag(90)
                 }
                 Toggle("Notify when a window resets", isOn: $model.notifyOnReset)
-                    .disabled(model.warnAtPercent > 100)
-                Text("One alert per limit and cycle when it crosses the threshold, with a “Snooze 1 hour” action that mutes that limit. A reset alert follows only once the provider reports a new cycle.")
+                Text("One alert per limit and cycle when it crosses the threshold, with a “Snooze 1 hour” action that mutes that limit. A reset alert follows only once the provider reports a new cycle after the threshold, or 100% with Never, was reached.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Predictions") {
