@@ -59,6 +59,8 @@ struct OverviewView: View {
     @State private var path: [String] = []
     /// The limit whose estimate explanation is open (a sheet on iPhone); a summary jump sets it too.
     @State private var detail: LimitID?
+    /// "Selection unavailable" after a widget tap whose limit this Mac's reading no longer has (§3.5).
+    @State private var routeNotice: String?
 
     /// Regular in both axes (iPad, iPhone Duo's inner display) and something to show beside the list. Every other
     /// iPhone has a compact axis, so it keeps the single column.
@@ -97,6 +99,30 @@ struct OverviewView: View {
             path = []
             detail = nil
         }
+        // A widget tap: the account's detail for its limit, the list for the overview, and the list with "Selection
+        // unavailable" when the limit is not in the Mac's reading any more (another Mac, a removed account).
+        .onOpenURL { url in
+            let limits = store.selectedDevice.map { store.frame(of: $0, now: .now).limits.map(\.id) } ?? []
+            switch WidgetRoute.resolve(url, among: limits) {
+            case .limit(let id)?:
+                routeNotice = nil
+                detail = nil
+                path = [id.instanceID]
+            case .overview?:
+                routeNotice = nil
+                path = []
+            case .unavailable?:
+                routeNotice = WidgetRoute.unavailableNotice
+                path = []
+            case nil:
+                break
+            }
+        }
+        .task(id: routeNotice) {
+            guard routeNotice != nil else { return }
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { routeNotice = nil }
+        }
     }
 
     @ViewBuilder private func detail(_ id: String) -> some View {
@@ -120,6 +146,11 @@ struct OverviewView: View {
                         // A plain stack: a summary jump scrolls to a limit inside a card, which a lazy stack may not
                         // have built yet.
                         VStack(spacing: 14) {
+                            if let routeNotice {
+                                Label(routeNotice, systemImage: "exclamationmark.triangle")
+                                    .font(.footnote).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
                             deviceHeader(device)
                             if riskPlacement == .top { riskSummary(frame, device: device, proxy: proxy) }
                             providerCards(device, frame: frame)

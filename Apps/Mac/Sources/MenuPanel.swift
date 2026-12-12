@@ -52,6 +52,7 @@ struct MenuPanel: View {
         .themedPanelBackground()
         .environment(\.appTheme, theme)
         .onAppear { model.panelOpened() }
+        .onDisappear { model.panelNotice = nil }
     }
 
     private func list(now: Date, proxy: ScrollViewProxy) -> some View {
@@ -64,6 +65,10 @@ struct MenuPanel: View {
         let shown = model.visibleInstances.filter { passesFilters($0, frame: frame, now: now) }
         let filtering = shown.count < model.visibleInstances.count || (many && (attentionOnly || !query.isEmpty))
         return VStack(alignment: .leading, spacing: 8) {
+            // A widget's limit that this Mac no longer reports (§3.5); cleared when the panel closes.
+            if let notice = model.panelNotice {
+                Label(notice, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+            }
             if model.showClaudeConnectTip { connectTip }
             if needsClaudeConnect { connectCard }
             if model.visibleInstances.isEmpty && !needsClaudeConnect {

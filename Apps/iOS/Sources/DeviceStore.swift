@@ -36,7 +36,15 @@ final class DeviceStore {
     /// Main bar pick per Mac and provider instance, local to this phone (§5.3). The pre-0.7 `primaryWindowIDs` stay
     /// untouched as the fallback.
     private(set) var picks: MainBarPicks {
-        didSet { if picks != oldValue { UserDefaults.standard.set(picks.scoped, forKey: MainBarPicks.storageKey) } }
+        didSet {
+            guard picks != oldValue else { return }
+            UserDefaults.standard.set(picks.scoped, forKey: MainBarPicks.storageKey)
+            // The widgets draw the confirmed Mac's main bars (§3.5): a new pick reaches them at once.
+            if let device = selection.confirmed, picks.picks(for: device) != oldValue.picks(for: device) {
+                SharedStore.mainPicks = picks.picks(for: device)
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+        }
     }
     /// The Mac whose readings the alert engine last evaluated; another Mac is seeded first, not announced.
     @ObservationIgnored private var alertedDeviceID: String? {
@@ -119,7 +127,10 @@ final class DeviceStore {
     /// The widgets follow the confirmed Mac. A confirmed empty read clears them; a failed read or a missing choice
     /// leaves the last handoff, which ages to stale on its own rather than showing another Mac.
     private func updateWidgets() {
-        if let device = selection.confirmed { SharedStore.write(device) }
+        if let device = selection.confirmed {
+            SharedStore.mainPicks = picks.picks(for: device)
+            SharedStore.write(device)
+        }
         else if read.outcome == .confirmedEmpty { SharedStore.clear() }
         else { return }
         WidgetCenter.shared.reloadAllTimelines()

@@ -184,8 +184,16 @@ final class AppModel {
     }
     /// The window drawn as the big bar on a card, instance id → window id. No entry = the default (session, else first).
     var primaryWindowIDs: [String: String] {
-        didSet { defaults.set(primaryWindowIDs, forKey: "primaryWindowIDs") }
+        didSet {
+            defaults.set(primaryWindowIDs, forKey: "primaryWindowIDs")
+            // The widgets draw the same main bar (§3.5): hand the pick over at once, not at the next refresh.
+            guard primaryWindowIDs != oldValue else { return }
+            SharedStore.mainPicks = primaryWindowIDs
+            WidgetCenter.shared.reloadAllTimelines()
+        }
     }
+    /// Shown at the top of the panel when a widget's limit could not be found ("Selection unavailable", §3.5).
+    var panelNotice: String?
     /// Where Claude limits come from: Claude Code login, claude.ai web session (desktop app / Chrome / pasted key), or both.
     var claudeSource: UsageService.ClaudeSource {
         didSet { defaults.set(claudeSource.rawValue, forKey: "claudeSource"); rebuildFetchers() }
@@ -779,7 +787,12 @@ final class AppModel {
     private func updateWidgets() {
         syncAppIcon()   // every states change ends here, so Auto's result is followed without a separate observer
         freezeWrittenMeasurements()
-        let payload = currentPayload
+        var payload = currentPayload
+        // The widgets assess what the panel assesses: this Mac's evidence for the very measurements in the file. Local,
+        // so the sync and evidence-sharing switches do not apply; without the proposed assessment there is none and the
+        // widgets fall back to a labelled local estimate, never red.
+        payload.limitEvidence = EvidenceEnvelope.publishable(frame: measurements.frame, for: payload, shareEvidence: true, syncEnabled: true)
+        SharedStore.mainPicks = primaryWindowIDs
         widgetLog.info("Writing widget payload: device=\(payload.deviceName) snapshots=\(payload.snapshots.count) updated=\(payload.updatedAt)")
         SharedStore.write(payload)
         widgetHandoffError = SharedStore.lastError

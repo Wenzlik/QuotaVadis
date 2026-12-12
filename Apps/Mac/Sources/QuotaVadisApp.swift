@@ -1,8 +1,10 @@
+import AppKit
 import SwiftUI
 import QuotaCore
 
 @main
 struct QuotaVadisApp: App {
+    @NSApplicationDelegateAdaptor(WidgetLinkDelegate.self) private var links
     @State private var model = AppModel()
     @State private var updater = Updater()
 
@@ -29,6 +31,8 @@ struct QuotaVadisApp: App {
             }
         }
         .defaultSize(width: 640, height: 720)
+        // A widget's link goes to `WidgetLinkDelegate`, never to a new empty dashboard window.
+        .handlesExternalEvents(matching: [])
 
         Settings {
             SettingsView(model: model, updater: updater)
@@ -66,6 +70,55 @@ struct MenuBarLabel: View {
                 presentedWelcome = true
                 bringToFront { openWindow(id: "welcome") }
             }
+            // The label lives as long as the app: the one view that can always take a widget's link.
+            .onChange(of: WidgetLinks.shared.pending) { _, url in
+                guard let url else { return }
+                WidgetLinks.shared.pending = nil
+                follow(url)
+            }
+    }
+
+    /// A widget tap (§3.5): its limit in the dashboard, scrolled to and opened; the panel for the overview; and when the
+    /// limit is no longer in this Mac's reading, the panel with "Selection unavailable".
+    private func follow(_ url: URL) {
+        let limits = model.assessmentFrame().limits.map(\.id)
+        switch WidgetRoute.resolve(url, among: limits) {
+        case .limit(let id)?:
+            model.dashboardFocus[id.instanceID] = id.sourceID
+            bringToFront { openWindow(id: "dashboard", value: id.instanceID) }
+        case .overview?:
+            model.panelNotice = nil
+            WidgetLinks.openPanel()
+        case .unavailable?:
+            model.panelNotice = WidgetRoute.unavailableNotice
+            WidgetLinks.openPanel()
+        case nil:
+            break
+        }
+    }
+}
+
+/// Links from the widgets arrive here (an `NSApplicationDelegate`, so SwiftUI does not open a window for them) and wait
+/// for the menu bar label to act on them.
+@MainActor @Observable final class WidgetLinks {
+    static let shared = WidgetLinks()
+    var pending: URL?
+
+    /// Opens the menu bar panel as a click on the status item does; MenuBarExtra has no API for it.
+    static func openPanel() {
+        for window in NSApp.windows where window.className.contains("NSStatusBarWindow") {
+            if let button = window.contentView?.subviews.lazy.compactMap({ $0 as? NSStatusBarButton }).first
+                ?? (window.contentView as? NSStatusBarButton) {
+                button.performClick(nil)
+                return
+            }
+        }
+    }
+}
+
+@MainActor final class WidgetLinkDelegate: NSObject, NSApplicationDelegate {
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let url = urls.last(where: { $0.scheme == WidgetRoute.scheme }) { WidgetLinks.shared.pending = url }
     }
 }
 
