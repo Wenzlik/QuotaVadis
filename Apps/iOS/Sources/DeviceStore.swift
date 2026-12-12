@@ -98,6 +98,8 @@ final class DeviceStore {
                 let content = UNMutableNotificationContent()
                 content.title = alert.title; content.body = alert.body
                 content.sound = alert.kind == .reset ? nil : .default
+                content.categoryIdentifier = Self.alertCategory   // the samples show the Snooze action, as real alerts do
+                content.userInfo = ["key": alert.key]
                 try? await center.add(UNNotificationRequest(identifier: alert.id + "/" + UUID().uuidString, content: content,
                                                  trigger: UNTimeIntervalNotificationTrigger(timeInterval: 2, repeats: false)))
             }
