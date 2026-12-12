@@ -50,11 +50,6 @@ public actor UsageService {
     /// Bumped when a provider's login changes; work started under an older value belongs to the old account.
     private var epochs: [ProviderID: Int] = [:]
 
-    /// Providers whose usage API throttles aggressively are polled no more often than this, whatever the user's
-    /// refresh interval. Anthropic's /api/oauth/usage answers 429 to sub-minute polling (claude-code #31021, #31637);
-    /// CodexBar's default cadence there is 5 minutes.
-    public static let minimumInterval: [ProviderID: TimeInterval] = [.claude: 300]
-
     public init(fetchers: [any UsageFetcher] = UsageService.defaultFetchers()) {
         self.fetchers = fetchers
     }
@@ -83,7 +78,7 @@ public actor UsageService {
                 // Too soon for this provider: hand back the last good snapshots without touching the network.
                 // A replay, not a measurement: each keeps the `fetchedAt` of its acquisition, so consumers that
                 // record or date it (`UsageHistory.recordMeasurement`, sync status) see nothing new.
-                if let floor = Self.minimumInterval[fetcher.provider], let at = lastSuccessAt[id],
+                if let floor = MeasurementPolicy.minimumInterval[fetcher.provider], let at = lastSuccessAt[id],
                    let cached = lastByFetcher[id], !cached.isEmpty, Date.now.timeIntervalSince(at) < floor {
                     group.addTask { (id, provider, epoch, cached.map { ($0.instanceID, .fresh($0)) }) }
                     continue
