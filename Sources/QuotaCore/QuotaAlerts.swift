@@ -79,7 +79,10 @@ public struct QuotaAlertEngine: Sendable {
     public mutating func seed(snapshots: [UsageSnapshot], frame: AssessmentFrame? = nil, now: Date = .now) {
         warned = []; warnedCycles = [:]; snoozed = snoozed.filter { $0.value > now }; creditBaseline = [:]; creditFingerprints = [:]
         forecastHandled = [:]; measuredAt = [:]; growthCooldown = [:]; accounts = [:]
-        _ = evaluate(snapshots: snapshots, frame: frame, now: now)   // marks what is already likely or reached as handled
+        // Marks what is already likely or reached as handled. A reading within the skew ahead (another Mac's clock) is
+        // seeded as of its own time: held back here, it would be announced once this clock caught up.
+        let ahead = snapshots.map(\.fetchedAt).filter { $0.timeIntervalSince(now) <= Self.clockSkew }.max() ?? now
+        _ = evaluate(snapshots: snapshots, frame: frame, now: max(now, ahead))
     }
 
     /// `titles` maps instance id → display title ("Claude Code · GoodData"). `frame` (the host's assessment at `now`)
@@ -94,9 +97,10 @@ public struct QuotaAlertEngine: Sendable {
         measuredAt = measuredAt.filter { $0.value.timeIntervalSince(now) <= Self.clockSkew }
         var current: Set<String> = []
         for snapshot in snapshots {
-            // Measured beyond the 2 min skew ahead of this clock: a clock mismatch, as the card says (§4.1.2). No
-            // event, and its time is not kept, so the next correct reading is still new.
-            if snapshot.fetchedAt.timeIntervalSince(now) > Self.clockSkew { continue }
+            // Measured ahead of this clock: beyond 2 min a clock mismatch, within it an approximate time whose new
+            // alerts wait for the clock, as the card's predictions do (§4.1.2). No event, and its time is not kept,
+            // so the same reading is still new once the clock catches up.
+            if snapshot.fetchedAt > now { continue }
             // A repeated or older measurement is not a new reading (§3.6 "distinct, current measurements only"): the
             // same payload loaded again later must not move a prediction into the horizon.
             if let last = measuredAt[snapshot.instanceID], snapshot.fetchedAt <= last { continue }

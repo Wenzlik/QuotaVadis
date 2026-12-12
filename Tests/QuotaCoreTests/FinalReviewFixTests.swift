@@ -165,4 +165,17 @@ struct FinalReviewFixTests {
         #expect(grew.map(\.kind) == [.extraUsageAtLimit])
         #expect(grew.first?.body.hasPrefix("Spark weekly is exhausted") == true)
     }
+
+    /// E3-fix2 #4: a reading up to 2 min ahead of this clock raises nothing yet; once the clock catches up it does, once.
+    @Test func slightlyFutureReadingWaitsForTheClock() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        let ahead = snap(81, at: 90)
+        #expect(engine.evaluate(snapshots: [ahead], now: at(0)).isEmpty)
+        #expect(engine.evaluate(snapshots: [ahead], now: at(120)).map(\.kind) == [.threshold])
+        #expect(engine.evaluate(snapshots: [ahead], now: at(180)).isEmpty)
+        // Seeded from a Mac whose clock is ahead: still handled, never announced once this clock catches up.
+        var seeded = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        seeded.seed(snapshots: [ahead], now: at(0))
+        #expect(seeded.evaluate(snapshots: [ahead], now: at(120)).isEmpty)
+    }
 }

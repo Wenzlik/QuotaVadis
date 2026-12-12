@@ -347,7 +347,7 @@ private let en = Locale(identifier: "en_US")
     let now = Date()
     let s = UsageSnapshot(provider: .claude, account: nil, plan: nil,
                           windows: [UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 100, resetsAt: now.addingTimeInterval(1800))],
-                          credits: [UsageCredits(id: "extra", title: "Extra usage", used: 1.4, limit: nil)])
+                          credits: [UsageCredits(id: "extra", title: "Extra usage", used: 1.4, limit: nil)], fetchedAt: now)
     let c = soon.evaluate(snapshots: [s], now: now)
     #expect(c.count == 1 && c[0].title.contains("reset in 30 min"))
     var off = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: false, notifyExtraUsage: false, creditBaseline: ["claude/credit/extra": 1])
