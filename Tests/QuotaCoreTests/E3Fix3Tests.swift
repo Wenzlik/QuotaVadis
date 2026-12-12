@@ -131,4 +131,24 @@ struct E3Fix3Tests {
         #expect(balance.approxUSDLabel(locale: en) == "~$20")
         #expect(!balance.isOverLimit)
     }
+
+    // #9: $85 of $100 with no confirmed prediction is not red; reached is; a stale budget is muted.
+    @Test func spendLineIsRedOnlyWhenReachedOrLikely() {
+        let extra = { (used: Double) in UsageCredits(id: "extra", title: "Extra usage", used: used, limit: 100, role: .cappedBudget) }
+        #expect(LimitPresentation.spendTone(extra(85)) == .neutral)
+        #expect(LimitPresentation.spendTone(extra(92)) == .watch)
+        #expect(LimitPresentation.spendTone(extra(100)) == .danger)
+        func entry(_ severity: Severity?) -> DisplayFrame.Entry {
+            let reading = LimitReading(used: 85, measuredAt: at(0), start: nil, reset: nil, staleAt: at(900))
+            let limit = LimitAssessment(id: LimitID(deviceID: "mac", instanceID: "claude", sourceID: "credit:extra"), provider: .claude,
+                                        title: "Claude Code · Extra usage", sourceKey: "credit:extra", kind: .budget, isBreakdown: false,
+                                        reading: reading, pace: nil, evidence: nil,
+                                        decision: RiskDecision(severity: severity, reason: nil, cause: nil, state: RiskState()))
+            return DisplayFrame.Entry(limit, at: at(severity == nil ? 1_000 : 0))
+        }
+        #expect(LimitPresentation.spendTone(extra(85), entry: entry(.uncertain)) == .neutral)
+        #expect(LimitPresentation.spendTone(extra(85), entry: entry(.likely)) == .danger)
+        #expect(LimitPresentation.spendTone(extra(85), entry: entry(nil)) == .muted)     // stale
+        #expect(LimitPresentation.spendTone(UsageCredits(id: "od", title: "On-demand", used: 85, limit: nil)) == .muted)
+    }
 }

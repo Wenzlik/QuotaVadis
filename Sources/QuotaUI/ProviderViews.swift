@@ -384,8 +384,12 @@ public struct DetailLine: View {
 /// (Codex) count credits, with the approximate dollar value as a quiet hint: "1,240 / 2,500 credits  ~$49.60 / ~$100".
 public struct CreditsLine: View {
     let credits: UsageCredits
+    /// The budget's assessed limit on a redesigned card; nil elsewhere (measured headroom only).
+    let entry: DisplayFrame.Entry?
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    public init(credits: UsageCredits) { self.credits = credits }
+    public init(credits: UsageCredits, entry: DisplayFrame.Entry? = nil) { self.credits = credits; self.entry = entry }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -398,7 +402,7 @@ public struct CreditsLine: View {
                 if credits.usedPercent == nil {
                     Text(credits.valueLabel()).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
                 } else {
-                    Text(credits.valueLabel()).font(.caption.weight(.semibold).monospacedDigit()).riskTextStyle(risk)
+                    Text(credits.valueLabel()).font(.caption.weight(.semibold).monospacedDigit()).limitToneStyle(tone)
                 }
             }
             if let usd = credits.approxUSDLabel() {
@@ -407,13 +411,12 @@ public struct CreditsLine: View {
                     .help("Approximate: credits valued at their list price")
             }
             if let percent = credits.usedPercent {
-                GlowBar(percent: percent, height: 6)
+                GlowBar(percent: percent, height: 6, fill: toneFill(tone, theme: theme, increasedContrast: contrast == .increased))
             }
         }
     }
 
-    /// Spend has no forecast: the usage-level fallback of the shared risk rule.
-    private var risk: UsageForecast.Risk { UsageForecast.Risk(usedPercent: credits.usedPercent ?? 0, forecast: nil) }
+    private var tone: LimitPresentation.Tone { LimitPresentation.spendTone(credits, entry: entry) }
 }
 
 /// The "Resets in 2 hours · 13:30" line next to a bar. A plain `Text` of the formatted string goes stale:
@@ -560,7 +563,9 @@ public struct ProviderSection: View {
                 let budgets = Set(entries.filter { $0.limit.kind == .budget }.map(\.limit.sourceKey))
                 let hidden = spend.filter { budgets.contains(LimitSelection.budgetKey($0.id)) && !shown.contains(LimitSelection.budgetKey($0.id)) }
                 let more = max(0, layout.more - hidden.count)
-                ForEach(spend) { CreditsLine(credits: $0) }
+                ForEach(spend) { line in
+                    CreditsLine(credits: line, entry: entries.first { $0.limit.sourceKey == LimitSelection.budgetKey(line.id) })
+                }
                 if more > 0 || isExpanded || showDetails != nil {
                     HStack {
                         if more > 0 || isExpanded {

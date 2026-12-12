@@ -144,15 +144,7 @@ public struct LimitCard: View {
             .help(p.paceHelp ?? "")
     }
 
-    /// Risk drives the fill; neutral is ink, not a verdict.
-    private func fill(_ tone: LimitPresentation.Tone) -> Color {
-        switch tone {
-        case .danger: warningColor(.danger, theme: theme, increasedContrast: contrast == .increased)
-        case .watch: warningColor(.watch, theme: theme, increasedContrast: contrast == .increased)
-        case .muted: Color.secondary.opacity(0.45)
-        case .neutral: theme == .goodLimits ? GoodLimitsTheme.usageFill(0) : Color.primary.opacity(0.55)
-        }
-    }
+    private func fill(_ tone: LimitPresentation.Tone) -> Color { toneFill(tone, theme: theme, increasedContrast: contrast == .increased) }
 
     /// "7-day pace   31% used / 33% elapsed" with its qualifier under the value.
     private func row(_ line: LimitPresentation.Line, help: String? = nil, info: Bool = false) -> some View {

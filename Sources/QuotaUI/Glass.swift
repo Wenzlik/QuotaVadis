@@ -104,6 +104,16 @@ struct RiskTextStyle: ViewModifier {
     }
 }
 
+/// A bar fill in a `LimitPresentation.Tone`: risk drives the fill; neutral is ink, not a verdict.
+func toneFill(_ tone: LimitPresentation.Tone, theme: AppTheme, increasedContrast: Bool) -> Color {
+    switch tone {
+    case .danger: warningColor(.danger, theme: theme, increasedContrast: increasedContrast)
+    case .watch: warningColor(.watch, theme: theme, increasedContrast: increasedContrast)
+    case .muted: Color.secondary.opacity(0.45)
+    case .neutral: theme == .goodLimits ? GoodLimitsTheme.usageFill(0) : Color.primary.opacity(0.55)
+    }
+}
+
 /// Text in a `LimitPresentation.Tone`: warnings from `WarningPalette`, neutral in primary ink, muted secondary.
 struct LimitToneStyle: ViewModifier {
     let tone: LimitPresentation.Tone

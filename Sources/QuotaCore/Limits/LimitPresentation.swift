@@ -35,6 +35,20 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     /// Semantic colour role. `danger` and `watch` use `WarningPalette`; `neutral` primary ink; `muted` secondary.
     public enum Tone: Sendable, Hashable { case neutral, muted, watch, danger }
 
+    /// The tone of a spend line ("$85.00 / $100.00"): its budget's assessed state where the card has one (unavailable is
+    /// muted, red only for likely or reached); without one the measured headroom alone, reached red and 90% amber
+    /// (§4.5). Never the old 80% red. No ratio (no cap, a balance): muted.
+    public static func spendTone(_ credits: UsageCredits, entry: DisplayFrame.Entry? = nil) -> Tone {
+        guard let percent = credits.usedPercent else { return .muted }
+        guard let entry else { return percent >= 100 ? .danger : percent >= 90 ? .watch : .neutral }
+        switch entry.severity {
+        case .reached?, .likely?: return .danger
+        case .watch?: return .watch
+        case nil: return .muted
+        default: return .neutral
+        }
+    }
+
     /// "7-day pace · 31% used / 33% elapsed · Near even".
     public struct Line: Sendable, Hashable {
         public var label: String
