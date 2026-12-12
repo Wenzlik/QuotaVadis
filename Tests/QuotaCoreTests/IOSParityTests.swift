@@ -557,6 +557,20 @@ extension IOSParityTests {
         #expect(p.accessibilityLabel.contains("Likely full around"))
     }
 
+    /// E3-fix3 #5: a phone 90 s behind the Mac seeds with a frame built at the seed instant, so the Mac's confirmed
+    /// warning is marked handled and the next new reading does not announce it again.
+    @Test func seedFromAMacSlightlyAheadMarksItsConfirmedWarning() {
+        let mac = workMac(shares: true, at: now)
+        let phone = now.addingTimeInterval(-90)
+        let instant = QuotaAlertEngine.seedInstant(snapshots: mac.snapshots, now: phone)
+        #expect(instant == now)
+        // Built at the phone's own clock, the Mac's evidence is not taken yet: only a local estimate.
+        #expect(AssessmentEngine.companion(mac, now: phone, calendar: Self.gmt).limits.first?.evidence?.isLocal == true)
+        var engine = QuotaAlertEngine(warnAtPercent: 101, notifyOnReset: false, notifyForecast: true)
+        engine.seed(snapshots: mac.snapshots, frame: AssessmentEngine.companion(mac, now: instant, calendar: Self.gmt), now: phone)
+        #expect(engine.forecastHandled.keys.contains { $0.hasSuffix("#likely") })
+    }
+
     @Test func companionWithoutEvidenceIsALocalEstimateNeverRed() throws {
         // An older Mac (or evidence kept local): the same reading, assessed on the phone from the reading alone.
         let mac = workMac(shares: false, at: now)

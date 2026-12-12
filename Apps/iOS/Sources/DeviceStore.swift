@@ -125,8 +125,10 @@ final class DeviceStore {
         alerts.snoozeScope = device.deviceID + "|"
         var due: [QuotaAlert] = []
         if CompanionSelection.seedsAlerts(lastAlertedDeviceID: alertedDeviceID, device: device) {
-            // Seeding takes every measured limit, stale too, so none of them is announced later.
-            alerts.seed(snapshots: device.alertableSnapshots, frame: frame, now: now)
+            // Seeding takes every measured limit, stale too, so none of them is announced later. Its frame is built at
+            // the instant it seeds at, so a reading from a Mac slightly ahead already carries the Mac's evidence.
+            let instant = QuotaAlertEngine.seedInstant(snapshots: device.alertableSnapshots, now: now)
+            alerts.seed(snapshots: device.alertableSnapshots, frame: AssessmentEngine.companion(device, now: instant), now: now)
             alertedDeviceID = device.deviceID
         } else {
             // Only current measurements raise alerts (§3.6): a stale reading opened hours later stays silent.

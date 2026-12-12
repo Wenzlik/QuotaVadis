@@ -90,9 +90,14 @@ public struct QuotaAlertEngine: Sendable {
         warned = []; warnedCycles = [:]; snoozed = snoozed.filter { $0.value > now }; creditBaseline = [:]; creditFingerprints = [:]
         forecastHandled = [:]; measuredAt = [:]; growthCooldown = [:]; accounts = [:]
         // Marks what is already likely or reached as handled. A reading within the skew ahead (another Mac's clock) is
-        // seeded as of its own time: held back here, it would be announced once this clock caught up.
-        let ahead = snapshots.map(\.fetchedAt).filter { $0.timeIntervalSince(now) <= Self.clockSkew }.max() ?? now
-        _ = evaluate(snapshots: snapshots, frame: frame, now: max(now, ahead))
+        // seeded as of its own time: held back here, it would be announced once this clock caught up. `frame` must be
+        // built at `seedInstant(snapshots:now:)` too, or the Mac's evidence for that reading is not in it yet.
+        _ = evaluate(snapshots: snapshots, frame: frame, now: Self.seedInstant(snapshots: snapshots, now: now))
+    }
+
+    /// The instant `seed` evaluates at: `now`, or the newest reading up to the 2 min skew ahead of it.
+    public static func seedInstant(snapshots: [UsageSnapshot], now: Date) -> Date {
+        max(now, snapshots.map(\.fetchedAt).filter { $0.timeIntervalSince(now) <= clockSkew }.max() ?? now)
     }
 
     /// `titles` maps instance id → display title ("Claude Code · GoodData"). `frame` (the host's assessment at `now`)
