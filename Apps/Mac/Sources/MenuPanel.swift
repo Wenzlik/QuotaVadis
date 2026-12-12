@@ -264,18 +264,25 @@ struct MenuPanel: View {
                 loadingCard(instance)
             } else {
                 let entries = frame.limits.filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: now) }
-                ProviderSection(provider: instance.provider, title: model.title(for: instance),
-                                state: model.states[instance.id] ?? .unavailable, entries: entries,
-                                pick: pickBinding(instance.id), detail: $detail,
-                                isExpanded: model.expanded.contains(instance.id), now: now, showsAge: showsAge,
-                                statusInterval: model.measurementInterval(for: instance.id),
-                                action: action(for: instance),
-                                showDetails: { openDashboard(instance.id, at: $0) }) {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                        if model.expanded.contains(instance.id) { model.expanded.remove(instance.id) } else { model.expanded.insert(instance.id) }
+                let compact = model.panelDensity == .compact ? model.states[instance.id]?.snapshot : nil
+                Group {
+                    if let compact {
+                        compactRow(instance, snapshot: compact, entries: entries)
+                    } else {
+                        ProviderSection(provider: instance.provider, title: model.title(for: instance),
+                                        state: model.states[instance.id] ?? .unavailable, entries: entries,
+                                        pick: pickBinding(instance.id), detail: $detail,
+                                        isExpanded: model.expanded.contains(instance.id), now: now, showsAge: showsAge,
+                                        statusInterval: model.measurementInterval(for: instance.id),
+                                        action: action(for: instance),
+                                        showDetails: { openDashboard(instance.id, at: $0) }) {
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                if model.expanded.contains(instance.id) { model.expanded.remove(instance.id) } else { model.expanded.insert(instance.id) }
+                            }
+                        }
                     }
                 }
-                .padding(12)
+                .padding(compact == nil ? 12 : 9)
                 .themedCard(instance.provider.accent, tinted: false)
                 .contextMenu {
                     Button("View details") { openDashboard(instance.id, at: nil) }
@@ -287,6 +294,32 @@ struct MenuPanel: View {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// Density "Compact list" (§3.1, Decisions 2): per account its main bar, plus every reached or likely limit, which
+    /// is never hidden. Everything else is one click away in the dashboard; the card menu is the same as in full cards.
+    private func compactRow(_ instance: AppModel.Instance, snapshot: UsageSnapshot, entries: [DisplayFrame.Entry]) -> some View {
+        let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[instance.id], expanded: false)
+        let urgent = layout.cards.filter { $0.severity == .reached || $0.severity == .likely }
+        let others = layout.cards.count - urgent.count + layout.more
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                ProviderMark(provider: instance.provider, size: 18)
+                Text(model.title(for: instance)).font(.callout.weight(.semibold)).lineLimit(1)
+                Spacer(minLength: 6)
+                if others > 0 { Text("+\(others) more").font(.caption).foregroundStyle(.secondary) }
+                Button { openDashboard(instance.id, at: nil) } label: { Image(systemName: "chevron.right") }
+                    .buttonStyle(.borderless)
+                    .help("View details")
+                    .accessibilityLabel("View details for \(model.title(for: instance))")
+            }
+            ForEach([layout.main].compactMap { $0 } + urgent) { entry in
+                LimitCard(entry: entry, style: .card).id(entry.id)
+            }
+            if layout.main == nil {
+                Text("No limits reported").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -346,6 +379,11 @@ struct MenuPanel: View {
     /// A summary jump (§3.1): reveal the limit if it waits behind "+N more", scroll it into view, open its explanation
     /// (which also moves focus to it). Nothing is reordered.
     private func jump(to id: LimitID, frame: AssessmentFrame, proxy: ScrollViewProxy) {
+        // The compact list has no room for an explanation: the dashboard opens at the limit instead.
+        if model.panelDensity == .compact, let limit = frame.limits.first(where: { $0.id == id }) {
+            openDashboard(id.instanceID, at: limit.sourceKey)
+            return
+        }
         // A filter that hides the target gives way (§3.1).
         if let instance = model.visibleInstances.first(where: { $0.id == id.instanceID }),
            !passesFilters(instance, frame: frame, now: .now) {
@@ -390,11 +428,12 @@ struct MenuPanel: View {
 }
 
 extension AppModel {
-    /// Big-bar pick for one card; nil clears it back to the default. A pick the snapshot no longer reports reads
-    /// as Default (a Picker with no matching tag would write its first tag back) but stays saved for its return.
+    /// Main bar pick for one card, a window or a capped budget; nil is Automatic. A pick the snapshot no longer reports
+    /// reads as Automatic (a Picker with no matching tag would write its first tag back) but stays saved for its return.
     func primaryWindowBinding(_ instanceID: String) -> Binding<String?> {
         Binding(get: {
-            self.states[instanceID]?.snapshot?.reportedWindowID(self.primaryWindowIDs[instanceID])
+            guard let snapshot = self.states[instanceID]?.snapshot, let pick = self.primaryWindowIDs[instanceID] else { return nil }
+            return LimitSelection.main(in: snapshot, pick: pick).sourceKey == pick ? pick : nil
         }, set: { self.primaryWindowIDs[instanceID] = $0 })
     }
 }

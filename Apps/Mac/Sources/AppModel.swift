@@ -11,40 +11,7 @@ import QuotaCore
 
 private let widgetLog = Logger(subsystem: "cz.zmrhal.QuotaVadis", category: "widgets")
 
-/// What the menu bar number (or one bar, in `.bars` style) represents.
-enum MenuBarSource: Hashable, Codable {
-    /// Highest usage across every visible provider.
-    case worst
-    /// One instance's primary (session) or secondary (weekly/monthly) window.
-    case provider(String, secondary: Bool)
-    /// One instance's spend against a cap (Claude "Extra usage", Cursor usage-based cost).
-    case spend(String)
-    /// One instance's specific window by id — the only way to reach a window that is neither primary nor
-    /// secondary, e.g. Cursor's Grok Bot or Claude's per-model Sonnet/Opus weekly windows.
-    case window(String, windowID: String)
-
-    var storageKey: String {
-        switch self {
-        case .worst: "worst"
-        case .provider(let id, let secondary): "\(id)|\(secondary ? "secondary" : "primary")"
-        case .spend(let id): "\(id)|spend"
-        case .window(let id, let windowID): "\(id)|window|\(windowID)"
-        }
-    }
-
-    init(storageKey: String) {
-        let parts = storageKey.split(separator: "|", omittingEmptySubsequences: false)
-        if parts.count == 3, parts[1] == "window" {
-            self = .window(String(parts[0]), windowID: String(parts[2]))
-        } else if parts.count == 2 {
-            self = parts[1] == "spend" ? .spend(String(parts[0])) : .provider(String(parts[0]), secondary: parts[1] == "secondary")
-        } else {
-            self = .worst
-        }
-    }
-}
-
-/// Icon glyph, or up to `AppModel.maxBars` CodexBar-style filled bars (see `menuBarBarSources`).
+/// Icon glyph, or up to `MenuBarSlots.max` CodexBar-style filled bars (see `menuBarBarSources`).
 enum MenuBarDisplayStyle: String, Codable, CaseIterable {
     case icon
     case bars
@@ -94,11 +61,8 @@ final class AppModel {
     // Settings. Stored directly in UserDefaults; @AppStorage inside @Observable is not supported.
     var enabledProviders: Set<ProviderID> {
         didSet {
+            // A menu bar choice of a provider turned off stays saved and shows a dash until it is back (§3.3).
             defaults.set(enabledProviders.map(\.rawValue).sorted(), forKey: "enabledProviders")
-            if case .provider(let id, _) = menuBarSource,
-               !enabledProviders.contains(where: { id == $0.rawValue || id.hasPrefix($0.rawValue + ":") }) {
-                menuBarSource = .worst
-            }
             updateWidgets()
             schedulePublish()
             if !applyingOnboarding { Task { await refresh() } }
@@ -131,14 +95,14 @@ final class AppModel {
         didSet { applyLaunchAtLogin() }
     }
     var menuBarSource: MenuBarSource {
-        didSet { defaults.set(menuBarSource.storageKey, forKey: "menuBarSource") }
+        didSet { defaults.set(menuBarSource.storageKey, forKey: MenuBarPreferences.sourceKey) }
     }
     var menuBarDisplayStyle: MenuBarDisplayStyle {
         didSet { defaults.set(menuBarDisplayStyle.rawValue, forKey: "menuBarDisplayStyle") }
     }
     /// 1–4 sources shown as filled bars instead of the icon glyph, style `.bars` only.
     var menuBarBarSources: [MenuBarSource] {
-        didSet { defaults.set(menuBarBarSources.map(\.storageKey), forKey: "menuBarBarSources") }
+        didSet { defaults.set(menuBarBarSources.map(\.storageKey), forKey: MenuBarPreferences.barsKey) }
     }
     var menuBarStyle: MenuBarBadgeStyle {
         didSet { defaults.set(menuBarStyle.rawValue, forKey: "qv.menubarStyle") }
@@ -146,6 +110,10 @@ final class AppModel {
     /// Where the panel shows the "Most at risk / Closest limit" summary (and its "N limits at risk" badge).
     var riskSummaryPlacement: RiskSummaryPlacement {
         didSet { defaults.set(riskSummaryPlacement.rawValue, forKey: "riskSummaryPlacement") }
+    }
+    /// Full cards (default) or a compact list of each account's main bar.
+    var panelDensity: PanelDensity {
+        didSet { defaults.set(panelDensity.rawValue, forKey: PanelDensity.storageKey) }
     }
     var menuBarPercentPlacement: MenuBarPercentPlacement {
         didSet { defaults.set(menuBarPercentPlacement.rawValue, forKey: "menuBarPercentPlacement") }
@@ -160,7 +128,7 @@ final class AppModel {
     }
     /// Windows left out of the "Highest usage" menu bar number, as "<instanceID>/<windowID>". New windows count by default.
     var menuBarExcluded: Set<String> {
-        didSet { defaults.set(menuBarExcluded.sorted(), forKey: "menuBarExcluded") }
+        didSet { defaults.set(menuBarExcluded.sorted(), forKey: MenuBarPreferences.excludedKey) }
     }
     /// Colour app icon instead of the monochrome flame glyph.
     var useAppIconInMenuBar: Bool {
@@ -339,11 +307,14 @@ final class AppModel {
                                   warned: Set(defaults.stringArray(forKey: "warnedKeys") ?? []),
                                   creditBaseline: defaults.dictionary(forKey: "creditBaseline") as? [String: Double] ?? [:])
         launchAtLogin = SMAppService.mainApp.status == .enabled
-        menuBarSource = MenuBarSource(storageKey: defaults.string(forKey: "menuBarSource") ?? "worst")
+        // Stored choices load as they are; the status item's source never changes on its own (§3.3, Decisions 5).
+        let menuBar = MenuBarPreferences.load(from: defaults)
+        menuBarSource = menuBar.source
         menuBarDisplayStyle = MenuBarDisplayStyle(rawValue: defaults.string(forKey: "menuBarDisplayStyle") ?? "") ?? .icon
-        menuBarBarSources = defaults.stringArray(forKey: "menuBarBarSources").map { $0.map(MenuBarSource.init(storageKey:)) } ?? [.worst]
+        menuBarBarSources = menuBar.bars
         menuBarStyle = MenuBarBadgeStyle(rawValue: defaults.string(forKey: "qv.menubarStyle") ?? "") ?? .circular
         riskSummaryPlacement = RiskSummaryPlacement(storedValue: defaults.string(forKey: "riskSummaryPlacement"))
+        panelDensity = PanelDensity(storedValue: defaults.string(forKey: PanelDensity.storageKey))
         menuBarPercentPlacement = MenuBarPercentPlacement(rawValue: defaults.string(forKey: "menuBarPercentPlacement") ?? "") ?? .beside
         menuBarShowVendorIcons = defaults.bool(forKey: "menuBarShowVendorIcons")
         showPercentInMenuBar = defaults.object(forKey: "showPercentInMenuBar") as? Bool ?? true
@@ -351,7 +322,7 @@ final class AppModel {
         let theme = AppTheme.migrate(defaults)
         appTheme = theme
         SharedStore.appTheme = theme
-        menuBarExcluded = Set(defaults.stringArray(forKey: "menuBarExcluded") ?? [])
+        menuBarExcluded = menuBar.excluded
         fastModeAt2x = defaults.bool(forKey: "fastModeAt2x")
         syncEnabled = defaults.object(forKey: "syncEnabled") as? Bool ?? true
         lastSyncPush = defaults.object(forKey: "lastSyncPush") as? Date
@@ -473,53 +444,30 @@ final class AppModel {
         }
     }
 
-    /// The number shown in the menu bar, per the user's `menuBarSource` choice.
-    var menuBarPercent: Double? { percent(for: menuBarSource) }
-    var menuBarIsStale: Bool { isStale(for: menuBarSource) }
-    var menuBarAccessibilityLabel: String {
-        guard percent(for: menuBarSource) != nil else { return "QuotaVadis, no usage data. Open to set up tools." }
-        return accessibilityLabel(for: menuBarSource)
-    }
-
-    /// `.bars` style: one reading per bar, in order.
-    var menuBarBarPercents: [Double?] { menuBarBarSources.map { percent(for: $0) } }
-    var menuBarBarVendorIcons: [MenuBarVendorMark?] { menuBarBarSources.map { vendorIcon(for: $0) } }
-    /// Drawn smaller: a visual cue that this bar's window is the short one (session/5h) when a same-provider
-    /// pair of bars (e.g. Claude 5h + Claude weekly) would otherwise show two identical marks.
-    var menuBarBarIconIsShortWindow: [Bool] { menuBarBarSources.map { measurement(for: $0)?.window.kind == .session } }
-    var menuBarBarIsStale: Bool { menuBarBarSources.contains { isStale(for: $0) } }
-    var menuBarBarAccessibilityLabel: String {
-        menuBarBarSources.map { accessibilityLabel(for: $0) }.joined(separator: "; ")
-    }
-
-    private func measurement(for source: MenuBarSource) -> (snapshot: UsageSnapshot, window: UsageWindow)? {
-        switch source {
-        case .worst:
-            return visibleInstances.compactMap { instance -> (snapshot: UsageSnapshot, window: UsageWindow)? in
-                guard let snapshot = states[instance.id]?.snapshot else { return nil }
-                let candidates = (snapshot.alertWindows.isEmpty ? snapshot.windows : snapshot.alertWindows)
-                    .filter { !menuBarExcluded.contains("\(instance.id)/\($0.id)") }
-                guard let window = candidates.max(by: { $0.usedPercent < $1.usedPercent }) else { return nil }
-                return (snapshot, window)
-            }.max { $0.window.usedPercent < $1.window.usedPercent }
-        case .provider(let id, let secondary):
-            guard visibleInstances.contains(where: { $0.id == id }), let snapshot = states[id]?.snapshot,
-                  let window = (secondary ? snapshot.secondaryWindow : snapshot.primaryWindow) ?? snapshot.worstWindow else { return nil }
-            return (snapshot, window)
-        case .window(let id, let windowID):
-            guard let snapshot = states[id]?.snapshot, let window = snapshot.windows.first(where: { $0.id == windowID }) else { return nil }
-            return (snapshot, window)
-        case .spend:
-            return nil
+    /// Menu bar choices resolved against the panel's frame at `now` (§3.3), so the bar, the panel and the summary agree.
+    /// Only shown instances take part: a provider turned off supplies no cached value.
+    func menuBarContext(now: Date = .now) -> MenuBarContext {
+        let instances = visibleInstances.compactMap { instance in
+            states[instance.id]?.snapshot.map { MenuBarContext.Instance(id: instance.id, name: title(for: instance), snapshot: $0) }
         }
+        return MenuBarContext(frame: assessmentFrame(now: now), now: now, instances: instances, mainPicks: primaryWindowIDs,
+                              excluded: menuBarExcluded)
     }
 
-    /// Spend (Claude "Extra usage", Cursor usage-based cost) as a percent of its cap; nil without a cap.
-    private func spendPercent(for id: String) -> Double? { states[id]?.snapshot?.credits.first?.usedPercent }
+    /// One drawn slot: the reading's length and status mark, its vendor mark, and whether it is the short window.
+    func menuBarSlot(_ reading: MenuBarReading?) -> MenuBarSlot {
+        guard let reading else { return MenuBarSlot(percent: nil, mark: .plain) }
+        let window = states[reading.entry.id.instanceID]?.snapshot?.windows.first { $0.id == reading.entry.limit.sourceKey }
+        return MenuBarSlot(percent: reading.percent, mark: reading.mark, icon: vendorIcon(for: reading),
+                           isShortWindow: window?.kind == .session)
+    }
 
-    private func percent(for source: MenuBarSource) -> Double? {
-        if case .spend(let id) = source { return spendPercent(for: id) }
-        return measurement(for: source)?.window.usedPercent
+    /// VoiceOver and the tooltip: each slot's source, limit, percentage, status, age and reset.
+    func menuBarAccessibilityLabel(_ readings: [MenuBarReading?], now: Date = .now) -> String {
+        guard readings.contains(where: { $0 != nil }) else {
+            return visibleInstances.isEmpty ? "QuotaVadis, no usage data. Open to set up tools." : "QuotaVadis, no current reading."
+        }
+        return readings.map { $0?.accessibilityLabel(now: now) ?? "No current reading" }.joined(separator: "; ")
     }
 
     /// A mark to draw ahead of a bar. Claude/Cursor/Codex use menu-bar-only monochrome silhouettes derived
@@ -527,13 +475,12 @@ final class AppModel {
     /// settings keep the full-colour `Vendor*` assets via `ProviderMark`. Gemini stays a colourless template
     /// glyph. Grok Bot prefers the real icon of the installed "Grok Bot" app when present, else a hand-drawn
     /// original shape.
-    private func vendorIcon(for source: MenuBarSource) -> MenuBarVendorMark? {
-        if case .window(_, let windowID) = source, windowID == "grok-bot" {
+    private func vendorIcon(for reading: MenuBarReading) -> MenuBarVendorMark? {
+        if reading.entry.limit.sourceKey == "grok-bot" {
             if let real = Self.desaturatedAppIcon("Grok Bot") { return MenuBarVendorMark(image: real, isTemplate: false) }
             return MenuBarVendorMark(image: OriginalVendorIcons.grok, isTemplate: true)
         }
-        guard let id = instanceID(for: source), let provider = states[id]?.snapshot?.provider else { return nil }
-        switch provider {
+        switch reading.entry.limit.provider {
         case .claude: return NSImage(named: "MenuBarVendorClaude").map { MenuBarVendorMark(image: $0, isTemplate: true) }
         case .cursor: return NSImage(named: "MenuBarVendorCursor").map { MenuBarVendorMark(image: $0, isTemplate: true) }
         case .codex: return NSImage(named: "MenuBarVendorCodex").map { MenuBarVendorMark(image: $0, isTemplate: true) }
@@ -582,30 +529,6 @@ final class AppModel {
         filter.setValue(1.0, forKey: kCIInputIntensityKey)
         guard let output = filter.outputImage, let cgImage = CIContext().createCGImage(output, from: input.extent) else { return nil }
         return NSImage(cgImage: cgImage, size: NSSize(width: side, height: side))
-    }
-
-    private func instanceID(for source: MenuBarSource) -> String? {
-        switch source {
-        case .worst: return measurement(for: .worst)?.snapshot.instanceID
-        case .provider(let id, _), .spend(let id), .window(let id, _): return id
-        }
-    }
-
-    private func isStale(for source: MenuBarSource) -> Bool {
-        guard let id = instanceID(for: source) else { return false }
-        let provider = states[id]?.snapshot?.provider ?? ProviderID.allCases.first { id.hasPrefix($0.rawValue) } ?? .claude
-        return ProviderSyncStatus(instanceID: id, provider: provider, state: states[id] ?? .unavailable, lastAttemptAt: nil,
-                                  refreshInterval: measurementInterval(for: id)).freshness() != .fresh
-    }
-
-    private func accessibilityLabel(for source: MenuBarSource) -> String {
-        if case .spend(let id) = source {
-            guard let snapshot = states[id]?.snapshot, let credits = snapshot.credits.first else { return "\(id), no spend data." }
-            return "\(snapshot.provider.displayName), \(credits.title), \(Int((credits.usedPercent ?? 0).rounded())) percent of cap used"
-        }
-        guard let measurement = measurement(for: source) else { return "No usage data." }
-        return "\(measurement.snapshot.provider.displayName), \(measurement.window.title), \(Int(measurement.window.usedPercent.rounded())) percent used, " +
-            "\(isStale(for: source) ? "stale measurement" : "fresh measurement")"
     }
 
     func title(for instance: Instance) -> String {
@@ -690,38 +613,21 @@ final class AppModel {
         }
     }
 
-    /// Menu bar choices that make sense right now: only windows the providers actually report.
-    var menuBarSourceOptions: [(MenuBarSource, String)] {
-        var options: [(MenuBarSource, String)] = [(.worst, "Highest usage")]
-        for instance in visibleInstances {
-            let snapshot = states[instance.id]?.snapshot
-            let name = title(for: instance)
-            if let w = snapshot?.primaryWindow { options.append((.provider(instance.id, secondary: false), "\(name) · \(w.title)")) }
-            if let w = snapshot?.secondaryWindow, w.id != snapshot?.primaryWindow?.id {
-                options.append((.provider(instance.id, secondary: true), "\(name) · \(w.title)"))
-            }
-            if let credits = snapshot?.credits.first, credits.limit != nil {
-                options.append((.spend(instance.id), "\(name) · \(credits.title)"))
-            }
-            // Any window beyond primary/secondary (Cursor's Grok Bot, Claude's per-model Sonnet/Opus weekly
-            // windows) is otherwise unreachable — primary/secondary only ever resolve to one window each.
-            let extras = (snapshot?.windows ?? []).filter { $0.id != snapshot?.primaryWindow?.id && $0.id != snapshot?.secondaryWindow?.id }
-            for w in extras { options.append((.window(instance.id, windowID: w.id), "\(name) · \(w.title)")) }
-        }
-        return options
-    }
+    /// Bar slots (§3.3): up to four, in the user's order; each edit keeps the cap.
+    func setBarSource(_ source: MenuBarSource, at index: Int) { menuBarBarSources = MenuBarSlots.set(source, at: index, in: menuBarBarSources) }
+    func addBar() { menuBarBarSources = MenuBarSlots.adding(to: menuBarBarSources) }
+    func removeBar(at index: Int) { menuBarBarSources = MenuBarSlots.removing(at: index, from: menuBarBarSources) }
+    func moveBar(at index: Int, by offset: Int) { menuBarBarSources = MenuBarSlots.moving(at: index, by: offset, in: menuBarBarSources) }
 
-    /// `.bars` style holds 1–4; a picker binds to `barSource(at:)`/`setBarSource(_:at:)`.
-    static let maxBars = 4
-    func barSource(at index: Int) -> MenuBarSource { menuBarBarSources.indices.contains(index) ? menuBarBarSources[index] : .worst }
-    func setBarSource(_ source: MenuBarSource, at index: Int) {
-        var sources = menuBarBarSources
-        while sources.count <= index { sources.append(.worst) }
-        sources[index] = source
-        menuBarBarSources = Array(sources.prefix(Self.maxBars))
+    /// Legacy first-credit pins become typed cap pins once a reading shows which budget they meant (§5.3); an
+    /// ambiguous one stays as stored.
+    private func concretizeCapPins() {
+        let snapshots = states.compactMapValues(\.snapshot)
+        let source = menuBarSource.concretized(snapshots)
+        if source != menuBarSource { menuBarSource = source }
+        let bars = menuBarBarSources.map { $0.concretized(snapshots) }
+        if bars != menuBarBarSources { menuBarBarSources = bars }
     }
-    func addBar() { if menuBarBarSources.count < Self.maxBars { menuBarBarSources.append(.worst) } }
-    func removeBar(at index: Int) { if menuBarBarSources.count > 1 { menuBarBarSources.remove(at: index) } }
 
     /// com.apple.screenIsLocked/Unlocked fire for both the screensaver lock and the login window after sleep.
     private func observeScreenLock() {
@@ -785,6 +691,7 @@ final class AppModel {
         measurementIntervals = measurementIntervals.filter { states[$0.key] != nil }
         // History takes each measurement once, at its own time; the assessment (when on) uses the deadlines just frozen.
         measurements.accept(result.values) { assessmentInputs() }
+        concretizeCapPins()
         updateWidgets()
         lastRefresh = .now
         notifyIfNeeded()
