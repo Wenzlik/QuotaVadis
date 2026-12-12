@@ -65,10 +65,12 @@ struct MenuBarLabel: View {
     @State private var minute = Date()
 
     var body: some View {
-        // Never behind the last refresh: a reading newer than `now` is "from the future" to the assessment, which then
-        // holds its prediction back, so a refresh mid-minute would drop the mark until the next tick. Both inputs are
-        // state, not the evaluation time, so the label stays a pure function of what it observes.
-        let now = max(minute, model.lastRefresh ?? minute)
+        // Never behind the newest reading: one newer than `now` is "from the future" to the assessment, which then holds
+        // its prediction back, so a refresh mid-minute would drop the mark until the next tick. A refresh streams each
+        // provider's reading into `states` before `lastRefresh` moves at its end, so the floor is the newest `fetchedAt`
+        // too. All inputs are state, not the evaluation time, so the label stays a pure function of what it observes.
+        let newest = model.states.values.compactMap { $0.snapshot?.fetchedAt }.max()
+        let now = max(minute, model.lastRefresh ?? minute, newest ?? minute)
         let readings = model.menuBarReadings(now: now)
         let text = model.menuBarAccessibilityLabel(readings, now: now)
         MenuBarLabelContent(model: model, slots: readings.map { model.menuBarSlot($0) })
