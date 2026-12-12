@@ -13,6 +13,8 @@ struct ProviderDashboardView: View {
     @Environment(\.openSettings) private var openSettings
     @State private var pane: Pane = .limits
     @State private var detail: LimitID?
+    /// Limits whose measurements (chart and data table) are open; "Show measurements" opens its limit's.
+    @State private var measurementsOpen: Set<LimitID> = []
 
     private var instance: AppModel.Instance? { model.visibleInstances.first { $0.id == instanceID } }
 
@@ -68,16 +70,14 @@ struct ProviderDashboardView: View {
         .navigationTitle(model.title(for: instance))
     }
 
-    /// A limit asked for by the panel: Limits pane, scrolled to it, its explanation open. Taken once.
+    /// A limit asked for by the panel ("Show measurements"): Limits pane, its measurements open, scrolled to it. Taken once.
     private func focusRequested(_ instance: AppModel.Instance, proxy: ScrollViewProxy) {
         guard let key = model.dashboardFocus.removeValue(forKey: instance.id) else { return }
         pane = .limits
         guard let limit = model.assessmentFrame().limits.first(where: { $0.id.instanceID == instance.id && $0.sourceKey == key })
         else { return }
-        Task { @MainActor in
-            proxy.scrollTo(limit.id, anchor: .top)
-            detail = limit.id
-        }
+        measurementsOpen.insert(limit.id)
+        Task { @MainActor in proxy.scrollTo(limit.id, anchor: .top) }
     }
 
     private func limits(_ instance: AppModel.Instance, state: ProviderState) -> some View {
@@ -92,9 +92,20 @@ struct ProviderDashboardView: View {
                     // Every limit at full size, breakdowns included, in provider order.
                     ForEach(entries) { entry in
                         let open = Binding<Bool>(get: { detail == entry.id }, set: { if !$0, detail == entry.id { detail = nil } })
-                        LimitCard(entry: entry, style: .main, explain: { detail = entry.id })
-                            .id(entry.id)
-                            .popover(isPresented: open) { EstimateDetail(entry: entry) }
+                        let shows = Binding<Bool>(get: { measurementsOpen.contains(entry.id) }, set: { show in
+                            if show { measurementsOpen.insert(entry.id) } else { measurementsOpen.remove(entry.id) }
+                        })
+                        VStack(alignment: .leading, spacing: 6) {
+                            LimitCard(entry: entry, style: .main, explain: { detail = entry.id })
+                                .popover(isPresented: open) { EstimateDetail(entry: entry) }
+                            DisclosureGroup("Measurements", isExpanded: shows) {
+                                LimitHistoryChart(entry: entry, samples: samples(of: entry), now: context.date,
+                                                  accent: instance.provider.accent)
+                                    .padding(.top, 4)
+                            }
+                            .font(.callout)
+                        }
+                        .id(entry.id)
                     }
                 }
             }
@@ -123,6 +134,11 @@ struct ProviderDashboardView: View {
                     .buttonStyle(.borderedProminent).tint(.orange)
             }
         }
+    }
+
+    /// The kept readings behind a limit, on this Mac's history (both with and without the revised switches).
+    private func samples(of entry: DisplayFrame.Entry) -> [UsageSample] {
+        model.measurements.history.samples[UsageHistory.key(instanceID: entry.id.instanceID, windowID: entry.id.sourceID)] ?? []
     }
 
     @ViewBuilder private func costs(_ instance: AppModel.Instance, isPrimary: Bool) -> some View {
