@@ -40,7 +40,11 @@ public struct AntigravityUsageFetcher: UsageFetcher {
                     availability[id] = .unavailable
                     continue
                 }
-                if !(remaining.isFinite && (0...1).contains(remaining)) { availability[id] = .invalid }
+                // Out of range is no reading either: -0.1 would read as 110% used, a reached limit that never was.
+                guard remaining.isFinite, (0...1).contains(remaining) else {
+                    availability[id] = .invalid
+                    continue
+                }
                 windows.append(UsageWindow(id: id, kind: kind, title: title,
                                            usedPercent: (1 - remaining) * 100,
                                            resetsAt: ISO8601DateFormatter.parseAny(bucket.resetTime),
