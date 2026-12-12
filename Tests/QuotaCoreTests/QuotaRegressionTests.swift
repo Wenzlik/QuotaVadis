@@ -55,7 +55,9 @@ private func cursorFixture() throws -> CursorUsageSummary {
     #expect(failed.sourceAvailability != none.sourceAvailability)
     var a = QuotaAlertEngine(warnAtPercent: 60, notifyOnReset: true)
     var b = QuotaAlertEngine(warnAtPercent: 60, notifyOnReset: true)
-    #expect(a.evaluate(snapshots: [failed]).map(\.id) == b.evaluate(snapshots: [none]).map(\.id))
+    let failedAlerts = a.evaluate(snapshots: [failed]).map(\.id)
+    let noneAlerts = b.evaluate(snapshots: [none]).map(\.id)
+    #expect(failedAlerts == noneAlerts)
     // A saved Grok Bot pick survives the failed read (the picker shows Default, the stored value stays).
     #expect(failed.reportedWindowID("grok-bot") == nil)
 }

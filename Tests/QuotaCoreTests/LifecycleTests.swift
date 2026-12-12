@@ -136,30 +136,42 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     let service = UsageService(fetchers: [FakeFetcher(provider: .claude) { await fetches.append("fetch"); return measured(.claude) }])
     let firstResult = await service.refresh()
     let first = try #require(firstResult["claude"]?.snapshot)
-    try await Task.sleep(for: .milliseconds(20))
     let second = await service.refresh()["claude"]
     guard case .fresh(let replay) = second else { Issue.record("Cached Claude must still read as a good result"); return }
     #expect(await fetches.values == ["fetch"])
     #expect(replay.fetchedAt == first.fetchedAt)
     var history = UsageHistory()
-    #expect(history.recordMeasurement(first))
-    #expect(!history.recordMeasurement(replay))
+    let acceptedFirst = history.recordMeasurement(first)
+    let acceptedReplay = history.recordMeasurement(replay)
+    #expect(acceptedFirst)
+    #expect(!acceptedReplay)
     #expect(history.samples(instanceID: "claude", windowID: "session").map(\.at) == [first.fetchedAt])
 }
 
 /// Refresh race: two refreshes overlapping one slow fetch share it, so both report the same single measurement.
+/// Deterministic without sleeps: A's fetch reports when it started and then waits on a gate; B also reads a probe
+/// fetcher listed after Codex, whose start proves B already took Codex's in-flight fetch in the same actor turn.
 @Test func overlappingRefreshesShareOneMeasurement() async throws {
     let gate = AsyncResult<Void>()
+    let started = AsyncResult<Void>()
+    let bTookCodex = AsyncResult<Void>()
     let fetches = EventLog()
-    let service = UsageService(fetchers: [FakeFetcher(provider: .codex) {
-        await fetches.append("fetch")
-        try await gate.value()
-        return measured(.codex)
-    }])
-    let a = Task { await service.refresh(timeout: 5) }
-    try await Task.sleep(for: .milliseconds(30))
-    let b = Task { await service.refresh(timeout: 5) }
-    try await Task.sleep(for: .milliseconds(30))
+    let service = UsageService(fetchers: [
+        FakeFetcher(provider: .codex) {
+            await fetches.append("fetch")
+            started.finish(.success(()))
+            try await gate.value()
+            return measured(.codex)
+        },
+        FakeFetcher(provider: .cursor) {
+            bTookCodex.finish(.success(()))
+            return measured(.cursor)
+        },
+    ])
+    let a = Task { await service.refresh(enabled: [.codex], timeout: 5) }
+    try await started.value()
+    let b = Task { await service.refresh(enabled: [.codex, .cursor], timeout: 5) }
+    try await bTookCodex.value()
     gate.finish(.success(()))
     let resultA = await a.value
     let resultB = await b.value
@@ -168,12 +180,15 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     #expect(await fetches.values == ["fetch"])
     #expect(one.fetchedAt == two.fetchedAt)
     var history = UsageHistory()
-    #expect(history.recordMeasurement(one))
-    #expect(!history.recordMeasurement(two))
+    let acceptedOne = history.recordMeasurement(one)
+    let acceptedTwo = history.recordMeasurement(two)
+    #expect(acceptedOne)
+    #expect(!acceptedTwo)
     // An older measurement arriving late is a replay too.
     var older = one
     older.fetchedAt = one.fetchedAt.addingTimeInterval(-60)
-    #expect(!history.recordMeasurement(older))
+    let acceptedOlder = history.recordMeasurement(older)
+    #expect(!acceptedOlder)
 }
 
 /// A new login is not served the old account's cached result, even inside the polling floor.
@@ -197,6 +212,8 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     #expect(status.freshness(now: good.fetchedAt.addingTimeInterval(1)) == .stale)
     #expect(status.staleAt == good.fetchedAt.addingTimeInterval(900))
     var history = UsageHistory()
-    #expect(history.recordMeasurement(good))
-    #expect(!history.recordMeasurement(last))
+    let acceptedGood = history.recordMeasurement(good)
+    let acceptedLast = history.recordMeasurement(last)
+    #expect(acceptedGood)
+    #expect(!acceptedLast)
 }
