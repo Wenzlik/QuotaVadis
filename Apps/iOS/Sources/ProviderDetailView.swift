@@ -13,6 +13,8 @@ struct ProviderDetailView: View {
     let entries: [DisplayFrame.Entry]
     let now: Date
     @Binding var pick: String?
+    /// A widget's limit (§3.5): its explanation opens once this detail is shown, then the request is cleared.
+    @Binding var focus: LimitID?
     /// The limit whose estimate explanation is open as a sheet.
     @State private var explained: LimitID?
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -104,6 +106,13 @@ struct ProviderDetailView: View {
                 }
                 .presentationDetents([.medium, .large])
             }
+        }
+        // `initial`: the tap pushed this detail. After the push, as a summary jump opens its explanation.
+        .onChange(of: focus, initial: true) { _, id in
+            guard let id else { return }
+            focus = nil
+            guard entries.contains(where: { $0.id == id }) else { return }
+            Task { @MainActor in explained = id }
         }
         // A limit gone from a new reading closes its explanation instead of leaving an empty sheet.
         .onChange(of: entries.map(\.id)) { _, ids in

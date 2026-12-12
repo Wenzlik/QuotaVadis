@@ -76,6 +76,8 @@ struct OverviewView: View {
     @State private var detail: LimitID?
     /// "Selection unavailable" after a widget tap whose limit this Mac's reading no longer has (§3.5).
     @State private var routeNotice: String?
+    /// A widget's limit, for its account's detail to open once shown.
+    @State private var focus: LimitID?
 
     /// Regular in both axes (iPad, iPhone Duo's inner display) and something to show beside the list. Every other
     /// iPhone has a compact axis, so it keeps the single column.
@@ -117,6 +119,8 @@ struct OverviewView: View {
         }
         // `initial`: a link that launched the app is set before this view first appears.
         .onChange(of: widgetLink, initial: true) { _, _ in followWidgetLink() }
+        // iCloud confirmed there is no Mac any more: a waiting link is answered instead of waiting for one.
+        .onChange(of: store.read.outcome) { _, _ in followWidgetLink() }
         .task(id: routeNotice) {
             guard routeNotice != nil else { return }
             try? await Task.sleep(for: .seconds(8))
@@ -125,18 +129,20 @@ struct OverviewView: View {
     }
 
     /// A widget tap: the account's detail for its limit, the list for the overview, and the list with "Selection
-    /// unavailable" when the limit is not in the Mac's reading any more (another Mac, a removed account). Before any
-    /// Mac's reading has loaded the link waits for it.
+    /// unavailable" when the limit is not in the Mac's reading any more (another Mac, a removed account, no Mac left).
+    /// Before any Mac's reading has loaded the link waits for it, unless iCloud confirmed there is none.
     private func followWidgetLink() {
         guard let url = widgetLink else { return }
-        guard let device = store.selectedDevice else { return }
+        let device = store.selectedDevice
+        guard device != nil || store.read.outcome == .confirmedEmpty else { return }
         widgetLink = nil
-        let limits = store.frame(of: device, now: .now).limits.map(\.id)
+        let limits = device.map { store.frame(of: $0, now: .now).limits.map(\.id) } ?? []
         switch WidgetRoute.resolve(url, among: limits) {
         case .limit(let id)?:
             routeNotice = nil
             detail = nil
             path = [id.instanceID]
+            focus = id
         case .overview?:
             routeNotice = nil
             path = []
@@ -154,7 +160,7 @@ struct OverviewView: View {
             ProviderDetailView(snapshot: snapshot, status: device.status(for: snapshot),
                                cost: snapshot.instanceID == snapshot.provider.rawValue ? device.cost(for: snapshot.provider) : nil,
                                deviceName: device.deviceName, entries: entries, now: now,
-                               pick: store.pickBinding(snapshot, on: device))
+                               pick: store.pickBinding(snapshot, on: device), focus: $focus)
         } else {
             ContentUnavailableView("Not shared by this Mac", systemImage: "questionmark.circle")
         }
@@ -193,7 +199,14 @@ struct OverviewView: View {
                 }
                 .background(theme.backdrop ?? Color(.systemGroupedBackground))
             } else {
-                ScrollView { EmptyStateView(store: store).readableWidth(480).frame(minHeight: 420) }
+                ScrollView {
+                    if let routeNotice {
+                        Label(routeNotice, systemImage: "exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).readableWidth(480)
+                    }
+                    EmptyStateView(store: store).readableWidth(480).frame(minHeight: 420)
+                }
                     .background(theme.backdrop ?? Color(.systemGroupedBackground))
             }
         }
