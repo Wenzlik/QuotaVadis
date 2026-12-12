@@ -53,6 +53,8 @@ public struct QuotaAlertEngine: Sendable {
     public static let extraUsageCooldown: TimeInterval = 3600
     /// Decisions 6: a prediction is sent only when its crossing is at most two hours ahead.
     public static let forecastHorizon: TimeInterval = 7_200
+    /// §4.1.2: a measurement up to 2 min ahead of this clock is skew; further ahead it is a clock mismatch.
+    static let clockSkew: TimeInterval = 120
 
     public init(warnAtPercent: Int, notifyOnReset: Bool, notifyExtraUsage: Bool = true, notifyForecast: Bool = false,
                 warned: Set<String> = [], snoozed: [String: Date] = [:], creditBaseline: [String: Double] = [:]) {
@@ -88,8 +90,13 @@ public struct QuotaAlertEngine: Sendable {
         var alerts: [QuotaAlert] = []
         snoozed = snoozed.filter { $0.value > now }
         growthCooldown = growthCooldown.filter { $0.value > now }
+        // A time saved from a clock running ahead (an older build) would hold back every correct reading after it.
+        measuredAt = measuredAt.filter { $0.value.timeIntervalSince(now) <= Self.clockSkew }
         var current: Set<String> = []
         for snapshot in snapshots {
+            // Measured beyond the 2 min skew ahead of this clock: a clock mismatch, as the card says (§4.1.2). No
+            // event, and its time is not kept, so the next correct reading is still new.
+            if snapshot.fetchedAt.timeIntervalSince(now) > Self.clockSkew { continue }
             // A repeated or older measurement is not a new reading (§3.6 "distinct, current measurements only"): the
             // same payload loaded again later must not move a prediction into the horizon.
             if let last = measuredAt[snapshot.instanceID], snapshot.fetchedAt <= last { continue }

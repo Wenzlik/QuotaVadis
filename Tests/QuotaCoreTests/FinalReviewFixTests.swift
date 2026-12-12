@@ -59,4 +59,17 @@ struct FinalReviewFixTests {
         let grew = growth.evaluate(snapshots: [snap(99.6, at: 60, credits: paid(2))], now: at(60))
         #expect(grew.map(\.kind) == [.extraUsageUnexpected])
     }
+
+    /// 4: a reading from a Mac clock ten minutes ahead raises nothing and does not hold back the next correct one.
+    @Test func readingFromTheFutureIsNotEvaluated() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        _ = engine.evaluate(snapshots: [snap(50, at: 0)], now: at(0))
+        #expect(engine.evaluate(snapshots: [snap(85, at: 600 + 600)], now: at(600)).isEmpty)
+        #expect(!engine.warned.contains("claude/session"))
+        #expect(engine.evaluate(snapshots: [snap(86, at: 900)], now: at(900)).map(\.kind) == [.threshold])
+        // A future time saved by an older build is dropped instead of blocking readings.
+        var restored = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        restored.measuredAt = ["claude": at(3_600)]
+        #expect(restored.evaluate(snapshots: [snap(86, at: 900)], now: at(900)).map(\.kind) == [.threshold])
+    }
 }
