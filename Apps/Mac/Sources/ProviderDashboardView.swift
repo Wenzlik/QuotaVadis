@@ -182,11 +182,13 @@ struct ProviderDashboardView: View {
 
     /// `tinted: false` under warning text (Limits): the theme's plain card, as the popover's provider sections, the
     /// surfaces `WarningPalette` is checked on (§3.7). An accent wash, or Observatory's dark-variant text on the light
-    /// glass, would leave them.
+    /// glass, would leave them. Its heading takes the checked primary ink: an accent (Cursor's violet, 4.2:1 on
+    /// Observatory's card) is not checked there.
     @ViewBuilder private func section<Content: View>(_ title: String, systemImage: String, accent: Color, tinted: Bool = true,
                                                      @ViewBuilder _ content: () -> Content) -> some View {
         let card = VStack(alignment: .leading, spacing: 10) {
-            Label(title, systemImage: systemImage).font(.headline).foregroundStyle(accent)
+            Label(title, systemImage: systemImage).font(.headline)
+                .foregroundStyle(tinted ? accent : paletteColor(WarningPalette.primaryText, theme: model.resolvedTheme))
             content()
         }
         .padding(16)

@@ -325,6 +325,15 @@ struct LimitPresentationTests {
         #expect(WarningPalette.contrast(ink.light, 0x383852) < 4.5)
     }
 
+    /// The dashboard's Limits heading sits on the same card surfaces, Observatory's #383852 in a light appearance
+    /// included. A provider accent is not checked there (Cursor's dark violet #A88CFA is 4.2:1), so it takes the
+    /// primary ink, checked above.
+    @Test func limitsHeadingInkIsLegibleOnObservatorysCard() {
+        #expect(WarningPalette.contrast(0xA88CFA, 0x383852) < 4.5)
+        #expect(WarningPalette.contrast(WarningPalette.primaryText.dark, 0x383852) >= 4.5)
+        #expect(WarningPalette.darkSurfaces.contains(0x383852))
+    }
+
     @Test(arguments: WarningPalette.Role.allCases, [false, true])
     func warningTextIsLegibleOnEverySurface(role: WarningPalette.Role, increased: Bool) {
         let colour = WarningPalette.text(role, increasedContrast: increased)
