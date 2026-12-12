@@ -98,7 +98,8 @@ public struct ClaudeUsageFetcher: UsageFetcher {
         if let spend = r.spend, spend.enabled == true, let used = spend.used?.amount {
             // Newer shape: minor units with an explicit exponent.
             credits.append(UsageCredits(id: "extra", title: "Extra usage", used: used, limit: spend.limit?.amount,
-                                        currency: spend.used?.currency ?? "USD", role: LimitRole.spend(cap: spend.limit?.amount)))
+                                        currency: spend.used?.currency ?? "USD", role: LimitRole.spend(cap: spend.limit?.amount),
+                                        minorUnit: spend.used?.exponent.map { pow(10, -Double($0)) }))
         } else if let extra = r.extraUsage, extra.isEnabled == true, let used = extra.usedCredits {
             // Older shape: cents.
             credits.append(UsageCredits(id: "extra", title: "Extra usage", used: used / 100,

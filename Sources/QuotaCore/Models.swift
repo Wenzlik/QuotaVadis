@@ -311,9 +311,11 @@ public struct UsageCredits: Codable, Sendable, Hashable, Identifiable {
     public var approxUSDPerCredit: Double?
     /// Budget, meter, balance or a mirror of a window (optional semantics, see `LimitRole`); nil from older payloads.
     public var role: LimitRole?
+    /// The provider's smallest amount (10^-exponent) when it states one; growth alerts compare in it (§3.6).
+    public var minorUnit: Double?
 
     public init(id: String, title: String, used: Double, limit: Double?, currency: String = "USD", resetsAt: Date? = nil,
-                approxUSDPerCredit: Double? = nil, role: LimitRole? = nil) {
+                approxUSDPerCredit: Double? = nil, role: LimitRole? = nil, minorUnit: Double? = nil) {
         self.id = id
         self.title = title
         self.used = used
@@ -322,10 +324,11 @@ public struct UsageCredits: Codable, Sendable, Hashable, Identifiable {
         self.resetsAt = resetsAt
         self.approxUSDPerCredit = approxUSDPerCredit
         self.role = role
+        self.minorUnit = minorUnit
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, used, limit, currency, resetsAt, approxUSDPerCredit, role
+        case id, title, used, limit, currency, resetsAt, approxUSDPerCredit, role, minorUnit
     }
 
     public init(from decoder: Decoder) throws {
@@ -338,6 +341,7 @@ public struct UsageCredits: Codable, Sendable, Hashable, Identifiable {
         resetsAt = try c.decodeIfPresent(Date.self, forKey: .resetsAt)
         approxUSDPerCredit = try c.decodeIfPresent(Double.self, forKey: .approxUSDPerCredit)
         role = c.decodeSemantic(LimitRole.self, forKey: .role)
+        minorUnit = try? c.decodeIfPresent(Double.self, forKey: .minorUnit)
     }
 
     public var isCredits: Bool { currency == Self.creditUnit }

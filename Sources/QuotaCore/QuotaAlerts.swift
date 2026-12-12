@@ -42,8 +42,11 @@ public struct QuotaAlertEngine: Sendable {
     public var measuredAt: [String: Date] = [:]
     /// Account, unit and cap per credit line: a change starts a new baseline instead of reporting a jump.
     public var creditFingerprints: [String: String] = [:]
-    /// Keys snoozed until a date.
+    /// Keys snoozed until a date (the user's "Snooze 1 hour": mutes the limit across categories).
     public var snoozed: [String: Date]
+    /// Paid lines in their one-hour growth cooldown. Kept apart from `snoozed`, so a growth alert never mutes the
+    /// same budget's cap event.
+    public var growthCooldown: [String: Date] = [:]
     /// Last seen paid amount per "<instanceID>/credit/<creditID>". Persist between runs.
     public var creditBaseline: [String: Double]
     /// Extra-usage alerts repeat at most once per hour per credit line.
@@ -70,7 +73,7 @@ public struct QuotaAlertEngine: Sendable {
     /// build) is dropped, so a limit it had warned about can never come back as a reset or a credit jump.
     public mutating func seed(snapshots: [UsageSnapshot], frame: AssessmentFrame? = nil, now: Date = .now) {
         warned = []; warnedCycles = [:]; snoozed = [:]; creditBaseline = [:]; creditFingerprints = [:]
-        forecastHandled = [:]; measuredAt = [:]
+        forecastHandled = [:]; measuredAt = [:]; growthCooldown = [:]
         let forecast = notifyForecast
         notifyForecast = true                       // mark what is already likely or reached as handled
         _ = evaluate(snapshots: snapshots, frame: frame, now: now)
@@ -84,10 +87,12 @@ public struct QuotaAlertEngine: Sendable {
                                   now: Date = .now) -> [QuotaAlert] {
         var alerts: [QuotaAlert] = []
         snoozed = snoozed.filter { $0.value > now }
+        growthCooldown = growthCooldown.filter { $0.value > now }
         var current: Set<String> = []
         for snapshot in snapshots {
-            // A replayed older measurement is not a new reading (§3.6 "distinct, current measurements only").
-            if let last = measuredAt[snapshot.instanceID], snapshot.fetchedAt < last { continue }
+            // A repeated or older measurement is not a new reading (§3.6 "distinct, current measurements only"): the
+            // same payload loaded again later must not move a prediction into the horizon.
+            if let last = measuredAt[snapshot.instanceID], snapshot.fetchedAt <= last { continue }
             measuredAt[snapshot.instanceID] = snapshot.fetchedAt
             current.insert(snapshot.instanceID)
             let title = titles[snapshot.instanceID] ?? snapshot.provider.displayName
@@ -95,7 +100,11 @@ public struct QuotaAlertEngine: Sendable {
             // without a length) get distinct keys, and a forecast for one coalesces with and is snoozed with its threshold.
             let alertWindows = snapshot.alertWindows
             for (window, key) in zip(snapshot.windows, UsageHistory.keys(for: snapshot)) where alertWindows.contains(window) {
-                let above = window.usedPercent >= Double(warnAtPercent)
+                // "Never" (above 100) sends no threshold alert but still tracks a reached cycle, so the reset switch
+                // stands on its own (§3.6).
+                let above = window.usedPercent >= Double(min(warnAtPercent, 100))
+                // A pre-0.7 key (no cycle saved) still above: it was warned in the current cycle.
+                if above, warned.contains(key), warnedCycles[key] == nil { warnedCycles[key] = window.resetsAt }
                 // A warned cycle ends only when the provider reports a later reset (2 min tolerance, as in RiskPolicy)
                 // and the old one has passed, or usage fell to near empty (an early reset). A sliding reset is no cycle.
                 if warned.contains(key), let old = warnedCycles[key], let reset = window.resetsAt {
@@ -114,7 +123,7 @@ public struct QuotaAlertEngine: Sendable {
                     if !warned.contains(key) {
                         warned.insert(key)
                         warnedCycles[key] = window.resetsAt
-                        if snoozed[key] == nil {
+                        if warnAtPercent <= 100, snoozed[key] == nil {
                             let reset = window.resetsAt.map { " · resets \($0.formatted(.relative(presentation: .named)))" } ?? ""
                             alerts.append(QuotaAlert(kind: .threshold, key: key,
                                                      title: "\(title): \(window.title) at \(Int(window.usedPercent.rounded()))%",
@@ -122,10 +131,11 @@ public struct QuotaAlertEngine: Sendable {
                                                         (snapshot.provider == .codex && window.kind == .model ? ". Applies to this model limit only." : "")))
                         }
                     }
-                } else if warned.contains(key) {
-                    // Without a known cycle: today's rule, a fall to near empty is the reset.
+                } else if warned.contains(key), window.resetsAt != nil || window.usedPercent < 15 {
+                    // Without a known cycle: today's rule, a fall to near empty is the reset; a dip above that is a
+                    // correction and keeps the warning. (A reset date here without a saved cycle is a pre-0.7 key first
+                    // read below the threshold: cleared as before.)
                     warned.remove(key); warnedCycles[key] = nil
-                    // Went from above the threshold to (near) empty: the window reset.
                     if notifyOnReset, window.usedPercent < 15, snoozed[key] == nil {
                         alerts.append(QuotaAlert(kind: .reset, key: key,
                                                  title: "\(title): \(window.title) reset",
@@ -137,9 +147,11 @@ public struct QuotaAlertEngine: Sendable {
         }
         if notifyForecast, let frame {
             let forecasts = forecastAlerts(frame: frame, instances: current, now: now)
-            // One notification per limit: reached, then likely, then threshold; the rest are handled with it.
+            // One notification per limit: reached, then likely, then threshold or paid growth; the rest are handled
+            // with it (the growth cooldown is already set).
             let covered = Set(forecasts.map(\.key))
-            alerts.removeAll { $0.kind == .threshold && covered.contains($0.key) }
+            let merged: Set<QuotaAlert.Kind> = [.threshold, .extraUsageUnexpected, .extraUsageAtLimit]
+            alerts.removeAll { merged.contains($0.kind) && covered.contains($0.key) }
             alerts += forecasts
         }
         return alerts
@@ -161,6 +173,10 @@ public struct QuotaAlertEngine: Sendable {
             let entry = DisplayFrame.Entry(limit, at: now)
             let key = Self.key(of: limit)
             let cycle = limit.reading.reset ?? .distantPast
+            // No known cycle (a budget without a reset date): a fall to near empty starts a new one, as for windows.
+            if limit.reading.reset == nil, limit.used < 15 {
+                forecastHandled["\(key)#reached"] = nil; forecastHandled["\(key)#likely"] = nil
+            }
             func handled(_ tag: String) -> Bool { forecastHandled["\(key)#\(tag)"].map { abs($0.timeIntervalSince(cycle)) <= 120 } ?? false }
             func mark(_ tag: String) { forecastHandled["\(key)#\(tag)"] = cycle }
             let resets = limit.reading.reset.map { " Resets \($0.resetLabel(now: now))." } ?? ""
@@ -194,9 +210,12 @@ public struct QuotaAlertEngine: Sendable {
         var alerts: [QuotaAlert] = []
         for credit in snapshot.credits {
             let key = "\(snapshot.instanceID)/credit/\(credit.id)"
-            // Only paid spend grows into an alert: an included mirror or a balance never does (§3.6). nil (older
-            // payloads) keeps today's behaviour.
-            guard credit.role.map({ $0 == .cappedBudget || $0 == .paidMeter }) ?? true else {
+            // Only paid spend grows into an alert: an included mirror or a balance never does (§3.6). Without a role
+            // (older payloads) a line sharing a window's id is that window's mirror (Cursor's "plan"), as in
+            // `UsageHistory.creditSeries`.
+            let paid = credit.role.map { $0 == .cappedBudget || $0 == .paidMeter }
+                ?? !snapshot.windows.contains { $0.id == credit.id }
+            guard paid else {
                 creditBaseline[key] = nil; creditFingerprints[key] = nil
                 continue
             }
@@ -206,9 +225,11 @@ public struct QuotaAlertEngine: Sendable {
             creditFingerprints[key] = fingerprint
             let previous = changed ? nil : creditBaseline[key]
             creditBaseline[key] = credit.used
-            // First sighting only sets the baseline; a decrease is a new billing period.
-            guard notifyExtraUsage, let previous, credit.used > previous + 0.005 else { continue }
-            guard snoozed[key] == nil else { continue }
+            // First sighting only sets the baseline; a decrease is a new billing period. Growth is one provider minor
+            // unit where it is known, else the old 0.005 tolerance.
+            let tolerance = credit.minorUnit.map { $0 / 2 } ?? 0.005
+            guard notifyExtraUsage, let previous, credit.used > previous + tolerance else { continue }
+            guard snoozed[key] == nil, growthCooldown[key] == nil else { continue }
             let delta = credit.used - previous
             let amount = { (v: Double) in credit.describe(v) }
             let exhausted = snapshot.windows.filter(\.prominent).filter { $0.usedPercent >= 99.5 }
@@ -220,7 +241,7 @@ public struct QuotaAlertEngine: Sendable {
                 let names = exhausted.map(\.title).joined(separator: ", ")
                 // The cheapest advice: if the exhausted window resets soon, waiting beats paying.
                 let soonest = exhausted.compactMap(\.resetsAt).min()
-                var body = "\(names) is exhausted; further use is billed. \(credit.title) is at \(amount(credit.used))."
+                var body = "\(names) is exhausted; further use is billed. \(credit.title) grew by \(amount(delta)) to \(amount(credit.used))."
                 var heading = "\(title): extra usage started"
                 if let soonest, soonest > now {
                     let minutes = Int(soonest.timeIntervalSince(now) / 60)
@@ -229,7 +250,7 @@ public struct QuotaAlertEngine: Sendable {
                 }
                 alerts.append(QuotaAlert(kind: .extraUsageAtLimit, key: key, title: heading, body: body))
             }
-            snoozed[key] = now.addingTimeInterval(Self.extraUsageCooldown)
+            growthCooldown[key] = now.addingTimeInterval(Self.extraUsageCooldown)
         }
         return alerts
     }
@@ -249,6 +270,8 @@ extension QuotaAlertEngine {
         var creditFingerprints: [String: String]
         var forecastHandled: [String: Date]
         var measuredAt: [String: Date]
+        /// Optional: state saved before the cooldown had its own map still decodes.
+        var growthCooldown: [String: Date]?
     }
 
     public static let stateKey = "alertState"
@@ -257,6 +280,7 @@ extension QuotaAlertEngine {
         if let data = defaults.data(forKey: Self.stateKey), let s = try? JSONDecoder().decode(Stored.self, from: data) {
             warned = s.warned; warnedCycles = s.warnedCycles; snoozed = s.snoozed; creditBaseline = s.creditBaseline
             creditFingerprints = s.creditFingerprints; forecastHandled = s.forecastHandled; measuredAt = s.measuredAt
+            growthCooldown = s.growthCooldown ?? [:]
         } else {
             warned = Set(defaults.stringArray(forKey: "warnedKeys") ?? [])
             creditBaseline = defaults.dictionary(forKey: "creditBaseline") as? [String: Double] ?? [:]
@@ -265,7 +289,8 @@ extension QuotaAlertEngine {
 
     public func save(to defaults: UserDefaults) {
         let s = Stored(warned: warned, warnedCycles: warnedCycles, snoozed: snoozed, creditBaseline: creditBaseline,
-                       creditFingerprints: creditFingerprints, forecastHandled: forecastHandled, measuredAt: measuredAt)
+                       creditFingerprints: creditFingerprints, forecastHandled: forecastHandled, measuredAt: measuredAt,
+                       growthCooldown: growthCooldown)
         if let data = try? JSONEncoder().encode(s) { defaults.set(data, forKey: Self.stateKey) }
         defaults.set(warned.sorted(), forKey: "warnedKeys")
         defaults.set(creditBaseline, forKey: "creditBaseline")

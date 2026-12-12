@@ -328,7 +328,7 @@ private let en = Locale(identifier: "en_US")
     let a = engine.evaluate(snapshots: [snap(1.50, weekly: 40)])
     #expect(a.count == 1 && a[0].kind == .extraUsageUnexpected)
     #expect(engine.evaluate(snapshots: [snap(1.80, weekly: 40)]).isEmpty)          // cooldown
-    var later = engine; later.snoozed = [:]
+    var later = engine; later.growthCooldown = [:]
     let b = later.evaluate(snapshots: [snap(2.50, weekly: 100)])
     #expect(b.contains { $0.kind == .extraUsageAtLimit })     // plus the threshold alert for 100%
     // Reset in 30 minutes: the title says so.
