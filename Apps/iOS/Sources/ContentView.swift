@@ -300,29 +300,46 @@ struct EmptyStateView: View {
     var body: some View {
         switch store.status {
         case .noAccount:
-            ContentUnavailableView("Sign in to iCloud", systemImage: "icloud.slash",
-                                   description: Text("QuotaVadis syncs through your iCloud account. Sign in in Settings and pull to refresh."))
+            unavailable("Sign in to iCloud", systemImage: "icloud.slash",
+                        "QuotaVadis syncs through your iCloud account. Sign in in Settings, then retry.")
         case .restricted:
-            ContentUnavailableView("iCloud is restricted", systemImage: "icloud.slash")
+            unavailable("iCloud is restricted", systemImage: "icloud.slash", nil)
         case .unavailable(let why):
-            ContentUnavailableView("iCloud unavailable", systemImage: "icloud.slash", description: Text(why))
+            unavailable("iCloud unavailable", systemImage: "icloud.slash", why)
         case .unknown, .available:
             // A failed read is never "no Mac": only a read that confirmed there is no record says so.
             if let failure = store.read.failure {
-                ContentUnavailableView("iCloud read failed", systemImage: "exclamationmark.icloud",
-                                       description: Text("\(failure) Pull to check again."))
+                unavailable("iCloud read failed", systemImage: "exclamationmark.icloud", failure)
             } else if store.isRefreshing || store.read.outcome == .notYet {
                 ProgressView("Looking for your Mac…")
             } else {
                 ContentUnavailableView {
                     Label("No Mac publishing yet", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                 } description: {
-                    Text("Install QuotaVadis on a Mac signed in to the same iCloud account and keep “Sync to iCloud” on. Then pull to refresh here.")
+                    Text("Install QuotaVadis on a Mac signed in to the same iCloud account and keep “Sync to iCloud” on. Then retry here.")
                 } actions: {
+                    retry
                     Link("Get the Mac app", destination: URL(string: "https://zmrhal.cz/quotavadis/")!)
                 }
             }
         }
+    }
+
+    /// The iCloud state with a way to check again (§3.4); pull to refresh does the same.
+    private func unavailable(_ title: String, systemImage: String, _ description: String?) -> some View {
+        ContentUnavailableView {
+            Label(title, systemImage: systemImage)
+        } description: {
+            if let description { Text(description) }
+        } actions: {
+            retry
+        }
+    }
+
+    private var retry: some View {
+        Button("Retry") { Task { await store.refresh() } }
+            .buttonStyle(.borderedProminent)
+            .disabled(store.isRefreshing)
     }
 }
 
@@ -343,7 +360,8 @@ struct IOSSettingsView: View {
             Form {
                 Section {
                     if store.devices.isEmpty {
-                        Text("No Mac found yet.").foregroundStyle(.secondary)
+                        // Only a confirmed empty read says no Mac; before it, or after a failure, nothing is known yet.
+                        Text(store.read.outcome == .confirmedEmpty ? "No Mac found yet." : "No Mac read yet.").foregroundStyle(.secondary)
                     } else {
                         Picker("Show", selection: Binding(get: { store.selection.pickedID ?? "" }, set: { store.selectedDeviceID = $0 })) {
                             ForEach(store.devices) { d in Text(d.deviceName).tag(d.deviceID) }
