@@ -717,16 +717,11 @@ final class AppModel {
             if refreshAgain { refreshAgain = false; Task { await ProviderInteractionContext.$userInitiated.withValue(false) { await refresh() } } }
         }
         for instance in visibleInstances { lastAttempts[instance.id] = .now }
-        // The delay that follows this refresh, decided once: every measurement it brings freezes this interval the
-        // first time it is seen, and the adaptive timer at the end is armed with the same decision. A deadline is
-        // at least 2 × delay + 1 min after the measurement, so it cannot pass before the next scheduled read.
-        let upcoming = upcomingRefreshDecision()
-        let upcomingDelay = upcoming.delay
         // A sign-in on this actor while the fetch runs makes its results about the old account; the service only
         // notices after `onResult` returns or once its own invalidation lands, so check here as well.
         let logins = loginGenerations
         let result = await service.refresh(enabled: enabledProviders) { [weak self] id, state in
-            await self?.received(id: id, state: state, upcomingDelay: upcomingDelay, logins: logins)
+            await self?.received(id: id, state: state, logins: logins)
         }.filter { loginGenerations.accepts($0.key, since: logins) }
         // History takes each measurement once, at its own time: a cached Claude result or a reused in-flight
         // fetch is a replay and adds nothing; a slow sibling no longer moves anyone's sample time.
@@ -755,20 +750,19 @@ final class AppModel {
         for (key, state) in states where key.hasPrefix("claude-web:") {
             if let org = state.snapshot?.organization, covered.contains(org) { states[key] = nil }
         }
-        // Web rows held back above are frozen here; everything streamed was frozen on arrival and keeps its value.
-        for (id, state) in result { freezeInterval(id: id, state: state, upcomingDelay: upcomingDelay) }
+        // The delay that follows this refresh, decided once and only now that the fetch is over: a cadence switch,
+        // an opened panel or low-power mode during the fetch is already in it. Every measurement this refresh
+        // brought freezes it before its first write to the widget file or iCloud, and the timer below is armed with
+        // the same decision, so a deadline (at least 2 × delay + 1 min) cannot pass before the next scheduled read.
+        let decision = upcomingRefreshDecision()
+        for (id, state) in result { freezeInterval(id: id, state: state, upcomingDelay: decision.delay) }
         measurementIntervals = measurementIntervals.filter { states[$0.key] != nil }
         updateWidgets()
         lastRefresh = .now
         notifyIfNeeded()
         schedulePublish()
-        // Never later than the delay frozen above: the timer uses that decision, or a fresh one only when it is
-        // sooner (the panel was opened meanwhile). If the cadence mode was switched meanwhile, the setting's
-        // didSet has already armed the timer.
-        if isAdaptiveRefresh, upcoming.reason != nil {
-            let fresh = upcomingRefreshDecision()
-            scheduleRefresh(decision: fresh.delay < upcoming.delay ? fresh : upcoming)
-        }
+        // The fixed cadence's repeating timer was armed by its setting; the adaptive one takes the decision above.
+        if isAdaptiveRefresh { scheduleRefresh(decision: decision) }
         if lastCostRefresh.map({ !Calendar.current.isDateInToday($0) || Date.now.timeIntervalSince($0) > costInterval }) ?? true {
             Task { await refreshCosts() }
         }
@@ -781,15 +775,13 @@ final class AppModel {
     /// Login changes made here, so a result of the old account delivered late is dropped (see `refresh()`).
     private var loginGenerations = LoginGenerations()
 
-    private func received(id: String, state: ProviderState, upcomingDelay: TimeInterval, logins: LoginGenerations) {
+    private func received(id: String, state: ProviderState, logins: LoginGenerations) {
         // The login changed after this refresh started: its rows were cleared and must not come back.
         guard loginGenerations.accepts(id, since: logins) else { return }
         if id.hasPrefix("claude-web:") { pendingWebStates[id] = state; return }
-        // Freeze before the first write, so the widget file and iCloud never see two deadlines for one fetchedAt.
-        freezeInterval(id: id, state: state, upcomingDelay: upcomingDelay)
+        // Shown in the panel at once. The widget file and iCloud get it at the end of `refresh()`, once its deadline
+        // is frozen from the final decision, so they never see two deadlines for one fetchedAt.
         states[id] = state
-        updateWidgets()
-        schedulePublish()
     }
 
     func refreshCosts() async {
