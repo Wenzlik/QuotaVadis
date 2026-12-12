@@ -630,6 +630,7 @@ private struct Payload064: Decodable {
         entry["weight"] = 0.0
         entry["credibleRise"] = true
         entry["recentRate"] = 4.0     // 3 points at 4 per hour: no crossing before the reset
+        entry["stateCode"] = "watch"  // without a central crossing a transferred Likely is rejected (5b4a85b)
         entry["staleAt"] = ISO8601DateFormatter().string(from: measured.addingTimeInterval(3_600))
         envelope["entries"] = [entry]
         json["limitEvidence"] = envelope
