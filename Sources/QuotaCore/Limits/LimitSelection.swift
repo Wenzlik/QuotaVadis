@@ -69,7 +69,8 @@ extension LimitSelection {
     }
 
     /// `entries`: this instance's limits at the viewing instant. Expanded shows every limit, minor breakdowns included,
-    /// in `secondary` order first; collapsed shows the first pair plus every reached or likely one, and counts the rest.
+    /// in `secondary` order first; collapsed shows the first pair (topped up with the remaining windows in provider
+    /// order) plus every reached or likely one, and counts the rest.
     public static func layout(_ snapshot: UsageSnapshot, entries: [DisplayFrame.Entry], pick: String?,
                               expanded: Bool) -> Layout {
         let byKey = Dictionary(entries.map { ($0.limit.sourceKey, $0) }, uniquingKeysWith: { first, _ in first })
@@ -77,9 +78,15 @@ extension LimitSelection {
         let secondary = Self.secondary(in: snapshot, main: main.sourceKey, severity: { byKey[$0]?.severity },
                                        visible: expanded ? .max : 2)
         var keys = secondary.shown
-        let rest = entries.map(\.limit.sourceKey).filter { $0 != main.sourceKey && !keys.contains($0) }
-        if expanded { keys += rest }
+        var rest = entries.map(\.limit.sourceKey).filter { $0 != main.sourceKey && !keys.contains($0) }
+        // The pair is filled in provider order with useful sublimits (§3.2): Grok Bot as main leaves Included total
+        // and Auto side by side rather than one wide card and "+1 more".
+        // Only windows top up: a quiet budget still waits for watch.
+        let windows = Set(snapshot.windows.map(\.id))
+        let fill = expanded ? rest : Array(rest.filter { windows.contains($0) }.prefix(max(0, 2 - keys.count)))
+        keys += fill
+        rest.removeAll { fill.contains($0) }
         return Layout(main: main.sourceKey.flatMap { byKey[$0] }, unavailablePick: main.unavailablePick,
-                      cards: keys.compactMap { byKey[$0] }, more: expanded ? 0 : rest.count)
+                      cards: keys.compactMap { byKey[$0] }, more: rest.count)
     }
 }

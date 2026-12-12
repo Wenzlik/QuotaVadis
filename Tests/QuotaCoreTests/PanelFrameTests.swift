@@ -83,15 +83,14 @@ struct PanelFrameTests {
         #expect(p.statusNotes == ["Estimate paused"])
     }
 
-    /// Grok Bot picked as Cursor's main bar: Included total is the card, the minor Auto waits behind "+1 more" and
-    /// appears once expanded.
+    /// Grok Bot picked as Cursor's main bar: Included total and the minor Auto fill the pair side by side (§3.1).
     @Test func pickedMainAndSecondaryCards() {
         let entries = Self.entries(Self.frame(Self.cursor, name: "Cursor") { _ in nil })
         let collapsed = LimitSelection.layout(Self.cursor, entries: entries, pick: "grok-bot", expanded: false)
         #expect(collapsed.main?.limit.sourceKey == "grok-bot")
         #expect(collapsed.unavailablePick == nil)
-        #expect(collapsed.cards.map { $0.limit.sourceKey } == ["plan"] as [String])
-        #expect(collapsed.more == 1)
+        #expect(collapsed.cards.map { $0.limit.sourceKey } == ["plan", "auto"] as [String])
+        #expect(collapsed.more == 0)
         let expanded = LimitSelection.layout(Self.cursor, entries: entries, pick: "grok-bot", expanded: true)
         #expect(expanded.cards.map { $0.limit.sourceKey } == ["plan", "auto"] as [String])
         #expect(expanded.more == 0)
