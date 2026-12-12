@@ -625,6 +625,19 @@ final class AppModel {
                                      staleAfter: ProviderSyncStatus.staleAfter(refreshInterval: measurementInterval(for: instanceID)))
     }
 
+    /// The panel's and dashboard's assessment at `now`: the revised frame while the phase-B switches are on, otherwise
+    /// today's forecast and pace through the same presentation, so the popover works without revised history.
+    func assessmentFrame(now: Date = .now) -> AssessmentFrame {
+        if let frame = measurements.frame { return frame }
+        let inputs = assessmentInputs()
+        return AssessmentEngine.legacy(inputs.measured, unread: inputs.unread, deviceID: DeviceIdentity.id) { input, window in
+            forecast(instanceID: input.snapshot.instanceID, window: window, now: now)
+        }
+    }
+
+    /// The limit a dashboard window should bring into view when it opens, by instance id (a window or credit id).
+    var dashboardFocus: [String: String] = [:]
+
     /// Every shown instance's current measurement for `MeasurementCoordinator`'s assessment, with its frozen deadline,
     /// and the shown instances that failed with nothing cached (never "all clear" while one is unread).
     private func assessmentInputs() -> (measured: [MeasurementInput], unread: [String]) {
@@ -651,19 +664,6 @@ final class AppModel {
         if let snapshot, let frozen = measurementIntervals[id], frozen.measuredAt == snapshot.fetchedAt { return frozen.interval }
         let provider = snapshot?.provider ?? ProviderID.allCases.first { id.hasPrefix($0.rawValue) } ?? .claude
         return MeasurementPolicy.effectiveInterval(scheduled: scheduledRefreshDelay, provider: provider)
-    }
-
-    /// The panel header: every alert window by its forecast risk (usage level without one), plus spend already
-    /// at or past its cap. Spend that mirrors a window (Cursor's included usage) is that window, not a second limit.
-    func riskSummary(now: Date = .now) -> RiskSummary? {
-        var items: [RiskItem] = []
-        for instance in visibleInstances {
-            guard let snapshot = states[instance.id]?.snapshot else { continue }
-            items += RiskItem.items(for: snapshot, name: title(for: instance), now: now) {
-                forecast(instanceID: instance.id, window: $0, now: now)
-            }
-        }
-        return RiskSummary(items: items)
     }
 
     /// Every window that can feed "Highest usage", for the Settings checklist.

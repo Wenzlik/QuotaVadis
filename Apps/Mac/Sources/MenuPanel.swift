@@ -2,15 +2,20 @@ import SwiftUI
 import QuotaCore
 import QuotaUI
 
-/// The whole UI: a header, one card per provider, a footer. Charts live in the dashboard window.
+/// The whole UI: a header, one card per provider, the summary, a footer (Docs/redesign-astra-6.3.md §3.1). Each card
+/// is a `ProviderSection` drawn from one assessment frame per minute; charts and costs live in the dashboard window.
 struct MenuPanel: View {
     @Bindable var model: AppModel
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    
+    /// The limit whose estimate explanation is open; a summary jump sets it too.
+    @State private var detail: LimitID?
+
     private var theme: AppTheme { model.resolvedTheme }
     private var isObservatory: Bool { theme == .observatory }
+    /// §3.1: 392 pt, 12 pt outer insets, 12 pt card padding, 8 pt gaps (two 168 pt secondary cells).
+    static let width: CGFloat = 392
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -19,40 +24,59 @@ struct MenuPanel: View {
             if !model.hasOnboarded {
                 setupPrompt
             } else {
-                // A bare ScrollView inside a MenuBarExtra window gets no height proposal and collapses to zero.
-                // fixedSize makes it report its content height; the frame then caps it so long lists scroll.
-                ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        if model.showClaudeConnectTip { connectTip }
-                        if needsClaudeConnect { connectCard }
-                        if model.visibleInstances.isEmpty && !needsClaudeConnect {
-                            ContentUnavailableView("Nothing to track on this Mac", systemImage: "flame",
-                                                   description: Text("Log in to a provider on this Mac, then Refresh."))
-                        } else {
-                            if model.riskSummaryPlacement == .top { riskSummary }
-                            Text("This Mac")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(isObservatory ? ObservatoryTheme.secondaryText : .secondary)
-                            providerRows
-                            if model.riskSummaryPlacement == .bottom { riskSummary }
+                ScrollViewReader { proxy in
+                    // A bare ScrollView inside a MenuBarExtra window gets no height proposal and collapses to zero.
+                    // fixedSize makes it report its content height; the frame then caps it so long lists scroll.
+                    ScrollView(.vertical) {
+                        // One display clock for every card and the summary (§5.2); readings change only on refresh.
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            list(now: context.date, proxy: proxy)
                         }
                     }
-                    .padding(10)
+                    .scrollBounceBehavior(.basedOnSize)
+                    // With a mouse attached macOS uses legacy scrollers that take width. While a card expands the
+                    // window resizes a frame late, the scroller pops in, text rewraps, and the panel jitters.
+                    .scrollIndicators(.never)
+                    .frame(maxHeight: maxListHeight)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                // With a mouse attached macOS uses legacy scrollers that take width. While a card expands the
-                // window resizes a frame late, the scroller pops in, text rewraps, and the panel jitters.
-                .scrollIndicators(.never)
-                .frame(maxHeight: maxListHeight)
-                .fixedSize(horizontal: false, vertical: true)
             }
             Divider().opacity(isObservatory ? 0.3 : 1)
             footer
         }
-        .frame(width: 360)
+        .frame(width: Self.width)
         .themedPanelBackground()
         .environment(\.appTheme, theme)
         .onAppear { model.panelOpened() }
+    }
+
+    private func list(now: Date, proxy: ScrollViewProxy) -> some View {
+        let frame = model.assessmentFrame(now: now)
+        let display = frame.display(at: now)
+        let snapshots = model.visibleInstances.compactMap { model.states[$0.id]?.snapshot }
+        // A common measurement age only when every reading shares the displayed minute; otherwise one per provider.
+        let minutes = Set(snapshots.map { Int($0.fetchedAt.timeIntervalSince1970 / 60) })
+        return VStack(alignment: .leading, spacing: 8) {
+            if model.showClaudeConnectTip { connectTip }
+            if needsClaudeConnect { connectCard }
+            if model.visibleInstances.isEmpty && !needsClaudeConnect {
+                ContentUnavailableView("Nothing to track on this Mac", systemImage: "flame",
+                                       description: Text("Log in to a provider on this Mac, then Refresh."))
+            } else {
+                if model.riskSummaryPlacement == .top { riskSummary(display, frame: frame, proxy: proxy) }
+                HStack(alignment: .firstTextBaseline) {
+                    Text("This Mac").font(.caption.weight(.semibold))
+                    Spacer()
+                    if minutes.count == 1, let measured = snapshots.first?.fetchedAt {
+                        Text("Measured \(measured.formatted(.relative(presentation: .named)))").font(.caption)
+                    }
+                }
+                .foregroundStyle(isObservatory ? ObservatoryTheme.secondaryText : .secondary)
+                providerRows(frame, now: now, showsAge: minutes.count > 1)
+                if model.riskSummaryPlacement == .bottom { riskSummary(display, frame: frame, proxy: proxy) }
+            }
+        }
+        .padding(12)
     }
 
     /// Leave room for the menu bar, header and footer on the smallest common display.
@@ -74,10 +98,13 @@ struct MenuPanel: View {
             Spacer()
             if model.isRefreshing {
                 ProgressView().controlSize(.small)
-            } else if let date = model.lastRefresh {
-                Text("Updated \(date, format: .relative(presentation: .named))")
-                    .font(.caption)
-                    .foregroundStyle(isObservatory ? ObservatoryTheme.secondaryText : .secondary)
+            } else if model.hasOnboarded, !model.visibleInstances.isEmpty {
+                // Coverage, not completion: a finished refresh can still leave a reading failed or partial (§3.1).
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    Text(coverage(now: context.date))
+                        .font(.caption)
+                        .foregroundStyle(isObservatory ? ObservatoryTheme.secondaryText : .secondary)
+                }
             }
             Button { model.refreshNow() } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless)
@@ -123,7 +150,7 @@ struct MenuPanel: View {
             Button { openAccounts() } label: { Label("Connect Claude…", systemImage: "link") }
                 .buttonStyle(.borderedProminent).controlSize(.small).tint(ProviderID.claude.accent)
         }
-        .padding(14)
+        .padding(12)
         .themedCard(ProviderID.claude.accent)
     }
 
@@ -158,39 +185,64 @@ struct MenuPanel: View {
         }
     }
 
-    @ViewBuilder private var providerRows: some View {
+    /// "2 of 2 current", or "1 current · 1 partial · 2 unavailable": instances by the state of their reading.
+    private func coverage(now: Date) -> String {
+        var current = 0, partial = 0, unavailable = 0
+        for instance in model.visibleInstances {
+            let state = model.states[instance.id] ?? .unavailable
+            let status = ProviderSyncStatus(instanceID: instance.id, provider: instance.provider, state: state, lastAttemptAt: nil,
+                                            refreshInterval: model.measurementInterval(for: instance.id))
+            guard let snapshot = state.snapshot, status.freshness(now: now) == .fresh else { unavailable += 1; continue }
+            if snapshot.isPartial { partial += 1 } else { current += 1 }
+        }
+        if partial + unavailable == 0 { return "\(current) of \(current) current" }
+        return [(current, "current"), (partial, "partial"), (unavailable, "unavailable")]
+            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
+    }
+
+    private func providerRows(_ frame: AssessmentFrame, now: Date, showsAge: Bool) -> some View {
         ForEach(model.visibleInstances) { instance in
             if model.states[instance.id] == nil, model.isRefreshing {
                 // First read after setup: a spinner, not "sign in and refresh" for the second the fetch takes.
                 loadingCard(instance)
             } else {
-            // Cost reports come from local logs and cannot be split per organization: primary instance only.
-            ProviderRow(provider: instance.provider, title: model.title(for: instance),
-                        state: model.states[instance.id] ?? .unavailable,
-                        cost: instance.id == instance.provider.rawValue ? model.costs[instance.provider] : nil,
-                        isExpanded: model.expanded.contains(instance.id),
-                        forecast: { model.forecast(instanceID: instance.id, window: $0, now: $1) },
-                        primaryWindowID: model.primaryWindowIDs[instance.id],
-                        statusInterval: model.measurementInterval(for: instance.id),
-                        action: action(for: instance),
-                        showDetails: { bringToFront { openWindow(id: "dashboard", value: instance.id) } }) {
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                    if model.expanded.contains(instance.id) { model.expanded.remove(instance.id) } else { model.expanded.insert(instance.id) }
+                let entries = frame.limits.filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: now) }
+                ProviderSection(provider: instance.provider, title: model.title(for: instance),
+                                state: model.states[instance.id] ?? .unavailable, entries: entries,
+                                pick: pickBinding(instance.id), detail: $detail,
+                                isExpanded: model.expanded.contains(instance.id), now: now, showsAge: showsAge,
+                                statusInterval: model.measurementInterval(for: instance.id),
+                                action: action(for: instance),
+                                showDetails: { openDashboard(instance.id, at: $0) }) {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                        if model.expanded.contains(instance.id) { model.expanded.remove(instance.id) } else { model.expanded.insert(instance.id) }
+                    }
                 }
-            }
-            .padding(14)
-            .themedCard(instance.provider.accent)
-            .contextMenu {
-                Button("View details") { bringToFront { openWindow(id: "dashboard", value: instance.id) } }
-                if let windows = model.states[instance.id]?.snapshot?.windows, windows.count > 1 {
-                    Picker("Show as main bar", selection: model.primaryWindowBinding(instance.id)) {
-                        Text("Default").tag(String?.none)
-                        ForEach(windows) { Text($0.title).tag(Optional($0.id)) }
+                .padding(12)
+                .themedCard(instance.provider.accent)
+                .contextMenu {
+                    Button("View details") { openDashboard(instance.id, at: nil) }
+                    if entries.count > 1 {
+                        Picker("Show as main bar", selection: pickBinding(instance.id)) {
+                            Text("Automatic").tag(String?.none)
+                            ForEach(entries) { Text($0.limit.title.components(separatedBy: " · ").last ?? $0.limit.title)
+                                .tag(Optional($0.limit.sourceKey)) }
+                        }
                     }
                 }
             }
-            }
         }
+    }
+
+    /// The saved main pick, as it is stored: a pick this reading lacks stays saved until the user picks again.
+    private func pickBinding(_ instanceID: String) -> Binding<String?> {
+        Binding(get: { model.primaryWindowIDs[instanceID] }, set: { model.primaryWindowIDs[instanceID] = $0 })
+    }
+
+    private func openDashboard(_ instanceID: String, at sourceKey: String?) {
+        detail = nil
+        model.dashboardFocus[instanceID] = sourceKey
+        bringToFront { openWindow(id: "dashboard", value: instanceID) }
     }
 
     private func loadingCard(_ instance: AppModel.Instance) -> some View {
@@ -201,7 +253,7 @@ struct MenuPanel: View {
             ProgressView().controlSize(.small)
             Text("Reading limits…").font(.caption).foregroundStyle(.secondary)
         }
-        .padding(14)
+        .padding(12)
         .themedCard(instance.provider.accent)
         .accessibilityElement(children: .combine)
     }
@@ -217,13 +269,23 @@ struct MenuPanel: View {
         bringToFront { openSettings() }
     }
 
-    /// Recomputed on every tick: forecasts and "N limits at risk" move with the clock, not only with refreshes.
-    /// No card while nothing has a snapshot yet. Hidden in Settings ▸ General = no card and no badge anywhere.
-    private var riskSummary: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            if let summary = model.riskSummary(now: context.date) {
-                RiskSummaryCard(summary: summary, now: context.date)
-            }
+    /// Bottom by default, top or hidden from Settings (§3.2). Hidden = no summary and no badge; inline warnings stay.
+    private func riskSummary(_ display: DisplayFrame, frame: AssessmentFrame, proxy: ScrollViewProxy) -> some View {
+        RiskSummaryPanel(frame: display, placement: model.riskSummaryPlacement) { jump(to: $0, frame: frame, proxy: proxy) }
+    }
+
+    /// A summary jump (§3.1): reveal the limit if it waits behind "+N more", scroll it into view, open its explanation
+    /// (which also moves focus to it). Nothing is reordered.
+    private func jump(to id: LimitID, frame: AssessmentFrame, proxy: ScrollViewProxy) {
+        if let snapshot = model.states[id.instanceID]?.snapshot, !model.expanded.contains(id.instanceID) {
+            let entries = frame.limits.filter { $0.id.instanceID == id.instanceID }.map { DisplayFrame.Entry($0, at: .now) }
+            let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[id.instanceID], expanded: false)
+            if layout.main?.id != id, !layout.cards.contains(where: { $0.id == id }) { model.expanded.insert(id.instanceID) }
+        }
+        // After the expansion has laid out, so the target exists to scroll to.
+        Task { @MainActor in
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
+            detail = id
         }
     }
 
