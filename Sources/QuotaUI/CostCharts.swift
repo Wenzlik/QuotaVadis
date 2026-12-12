@@ -442,6 +442,8 @@ public struct LimitHistoryChart: View {
             }
             .chartXScale(domain: domain)
             .chartYScale(domain: 0...top)
+            // The automatic time axis follows the environment locale: the app's language, not the system's.
+            .environment(\.locale, AppLocale.current)
             .chartPlotStyle { $0.clipped() }
             .chartYAxis {
                 AxisMarks(position: .trailing, values: [0.0, 50.0, 100.0]) { v in
