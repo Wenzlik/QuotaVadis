@@ -91,10 +91,15 @@ private func cursorFixture() throws -> CursorUsageSummary {
 /// Characterization: an Antigravity answer without usable buckets maps to an empty snapshot that `validated()` would
 /// reject, but the fetcher does not validate yet, so it is shown as an empty success. Left for a later phase.
 @Test func antigravityWithoutBucketsIsNotValidatedYet() throws {
-    for json in [#"{"response":{"groups":[]}}"#, #"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"weekly"}]}]}}"#] {
+    let cases: [(String, [String: SourceAvailability]?)] = [
+        (#"{"response":{"groups":[]}}"#, nil),
+        // A bucket without id and reading is recorded as unavailable under the id it would have with a reading.
+        (#"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"weekly"}]}]}}"#, ["Gemini models·weekly·0": .unavailable]),
+    ]
+    for (json, availability) in cases {
         let s = AntigravityUsageFetcher.snapshot(summary: try JSONDecoder().decode(AntigravityQuotaSummary.self, from: Data(json.utf8)), status: nil)
         #expect(s.windows.isEmpty)
-        #expect(s.sourceAvailability == nil)
+        #expect(s.sourceAvailability == availability)
         #expect(throws: ProviderError.self) { try s.validated() }
     }
 }

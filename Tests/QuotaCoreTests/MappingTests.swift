@@ -581,3 +581,18 @@ private actor Counter { var n = 0; func bump() { n += 1 } }
     snapshot.sourceAvailability = ["grok-bot": .unavailable]
     #expect(try JSONDecoder().decode(UsageSnapshot.self, from: JSONEncoder().encode(snapshot)) == snapshot)
 }
+
+/// A bucket without an id keeps its fallback id when its reading goes missing: the same id is marked unavailable,
+/// so the snapshot next to a valid bucket is partial and a pick on it lines up again when it reads.
+@Test func antigravityUnnamedBucketWithoutReadingKeepsItsFallbackID() throws {
+    func snapshot(_ json: String) throws -> UsageSnapshot {
+        AntigravityUsageFetcher.snapshot(summary: try JSONDecoder().decode(AntigravityQuotaSummary.self, from: Data(json.utf8)), status: nil)
+    }
+    let reading = try snapshot(#"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"g-week","window":"weekly","remainingFraction":0.75},{"window":"session","remainingFraction":0.5}]}]}}"#)
+    let missing = try snapshot(#"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"g-week","window":"weekly","remainingFraction":0.75},{"window":"session"}]}]}}"#)
+    let fallbackID = try #require(reading.windows.last?.id)
+    #expect(fallbackID == "Gemini models·session·1")
+    #expect(missing.windows.map(\.id) == ["g-week"])
+    #expect(missing.sourceAvailability == [fallbackID: .unavailable])
+    #expect(missing.isPartial)
+}

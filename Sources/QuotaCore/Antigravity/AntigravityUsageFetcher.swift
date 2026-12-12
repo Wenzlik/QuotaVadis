@@ -27,11 +27,6 @@ public struct AntigravityUsageFetcher: UsageFetcher {
         var availability: [String: SourceAvailability] = [:]
         for group in summary.response?.groups ?? [] {
             for (index, bucket) in (group.buckets ?? []).enumerated() {
-                // A named bucket without a reading is a source that did not answer: not shown, but recorded.
-                guard let remaining = bucket.remainingFraction else {
-                    if let id = bucket.bucketId { availability[id] = .unavailable }
-                    continue
-                }
                 let declared = UsageWindow.Kind(rawValue: bucket.window ?? "")
                 // An unknown bucket kind still displays as weekly, but its length is recorded as unknown; so is a
                 // "model" bucket's, which carries no length of its own.
@@ -39,6 +34,12 @@ public struct AntigravityUsageFetcher: UsageFetcher {
                 let title = Self.groupTitle(group.displayName ?? bucket.displayName ?? bucket.bucketId ?? "Quota")
                 // Stable across fetches without a bucket id, so a main-bar pick or menu bar choice survives refresh.
                 let id = bucket.bucketId ?? "\(title)·\(kind.rawValue)·\(index)"
+                // A bucket without a reading is a source that did not answer: not shown, but recorded under the same
+                // id it has when it reads, so a pick on it and the partial state line up.
+                guard let remaining = bucket.remainingFraction else {
+                    availability[id] = .unavailable
+                    continue
+                }
                 if !(remaining.isFinite && (0...1).contains(remaining)) { availability[id] = .invalid }
                 windows.append(UsageWindow(id: id, kind: kind, title: title,
                                            usedPercent: (1 - remaining) * 100,
