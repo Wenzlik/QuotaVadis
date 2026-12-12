@@ -258,21 +258,26 @@ struct MenuPanel: View {
     }
 
     private func providerRows(_ instances: [AppModel.Instance], frame: AssessmentFrame, now: Date, showsAge: Bool) -> some View {
-        ForEach(instances) { instance in
+        // The limits the status item shows are outlined in place (§3.3): nothing moves.
+        let menuBarSources = Set(model.menuBarReadings(now: now).compactMap { $0?.entry.id })
+        return ForEach(instances) { instance in
             if model.states[instance.id] == nil, model.isRefreshing {
                 // First read after setup: a spinner, not "sign in and refresh" for the second the fetch takes.
                 loadingCard(instance)
             } else {
                 let entries = frame.limits.filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: now) }
-                let compact = model.panelDensity == .compact ? model.states[instance.id]?.snapshot : nil
+                // Compact list: an expanded row restores the full card (§3.1); collapsing it returns to the row.
+                let compact = model.panelDensity == .compact && !model.expanded.contains(instance.id)
+                    ? model.states[instance.id]?.snapshot : nil
                 Group {
                     if let compact {
-                        compactRow(instance, snapshot: compact, entries: entries)
+                        compactRow(instance, snapshot: compact, entries: entries, menuBarSources: menuBarSources)
                     } else {
                         ProviderSection(provider: instance.provider, title: model.title(for: instance),
                                         state: model.states[instance.id] ?? .unavailable, entries: entries,
                                         pick: pickBinding(instance.id), detail: $detail,
                                         isExpanded: model.expanded.contains(instance.id), now: now, showsAge: showsAge,
+                                        menuBarSources: menuBarSources,
                                         statusInterval: model.measurementInterval(for: instance.id),
                                         action: action(for: instance),
                                         showDetails: { openDashboard(instance.id, at: $0) }) {
@@ -299,8 +304,9 @@ struct MenuPanel: View {
     }
 
     /// Density "Compact list" (§3.1, Decisions 2): per account its main bar, plus every reached or likely limit, which
-    /// is never hidden. Everything else is one click away in the dashboard; the card menu is the same as in full cards.
-    private func compactRow(_ instance: AppModel.Instance, snapshot: UsageSnapshot, entries: [DisplayFrame.Entry]) -> some View {
+    /// is never hidden. The disclosure expands the row into the full card; the card menu is the same as in full cards.
+    private func compactRow(_ instance: AppModel.Instance, snapshot: UsageSnapshot, entries: [DisplayFrame.Entry],
+                            menuBarSources: Set<LimitID>) -> some View {
         let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[instance.id], expanded: false)
         let urgent = layout.cards.filter { $0.severity == .reached || $0.severity == .likely }
         let others = layout.cards.count - urgent.count + layout.more
@@ -310,13 +316,19 @@ struct MenuPanel: View {
                 Text(model.title(for: instance)).font(.callout.weight(.semibold)).lineLimit(1)
                 Spacer(minLength: 6)
                 if others > 0 { Text("+\(others) more").font(.caption).foregroundStyle(.secondary) }
+                Button {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { _ = model.expanded.insert(instance.id) }
+                } label: { Image(systemName: "chevron.down") }
+                    .buttonStyle(.borderless)
+                    .help("Show full card")
+                    .accessibilityLabel("Show full card for \(model.title(for: instance))")
                 Button { openDashboard(instance.id, at: nil) } label: { Image(systemName: "chevron.right") }
                     .buttonStyle(.borderless)
                     .help("View details")
                     .accessibilityLabel("View details for \(model.title(for: instance))")
             }
             ForEach([layout.main].compactMap { $0 } + urgent) { entry in
-                LimitCard(entry: entry, style: .card).id(entry.id)
+                LimitCard(entry: entry, style: .card).menuBarSourceHighlight(menuBarSources.contains(entry.id)).id(entry.id)
             }
             if layout.main == nil {
                 Text("No limits reported").font(.caption).foregroundStyle(.secondary)
@@ -377,13 +389,8 @@ struct MenuPanel: View {
     }
 
     /// A summary jump (§3.1): reveal the limit if it waits behind "+N more", scroll it into view, open its explanation
-    /// (which also moves focus to it). Nothing is reordered.
+    /// (which also moves focus to it). Nothing is reordered. In the compact list the target row expands to its full card.
     private func jump(to id: LimitID, frame: AssessmentFrame, proxy: ScrollViewProxy) {
-        // The compact list has no room for an explanation: the dashboard opens at the limit instead.
-        if model.panelDensity == .compact, let limit = frame.limits.first(where: { $0.id == id }) {
-            openDashboard(id.instanceID, at: limit.sourceKey)
-            return
-        }
         // A filter that hides the target gives way (§3.1).
         if let instance = model.visibleInstances.first(where: { $0.id == id.instanceID }),
            !passesFilters(instance, frame: frame, now: .now) {
@@ -393,7 +400,9 @@ struct MenuPanel: View {
         if let snapshot = model.states[id.instanceID]?.snapshot, !model.expanded.contains(id.instanceID) {
             let entries = frame.limits.filter { $0.id.instanceID == id.instanceID }.map { DisplayFrame.Entry($0, at: .now) }
             let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[id.instanceID], expanded: false)
-            if layout.main?.id != id, !layout.cards.contains(where: { $0.id == id }) { model.expanded.insert(id.instanceID) }
+            if model.panelDensity == .compact || (layout.main?.id != id && !layout.cards.contains(where: { $0.id == id })) {
+                model.expanded.insert(id.instanceID)
+            }
         }
         // After the expansion has laid out, so the target exists to scroll to.
         Task { @MainActor in
