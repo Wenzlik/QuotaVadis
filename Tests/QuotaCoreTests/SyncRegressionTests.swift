@@ -197,3 +197,20 @@ private func snapshot(_ provider: ProviderID = .codex, at date: Date = measuredA
     #expect(history.forecast(for: snap.windows[0], snapshot: snap, in: payload, now: oneMinute) != nil)
     #expect(history.forecast(for: snap.windows[0], snapshot: snap, in: payload, now: measuredAt.addingTimeInterval(900)) == nil)
 }
+
+/// Two real acquisitions within one stored second (a manual refresh right after a timer one) with a different reading
+/// are both kept; only the same reading in the same second is a replay (as a save/load that drops fractions makes it).
+@Test func newReadingWithinTheSameSecondIsNotAReplay() throws {
+    var one = snapshot(at: measuredAt.addingTimeInterval(0.1))
+    one.windows[0].usedPercent = 10
+    var two = snapshot(at: measuredAt.addingTimeInterval(0.9))
+    two.windows[0].usedPercent = 20
+    var history = UsageHistory()
+    let acceptedOne = history.recordMeasurement(one)
+    let acceptedTwo = history.recordMeasurement(two)
+    let acceptedReplay = history.recordMeasurement(two)
+    #expect(acceptedOne)
+    #expect(acceptedTwo)
+    #expect(!acceptedReplay)
+    #expect(history.samples(instanceID: "codex", windowID: "session").map(\.percent) == [10, 20])
+}
