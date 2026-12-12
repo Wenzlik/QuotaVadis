@@ -52,12 +52,15 @@ struct MenuBarLabel: View {
     @State private var presentedWelcome = false
 
     var body: some View {
-        let now = Date.now
-        let readings = model.menuBarReadings(now: now)
-        let text = model.menuBarAccessibilityLabel(readings, now: now)
-        MenuBarLabelContent(model: model, slots: readings.map { model.menuBarSlot($0) })
-            .accessibilityLabel(text)
-            .help(text)
+        // Re-resolved every minute like the panel, so a reset, a reading going stale or an estimate expiring between
+        // two refreshes reaches the number, its mark and VoiceOver.
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let readings = model.menuBarReadings(now: context.date)
+            let text = model.menuBarAccessibilityLabel(readings, now: context.date)
+            MenuBarLabelContent(model: model, slots: readings.map { model.menuBarSlot($0) })
+                .accessibilityLabel(text)
+                .help(text)
+        }
             .task {
                 guard !model.hasOnboarded, !presentedWelcome else { return }
                 presentedWelcome = true
