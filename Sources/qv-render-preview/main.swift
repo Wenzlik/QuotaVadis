@@ -124,7 +124,7 @@ enum Preview {
                 ProviderSection(provider: snapshot.provider, title: snapshot.displayTitle, state: .fresh(snapshot),
                                 entries: frame.limits.filter { $0.id.instanceID == snapshot.instanceID }.map { DisplayFrame.Entry($0, at: now) },
                                 pick: .constant(picks[snapshot.provider]), detail: .constant(nil),
-                                isExpanded: false, now: now, syncStatus: device.status(for: snapshot), showDetails: { _ in }, toggle: {})
+                                isExpanded: false, now: now, showsAge: true, syncStatus: device.status(for: snapshot), showDetails: { _ in }, toggle: {})
                     .padding(16)
                     .background(card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             }

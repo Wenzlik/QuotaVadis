@@ -200,16 +200,15 @@ struct OverviewView: View {
     /// One card per provider, as on the Mac. The header's chevron and "All limits & spend" open the detail; nothing
     /// card-wide is a link, so the Main menu, "+N more" and the limits stay separate buttons (§3.4).
     private func providerCards(_ device: DevicePayload, frame: AssessmentFrame) -> some View {
-        // A common measurement age only when every reading shares the displayed minute; otherwise one per provider.
-        let minutes = Set(device.snapshots.map { Int($0.fetchedAt.timeIntervalSince1970 / 60) })
-        return ForEach(device.snapshots) { snapshot in
+        // Every provider shows its own measurement age: the header above gives only the transfer time.
+        ForEach(device.snapshots) { snapshot in
             let limits = frame.limits.filter { $0.id.instanceID == snapshot.instanceID }
             let key = Self.expansionKey(device, snapshot)
             let selected = isTwoPane && snapshot.instanceID == selectedID
             ProviderCard(snapshot: snapshot, status: device.status(for: snapshot),
                          entries: limits.map { DisplayFrame.Entry($0, at: now) },
                          pick: store.pickBinding(snapshot, on: device), detail: $detail,
-                         isExpanded: store.expanded.contains(key), now: now, showsAge: minutes.count > 1, isSelected: selected,
+                         isExpanded: store.expanded.contains(key), now: now, isSelected: selected,
                          showDetails: { _ in path = [snapshot.instanceID] }) {
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
                     if store.expanded.contains(key) { store.expanded.remove(key) } else { store.expanded.insert(key) }

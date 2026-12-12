@@ -16,7 +16,6 @@ struct ProviderCard: View {
     @Binding var detail: LimitID?
     let isExpanded: Bool
     let now: Date
-    let showsAge: Bool
     /// The provider shown in the detail pane beside the list.
     let isSelected: Bool
     let showDetails: (String?) -> Void
@@ -24,7 +23,7 @@ struct ProviderCard: View {
 
     var body: some View {
         ProviderSection(provider: snapshot.provider, title: snapshot.displayTitle, state: .fresh(snapshot), entries: entries,
-                        pick: $pick, detail: $detail, isExpanded: isExpanded, now: now, showsAge: showsAge,
+                        pick: $pick, detail: $detail, isExpanded: isExpanded, now: now, showsAge: true,
                         syncStatus: status, showDetails: showDetails, toggle: toggle)
             .padding(16)
             // Untinted, as on the Mac: warning text keeps the surface `WarningPalette` is checked on (§3.7).
