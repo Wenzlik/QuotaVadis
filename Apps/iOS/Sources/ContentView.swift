@@ -12,15 +12,28 @@ struct ContentView: View {
     /// ticked by a task, not a TimelineView: one wrapped around the TabView (navigation stacks, badge) re-rendered
     /// without end on launch and the watchdog killed the app (0x8BADF00D, 0.6.0).
     @State private var now = Date.now
+    @State private var tab = Tab.limits
+    /// A widget's link, waiting for the Limits tab to act on it.
+    @State private var widgetLink: URL?
+
+    enum Tab: Hashable { case limits, settings }
 
     var body: some View {
-        TabView {
-            OverviewView(store: store, now: now)
+        TabView(selection: $tab) {
+            OverviewView(store: store, now: now, widgetLink: $widgetLink)
                 .tabItem { Label("Limits", systemImage: "flame") }
+                .tag(Tab.limits)
                 // Reached plus likely, from the same frame as the cards; Hidden = no summary and no badge, as on the Mac.
                 .badge(store.display(now: now)?.badge(placement: riskPlacement) ?? 0)
             IOSSettingsView(store: store)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tag(Tab.settings)
+        }
+        // A widget tap from any tab lands on Limits, where the route is followed.
+        .onOpenURL { url in
+            guard url.scheme == WidgetRoute.scheme else { return }
+            tab = .limits
+            widgetLink = url
         }
         // Ticks on each whole minute while the scene is active; restarts, and so catches up, on return to the foreground.
         .task(id: scenePhase) {
@@ -49,6 +62,8 @@ struct OverviewView: View {
     @Bindable var store: DeviceStore
     /// The tab bar's clock, shared with the Limits badge.
     let now: Date
+    /// A widget's link from the tab bar; consumed here.
+    @Binding var widgetLink: URL?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -98,30 +113,38 @@ struct OverviewView: View {
         .onChange(of: store.selectedDevice?.deviceID) { _, _ in
             path = []
             detail = nil
+            followWidgetLink()
         }
-        // A widget tap: the account's detail for its limit, the list for the overview, and the list with "Selection
-        // unavailable" when the limit is not in the Mac's reading any more (another Mac, a removed account).
-        .onOpenURL { url in
-            let limits = store.selectedDevice.map { store.frame(of: $0, now: .now).limits.map(\.id) } ?? []
-            switch WidgetRoute.resolve(url, among: limits) {
-            case .limit(let id)?:
-                routeNotice = nil
-                detail = nil
-                path = [id.instanceID]
-            case .overview?:
-                routeNotice = nil
-                path = []
-            case .unavailable?:
-                routeNotice = WidgetRoute.unavailableNotice
-                path = []
-            case nil:
-                break
-            }
-        }
+        // `initial`: a link that launched the app is set before this view first appears.
+        .onChange(of: widgetLink, initial: true) { _, _ in followWidgetLink() }
         .task(id: routeNotice) {
             guard routeNotice != nil else { return }
             try? await Task.sleep(for: .seconds(8))
             if !Task.isCancelled { routeNotice = nil }
+        }
+    }
+
+    /// A widget tap: the account's detail for its limit, the list for the overview, and the list with "Selection
+    /// unavailable" when the limit is not in the Mac's reading any more (another Mac, a removed account). Before any
+    /// Mac's reading has loaded the link waits for it.
+    private func followWidgetLink() {
+        guard let url = widgetLink else { return }
+        guard let device = store.selectedDevice else { return }
+        widgetLink = nil
+        let limits = store.frame(of: device, now: .now).limits.map(\.id)
+        switch WidgetRoute.resolve(url, among: limits) {
+        case .limit(let id)?:
+            routeNotice = nil
+            detail = nil
+            path = [id.instanceID]
+        case .overview?:
+            routeNotice = nil
+            path = []
+        case .unavailable?:
+            routeNotice = WidgetRoute.unavailableNotice
+            path = []
+        case nil:
+            break
         }
     }
 
