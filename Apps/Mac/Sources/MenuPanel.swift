@@ -33,8 +33,10 @@ struct MenuPanel: View {
                     // fixedSize makes it report its content height; the frame then caps it so long lists scroll.
                     ScrollView(.vertical) {
                         // One display clock for every card and the summary (§5.2); readings change only on refresh.
-                        TimelineView(.periodic(from: .now, by: 60)) { context in
-                            list(now: context.date, proxy: proxy)
+                        // A stable schedule (see MenuBarLabel.now); its first date is the minute's start, so the
+                        // clock itself is read here.
+                        TimelineView(.everyMinute) { _ in
+                            list(now: Date(), proxy: proxy)
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)
@@ -162,8 +164,8 @@ struct MenuPanel: View {
                 ProgressView().controlSize(.small)
             } else if model.hasOnboarded, !model.visibleInstances.isEmpty {
                 // Coverage, not completion: a finished refresh can still leave a reading failed or partial (§3.1).
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    Text(coverage(now: context.date))
+                TimelineView(.everyMinute) { _ in
+                    Text(coverage(now: Date()))
                         .font(.caption)
                         .foregroundStyle(isObservatory ? ObservatoryTheme.secondaryText : .secondary)
                 }
