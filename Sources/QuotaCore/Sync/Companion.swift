@@ -105,6 +105,10 @@ public struct CompanionSelection: Sendable, Hashable {
         confirmed = selectionMissing ? nil : shown
     }
 
+    /// The Mac a picker marks as chosen: the confirmed one. While a choice is missing none is marked, so choosing the
+    /// Mac already on screen still writes the choice and confirms it.
+    public var pickedID: String? { confirmed?.deviceID }
+
     /// "Work Mac is not sharing right now. Showing Home Mac." while a deliberate choice is missing.
     public func missingNotice(selectedName: String?) -> String? {
         guard selectionMissing, let shown else { return nil }

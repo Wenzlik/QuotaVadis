@@ -285,7 +285,7 @@ struct OverviewView: View {
 
     private var devicePicker: some View {
         Menu {
-            Picker("Mac", selection: Binding(get: { store.selectedDevice?.deviceID ?? "" }, set: { store.selectedDeviceID = $0 })) {
+            Picker("Mac", selection: Binding(get: { store.selection.pickedID ?? "" }, set: { store.selectedDeviceID = $0 })) {
                 ForEach(store.devices) { d in Text(d.deviceName).tag(d.deviceID) }
             }
         } label: {
@@ -346,7 +346,7 @@ struct IOSSettingsView: View {
                     if store.devices.isEmpty {
                         Text("No Mac found yet.").foregroundStyle(.secondary)
                     } else {
-                        Picker("Show", selection: Binding(get: { store.selectedDevice?.deviceID ?? "" }, set: { store.selectedDeviceID = $0 })) {
+                        Picker("Show", selection: Binding(get: { store.selection.pickedID ?? "" }, set: { store.selectedDeviceID = $0 })) {
                             ForEach(store.devices) { d in Text(d.deviceName).tag(d.deviceID) }
                         }
                     }

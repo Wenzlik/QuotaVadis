@@ -698,6 +698,8 @@ extension IOSParityTests {
         let missing = CompanionSelection(devices: devices, selectedID: "office")
         #expect(missing.shown?.deviceID == "work")
         #expect(missing.confirmed == nil && missing.selectionMissing)
+        // The picker marks no Mac while the choice is missing, so picking the one on screen is a real choice.
+        #expect(missing.pickedID == nil && chosen.pickedID == "home")
         #expect(missing.missingNotice(selectedName: "Office Mac") == "Office Mac is not sharing right now. Showing Work Mac.")
         #expect(chosen.missingNotice(selectedName: "Home Mac") == nil)
         #expect(CompanionSelection(devices: [], selectedID: "office").confirmed == nil)
