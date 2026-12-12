@@ -147,12 +147,15 @@ public struct ObservatoryCard: ViewModifier {
     let accent: Color
     let cornerRadius: CGFloat
     let isObservatory: Bool
+    /// Off under warning text: only the plain card surface the palette is checked on (§3.7).
+    let tinted: Bool
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     
-    public init(accent: Color, cornerRadius: CGFloat = 14, isObservatory: Bool) {
+    public init(accent: Color, cornerRadius: CGFloat = 14, isObservatory: Bool, tinted: Bool = true) {
         self.accent = accent
         self.cornerRadius = cornerRadius
         self.isObservatory = isObservatory
+        self.tinted = tinted
     }
     
     public func body(content: Content) -> some View {
@@ -163,9 +166,9 @@ public struct ObservatoryCard: ViewModifier {
                 .background {
                     ZStack {
                         ObservatoryTheme.cardSurface
-                        accent.opacity(0.15)
+                        accent.opacity(tinted ? 0.15 : 0)
                         LinearGradient(
-                            colors: [accent.opacity(0.12), Color.clear],
+                            colors: [accent.opacity(tinted ? 0.12 : 0), Color.clear],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -184,7 +187,7 @@ public struct ObservatoryCard: ViewModifier {
                 )
                 .shadow(color: accent.opacity(0.2), radius: 8, y: 2)
         } else {
-            content.modifier(AccentCard(accent: accent, cornerRadius: cornerRadius))
+            content.modifier(AccentCard(accent: accent, cornerRadius: cornerRadius, tinted: tinted))
         }
     }
 }

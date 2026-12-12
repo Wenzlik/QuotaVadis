@@ -219,7 +219,7 @@ struct MenuPanel: View {
                     }
                 }
                 .padding(12)
-                .themedCard(instance.provider.accent)
+                .themedCard(instance.provider.accent, tinted: false)
                 .contextMenu {
                     Button("View details") { openDashboard(instance.id, at: nil) }
                     if entries.count > 1 {

@@ -157,6 +157,7 @@ public extension AppTheme {
 public struct ThemedCard: ViewModifier {
     let accent: Color
     let cornerRadius: CGFloat
+    var tinted = true
     @Environment(\.appTheme) private var theme
 
     public func body(content: Content) -> some View {
@@ -166,7 +167,8 @@ public struct ThemedCard: ViewModifier {
                 .background(GoodLimitsTheme.card, in: shape)
                 .overlay(shape.strokeBorder(GoodLimitsTheme.border.opacity(0.6), lineWidth: 0.5))
         } else {
-            content.modifier(ObservatoryCard(accent: accent, cornerRadius: cornerRadius, isObservatory: theme == .observatory))
+            content.modifier(ObservatoryCard(accent: accent, cornerRadius: cornerRadius, isObservatory: theme == .observatory,
+                                             tinted: tinted))
         }
     }
 }
@@ -196,8 +198,9 @@ struct ThemedChromeBackground: ViewModifier {
 }
 
 public extension View {
-    func themedCard(_ accent: Color, cornerRadius: CGFloat = 14) -> some View {
-        modifier(ThemedCard(accent: accent, cornerRadius: cornerRadius))
+    /// `tinted: false` under warning text (the popover's provider sections): no accent wash, §3.7.
+    func themedCard(_ accent: Color, cornerRadius: CGFloat = 14, tinted: Bool = true) -> some View {
+        modifier(ThemedCard(accent: accent, cornerRadius: cornerRadius, tinted: tinted))
     }
     func themedPanelBackground() -> some View { modifier(ThemedPanelBackground()) }
     func themedChromeBackground() -> some View { modifier(ThemedChromeBackground()) }
