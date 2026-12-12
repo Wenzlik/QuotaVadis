@@ -133,6 +133,18 @@ struct MenuBarSelectionTests {
         #expect(context.reading(.budget("cursor", creditID: "on-demand"))?.percent == 50)
     }
 
+    @Test func firstCreditPinOnAnIncludedMirrorKeepsThePlanNumber() throws {
+        // Cursor Individual lists "Included usage" (the plan window in dollars) before on-demand: the old pin showed it.
+        var individual = Self.cursor
+        individual.credits.insert(UsageCredits(id: "plan", title: "Included usage", used: 0.6, limit: 20, role: .includedMirror), at: 0)
+        let context = Self.context([(individual, "Cursor", 1_800)])
+        let reading = try #require(context.reading(.spend("cursor")))
+        #expect(reading.entry.limit.sourceKey == "plan")
+        #expect(reading.percent == 3)
+        // Not unambiguous as a cap pin: kept as stored.
+        #expect(MenuBarSource.spend("cursor").concretized(["cursor": individual]) == .spend("cursor"))
+    }
+
     // MARK: Highest usage
 
     @Test func highestUsageTakesTheHighestCurrentCountedWindow() throws {
