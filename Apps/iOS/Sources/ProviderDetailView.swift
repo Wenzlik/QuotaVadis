@@ -107,7 +107,7 @@ struct ProviderDetailView: View {
     }
 
     private func limit(_ entry: DisplayFrame.Entry, style: LimitCard.Style) -> some View {
-        LimitCard(entry: entry, style: style, explain: { explained = entry.id })
+        LimitCard(entry: entry, style: style, now: now, explain: { explained = entry.id })
             .contextMenu {
                 if entry.limit.sourceKey != pick { Button("Make main bar") { pick = entry.limit.sourceKey } }
                 Button("Explain estimate") { explained = entry.id }

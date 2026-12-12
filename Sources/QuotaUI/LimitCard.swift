@@ -27,36 +27,45 @@ public struct LimitCard: View {
     let style: Style
     /// Opens the estimate's explanation (info button, VoiceOver action); nil hides both.
     let explain: (() -> Void)?
+    /// The caller's clock, so the card, the badge and Most at risk cross a minute or a deadline together; nil ticks
+    /// the card's own minute.
+    let now: Date?
     @Environment(\.appTheme) private var theme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
 
-    public init(entry: DisplayFrame.Entry, style: Style = .main, explain: (() -> Void)? = nil) {
-        self.entry = entry; self.style = style; self.explain = explain
+    public init(entry: DisplayFrame.Entry, style: Style = .main, now: Date? = nil, explain: (() -> Void)? = nil) {
+        self.entry = entry; self.style = style; self.now = now; self.explain = explain
     }
 
     public var body: some View {
         // The assessment is frozen at its measurement; the clock only moves resets, countdowns and expiry.
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            let p = LimitPresentation(entry, now: context.date, calendar: calendar, locale: locale)
-            Group {
-                switch style {
-                case .main: mainBar(p)
-                case .card:
-                    card(p)
-                        .padding(8)
-                        // Fills the row `SecondaryGrid` gives it, so cards side by side share one height.
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        // A hairline, not a tint: warning text keeps the surface `WarningPalette` is checked on (§3.7).
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.12)))
-                }
+        if let now {
+            content(now)
+        } else {
+            TimelineView(.periodic(from: .now, by: 60)) { content($0.date) }
+        }
+    }
+
+    private func content(_ now: Date) -> some View {
+        let p = LimitPresentation(entry, now: now, calendar: calendar, locale: locale)
+        return Group {
+            switch style {
+            case .main: mainBar(p)
+            case .card:
+                card(p)
+                    .padding(8)
+                    // Fills the row `SecondaryGrid` gives it, so cards side by side share one height.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    // A hairline, not a tint: warning text keeps the surface `WarningPalette` is checked on (§3.7).
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.12)))
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(p.accessibilityLabel)
-            .accessibilityActions {
-                if let explain { Button("Explain estimate", action: explain) }
-            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(p.accessibilityLabel)
+        .accessibilityActions {
+            if let explain { Button("Explain estimate", action: explain) }
         }
     }
 

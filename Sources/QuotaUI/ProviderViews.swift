@@ -675,7 +675,7 @@ public struct ProviderSection: View {
             pick = entry.limit.sourceKey
             detail = nil
         }
-        return LimitCard(entry: entry, style: style, explain: { detail = entry.id })
+        return LimitCard(entry: entry, style: style, now: now, explain: { detail = entry.id })
             .menuBarSourceHighlight(menuBarSources.contains(entry.id))
             .focusable()
             .focused($focused, equals: entry.id)
