@@ -79,10 +79,7 @@ public struct QuotaAlertEngine: Sendable {
     public mutating func seed(snapshots: [UsageSnapshot], frame: AssessmentFrame? = nil, now: Date = .now) {
         warned = []; warnedCycles = [:]; snoozed = snoozed.filter { $0.value > now }; creditBaseline = [:]; creditFingerprints = [:]
         forecastHandled = [:]; measuredAt = [:]; growthCooldown = [:]; accounts = [:]
-        let forecast = notifyForecast
-        notifyForecast = true                       // mark what is already likely or reached as handled
-        _ = evaluate(snapshots: snapshots, frame: frame, now: now)
-        notifyForecast = forecast
+        _ = evaluate(snapshots: snapshots, frame: frame, now: now)   // marks what is already likely or reached as handled
     }
 
     /// `titles` maps instance id → display title ("Claude Code · GoodData"). `frame` (the host's assessment at `now`)
@@ -164,8 +161,11 @@ public struct QuotaAlertEngine: Sendable {
             }
             alerts += extraUsageAlerts(for: snapshot, title: title, now: now)
         }
-        if notifyForecast, let frame {
+        // Evaluated even with the forecast switch off (§3.6), so turning it on never replays a likely or reached
+        // limit the card already shows.
+        if let frame {
             let forecasts = forecastAlerts(frame: frame, instances: current, now: now)
+            guard notifyForecast else { return alerts }
             // One notification per limit: reached, then likely, then threshold or paid growth; the rest are handled
             // with it (the growth cooldown is already set).
             let covered = Set(forecasts.map(\.key))

@@ -241,6 +241,16 @@ struct QuotaAlertPolicyTests {
         #expect(reload.evaluate(snapshots: [measured], frame: confirmed, now: at(360)).isEmpty)
     }
 
+    @Test func turningPredictionsOnNeverReplaysALikelyLimit() {
+        // E3-fix2 #1: likely while the switch is off is handled all the same; turning it on announces nothing old.
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        #expect(engine.evaluate(snapshots: [snap(60, at: 0)], frame: frame(60, at: 0, severity: .likely, crossingIn: 1_800),
+                                now: at(0)).isEmpty)
+        engine.notifyForecast = true
+        #expect(engine.evaluate(snapshots: [snap(65, at: 600)], frame: frame(65, at: 600, severity: .likely, crossingIn: 1_200),
+                                now: at(600)).isEmpty)
+    }
+
     @Test func simultaneousEventsCoalesceByPriority() {
         // Reached and the threshold in one refresh: reached only, the threshold handled with it.
         var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
