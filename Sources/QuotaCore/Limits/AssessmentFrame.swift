@@ -36,7 +36,8 @@ public struct LimitAssessment: Sendable, Hashable, Identifiable {
     public var provider: ProviderID
     /// "Codex · Weekly".
     public var title: String
-    /// The window id, or `LimitSelection.budgetKey` of the credit id, this limit comes from (picks, cards, focus).
+    /// `LimitSelection.windowKeys` of the window (its id, unless windows share it), or `LimitSelection.budgetKey` of the
+    /// credit id: the key of this limit among picks, cards, focus and menu bar choices. Equal to `id.sourceID`.
     public var sourceKey: String
     public var kind: Kind
     /// A breakdown the provider marks minor (Cursor Auto): ranked only once it is likely or reached.
@@ -145,7 +146,7 @@ public enum AssessmentEngine {
                 // Pace only for a known start, and not in the first five minutes ("Just reset", §4.2).
                 let pace = start.flatMap { t.timeIntervalSince($0) >= 300 ? window.pace(now: t, calendar: calendar) : nil }
                 limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(window.title)",
-                                              sourceKey: window.id, kind: .window, isBreakdown: isBreakdown, reading: reading,
+                                              sourceKey: id.sourceID, kind: .window, isBreakdown: isBreakdown, reading: reading,
                                               pace: pace, evidence: evidence, decision: decision))
             }
             for (line, percent) in UsageHistory.creditSeries(of: snapshot) where line.role == nil || line.role == .cappedBudget {

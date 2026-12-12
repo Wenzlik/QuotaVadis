@@ -699,10 +699,10 @@ public struct ProviderSection: View {
         entry.limit.title.components(separatedBy: " · ").last ?? entry.limit.title
     }
 
-    /// A source this reading lacks has no title of its own: "grok-bot" → "Grok Bot".
+    /// A source this reading lacks has no title of its own: "grok-bot" → "Grok Bot", "session#reset2of2" → "Session".
     /// ponytail: humanized id; keep the last seen title per source if an id ever reads badly.
     public static func sourceName(_ key: String) -> String {
-        key.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
+        String(key.prefix { $0 != "#" }).replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
     }
 }
 

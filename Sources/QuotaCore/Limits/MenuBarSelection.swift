@@ -229,8 +229,9 @@ public struct MenuBarContext: Sendable {
             return fixed(id, key)
         case .provider(let id, let secondary):
             guard let snapshot = snapshot(id),
-                  let window = (secondary ? snapshot.secondaryWindow : snapshot.primaryWindow) ?? snapshot.worstWindow else { return nil }
-            return fixed(id, window.id)
+                  let window = (secondary ? snapshot.secondaryWindow : snapshot.primaryWindow) ?? snapshot.worstWindow,
+                  let index = snapshot.windows.firstIndex(of: window) else { return nil }
+            return fixed(id, LimitSelection.windowKeys(snapshot)[index])
         case .spend(let id):
             guard let snapshot = snapshot(id), let first = snapshot.credits.first else { return nil }
             // The old pin showed this line's percentage. An included mirror (Cursor's "Included usage") is no limit of
@@ -246,9 +247,11 @@ public struct MenuBarContext: Sendable {
         }
     }
 
+    /// A plain window id saved before windows shared it ("session") shows the first of them, as the card's pick does.
     private func fixed(_ instanceID: String, _ sourceKey: String) -> MenuBarReading? {
-        entries.first { $0.id.instanceID == instanceID && $0.limit.sourceKey == sourceKey }
-            .map { MenuBarReading(entry: $0, basis: .selected) }
+        let own = entries.filter { $0.id.instanceID == instanceID }
+        guard let key = LimitSelection.resolve(sourceKey, among: own.map(\.limit.sourceKey)) else { return nil }
+        return own.first { $0.limit.sourceKey == key }.map { MenuBarReading(entry: $0, basis: .selected) }
     }
 
     /// The highest current reading that counts for alerts (§3.3). Highest usage takes windows only, after the user's
@@ -291,7 +294,7 @@ extension LimitSelection {
     /// Main bar choices for Settings: every window, then every capped budget, by key and title ("Automatic" is nil).
     public static func mainChoices(in snapshot: UsageSnapshot) -> [(key: String, title: String)] {
         let budgets = Set(Self.budgets(in: snapshot))
-        return snapshot.windows.map { ($0.id, $0.title) }
+        return zip(windowKeys(snapshot), snapshot.windows).map { ($0, $1.title) }
             + snapshot.credits.filter { budgets.contains(budgetKey($0.id)) }.map { (budgetKey($0.id), "\($0.title) (budget)") }
     }
 }

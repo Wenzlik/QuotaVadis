@@ -22,16 +22,32 @@ public enum LimitSelection {
             .map { budgetKey($0.credits.id) }
     }
 
+    /// Each window's key among picks, cards, focus and menu bar choices, in snapshot order: its `LimitID.sourceID`, the
+    /// history key suffix. A unique id is its own key; windows sharing an id (Codex primary and secondary without a
+    /// length, both "session") get the history's distinct keys ("session#reset1of2"), so no two limits share a key.
+    public static func windowKeys(_ snapshot: UsageSnapshot) -> [String] {
+        UsageHistory.keys(for: snapshot).map { String($0.dropFirst(snapshot.instanceID.count + 1)) }
+    }
+
+    /// `key` among `keys`: itself, or for a plain id saved before its window shared that id ("session") the first
+    /// window with it, which is also the one Automatic shows.
+    static func resolve(_ key: String, among keys: [String]) -> String? {
+        if keys.contains(key) { return key }
+        guard !key.contains("#") else { return nil }
+        return keys.first { $0.split(separator: "#", maxSplits: 1).first.map(String.init) == key }
+    }
+
     /// The pick while reported (a window or an independent capped budget); otherwise Automatic: the session, then the
     /// first overview window, then the first capped budget when there are no windows. A pick equal to what Automatic
     /// shows is never reported as unavailable.
     public static func main(in snapshot: UsageSnapshot, pick: String?) -> Main {
-        let capped = Self.budgets(in: snapshot)
-        if let pick, snapshot.windows.contains(where: { $0.id == pick }) || capped.contains(pick) {
-            return Main(sourceKey: pick, unavailablePick: nil)
+        let capped = Self.budgets(in: snapshot), keys = Self.windowKeys(snapshot)
+        if let pick, let key = Self.resolve(pick, among: keys + capped) {
+            return Main(sourceKey: key, unavailablePick: nil)
         }
-        let automatic = snapshot.windows.first { $0.kind == .session }?.id ?? snapshot.overviewWindows.first?.id
-            ?? snapshot.windows.first?.id ?? capped.first
+        let index = snapshot.windows.firstIndex { $0.kind == .session }
+            ?? snapshot.overviewWindows.first.flatMap { snapshot.windows.firstIndex(of: $0) }
+        let automatic = index.map { keys[$0] } ?? keys.first ?? capped.first
         return Main(sourceKey: automatic, unavailablePick: pick == automatic ? nil : pick)
     }
 
@@ -40,9 +56,10 @@ public enum LimitSelection {
     /// shown by default, every reached or likely one in any case; `more` counts the rest ("+N more").
     public static func secondary(in snapshot: UsageSnapshot, main: String?, severity: (String) -> Severity?,
                                  visible: Int = 2) -> (shown: [String], more: Int) {
-        let overview = Set(snapshot.overviewWindows.map(\.id))
+        let keys = Self.windowKeys(snapshot)
+        let overview = Set(zip(snapshot.windows, keys).filter { snapshot.overviewWindows.contains($0.0) }.map { $0.1 })
         var seen: Set<String> = []
-        let candidates = (snapshot.windows.map(\.id) + Self.budgets(in: snapshot)).enumerated().filter { _, id in
+        let candidates = (keys + Self.budgets(in: snapshot)).enumerated().filter { _, id in
             guard id != main, seen.insert(id).inserted else { return false }
             return overview.contains(id) || (severity(id) ?? .uncertain) >= .watch
         }
@@ -88,7 +105,7 @@ extension LimitSelection {
         // The pair is filled in provider order with useful sublimits (§3.2): Grok Bot as main leaves Included total
         // and Auto side by side rather than one wide card and "+1 more".
         // Only windows top up: a quiet budget still waits for watch.
-        let windows = Set(snapshot.windows.map(\.id))
+        let windows = Set(Self.windowKeys(snapshot))
         let fill = expanded ? rest : Array(rest.filter { windows.contains($0) }.prefix(max(0, 2 - keys.count)))
         keys += fill
         rest.removeAll { fill.contains($0) }

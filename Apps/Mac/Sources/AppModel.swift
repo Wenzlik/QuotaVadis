@@ -463,7 +463,10 @@ final class AppModel {
     /// One drawn slot: the reading's length and status mark, its vendor mark, and whether it is the short window.
     func menuBarSlot(_ reading: MenuBarReading?) -> MenuBarSlot {
         guard let reading else { return MenuBarSlot(percent: nil, mark: .plain) }
-        let window = states[reading.entry.id.instanceID]?.snapshot?.windows.first { $0.id == reading.entry.limit.sourceKey }
+        let snapshot = states[reading.entry.id.instanceID]?.snapshot
+        let window = snapshot.flatMap { snapshot in
+            zip(LimitSelection.windowKeys(snapshot), snapshot.windows).first { $0.0 == reading.entry.limit.sourceKey }?.1
+        }
         return MenuBarSlot(percent: reading.percent, mark: reading.mark, icon: vendorIcon(for: reading),
                            isShortWindow: window?.kind == .session)
     }
@@ -615,7 +618,9 @@ final class AppModel {
         visibleInstances.flatMap { instance -> [(key: String, label: String)] in
             guard let snapshot = states[instance.id]?.snapshot else { return [] }
             let windows = snapshot.alertWindows.isEmpty ? snapshot.windows : snapshot.alertWindows
-            return windows.map { ("\(instance.id)/\($0.id)", "\(title(for: instance)) · \($0.title)") }
+            // Keyed like the limits (`LimitSelection.windowKeys`): windows sharing an id stay two toggles.
+            return zip(LimitSelection.windowKeys(snapshot), snapshot.windows).filter { windows.contains($0.1) }
+                .map { ("\(instance.id)/\($0.0)", "\(title(for: instance)) · \($0.1.title)") }
         }
     }
 

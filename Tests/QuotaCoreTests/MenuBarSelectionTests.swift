@@ -267,4 +267,50 @@ struct MenuBarSelectionTests {
         #expect(choices.last?.title == "On-demand (budget)")
         #expect(LimitSelection.mainChoices(in: Self.claude).map { $0.key } == ["five_hour", "seven_day"])
     }
+
+    // MARK: Windows sharing an id
+
+    /// Codex primary and secondary without a length both arrive as "session", with different resets.
+    static let codexPair = UsageSnapshot(provider: .codex, account: "a", plan: "Plus",
+                                         windows: [UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 10,
+                                                               resetsAt: now.addingTimeInterval(4 * 3_600)),
+                                                   UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 60,
+                                                               resetsAt: now.addingTimeInterval(3 * 86_400))],
+                                         fetchedAt: now, deviceName: "Mac")
+
+    /// Two limits with the history's keys in cards, picks, the menu bar and the dashboard focus; a pick or pin saved as
+    /// "session" before is the first window, the one Automatic shows.
+    @Test func windowsSharingAnIDStayTwoLimits() {
+        let snapshot = Self.codexPair
+        let keys: [String] = ["session#reset1of2", "session#reset2of2"]
+        #expect(LimitSelection.windowKeys(snapshot) == keys)
+        let frame = Self.frame([(snapshot, "Codex", 1_800)])
+        #expect(frame.limits.map { $0.sourceKey } == keys)
+        #expect(frame.limits.allSatisfy { $0.sourceKey == $0.id.sourceID })
+        let entries = frame.limits.map { DisplayFrame.Entry($0, at: Self.now) }
+        for pick in [nil, "session"] as [String?] {
+            let layout = LimitSelection.layout(snapshot, entries: entries, pick: pick, expanded: false)
+            #expect(layout.main?.limit.sourceKey == "session#reset1of2")
+            #expect(layout.unavailablePick == nil)
+            #expect(layout.cards.map { $0.limit.sourceKey } == ["session#reset2of2"] as [String])
+        }
+        let picked = LimitSelection.layout(snapshot, entries: entries, pick: "session#reset2of2", expanded: true)
+        #expect(picked.main?.limit.used == 60)
+        #expect(picked.cards.map { $0.limit.sourceKey } == ["session#reset1of2"] as [String])
+        #expect(LimitSelection.mainChoices(in: snapshot).map { $0.key } == keys)
+        // In the provider's other order, "session" still means the first window, as Automatic does.
+        var swapped = snapshot
+        swapped.windows.reverse()
+        #expect(LimitSelection.main(in: swapped, pick: "session") == LimitSelection.Main(sourceKey: "session#reset2of2", unavailablePick: nil))
+        #expect(LimitSelection.main(in: swapped, pick: nil) == LimitSelection.Main(sourceKey: "session#reset2of2", unavailablePick: nil))
+        // Menu bar: each window by its key, a legacy pin on the first, Follow main on the pick, distinct options.
+        let context = Self.context([(snapshot, "Codex", 1_800)], picks: ["codex": "session#reset2of2"])
+        #expect(context.reading(.window("codex", windowID: "session#reset2of2"))?.percent == 60)
+        #expect(context.reading(.window("codex", windowID: "session"))?.percent == 10)
+        #expect(context.reading(.followMain("codex"))?.percent == 60)
+        let options = context.options()
+        #expect(options.contains { $0.source == .window("codex", windowID: "session#reset1of2") })
+        #expect(options.contains { $0.source == .window("codex", windowID: "session#reset2of2") })
+        #expect(Set(options.map { $0.source }).count == options.count)
+    }
 }
