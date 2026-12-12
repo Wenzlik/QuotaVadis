@@ -204,6 +204,9 @@ public struct EvidenceEntry: Codable, Sendable, Hashable {
         if let alone = scenario(), !alone.projectedPercent.isFinite { return false }
         // Likely is a confirmed central crossing (§4.5): without one the reader keeps its local estimate.
         if severity == .likely, confirmedAt == nil || estimate()?.crossing == nil { return false }
+        // ... on moderate or strong evidence, confirmed over at least the imminent 2 min span before this reading.
+        if severity == .likely, (confidence ?? .low) < .moderate { return false }
+        if let confirmedAt, measuredAt.timeIntervalSince(confirmedAt) < (severity == .likely ? 120 : 0) { return false }
         return true
     }
 

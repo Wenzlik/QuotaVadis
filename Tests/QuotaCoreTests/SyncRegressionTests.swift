@@ -461,22 +461,31 @@ private struct Payload064: Decodable {
     #expect(abs(scenario.projectedPercent - (try #require(mac.evidence?.scenario)).projectedPercent) < 1e-9)
 }
 
-/// A Likely entry without the confirmed central crossing behind it is rejected alone: the phone keeps the reading
-/// and its labelled local estimate, never predictive red taken on trust.
+/// A Likely entry without the confirmed central crossing behind it, on low confidence, or confirmed after (or too
+/// shortly before) its own reading is rejected alone: the phone keeps the reading and its labelled local estimate,
+/// never predictive red taken on trust.
 @Test func likelyEvidenceWithoutItsEstimateFallsBack() throws {
     let s = EvidenceFixture.snapshot
     let now = AssessmentFixtures.sessionMeasured
-    let edits: [[String]] = [["baselineRate", "validUntil"], ["confirmedAt"]]
-    for removed in edits {
+    let iso = ISO8601DateFormatter()
+    let edits: [(name: String, change: (inout [String: Any]) -> Void)] = [
+        ("no estimate", { $0["baselineRate"] = nil; $0["validUntil"] = nil }),
+        ("no confirmation", { $0["confirmedAt"] = nil }),
+        ("low confidence", { $0["confidenceCode"] = "low" }),
+        ("no confidence", { $0["confidenceCode"] = nil }),
+        ("confirmed after the reading", { $0["confirmedAt"] = iso.string(from: now.addingTimeInterval(60)) }),
+        ("confirmed at the reading", { $0["confirmedAt"] = iso.string(from: now) }),
+    ]
+    for edit in edits {
         let phone = try EvidenceFixture.edited { json in
             var envelope = json["limitEvidence"] as! [String: Any]
             var entry = (envelope["entries"] as! [[String: Any]])[0]
             #expect(entry["stateCode"] as? String == "likely")
-            for key in removed { entry[key] = nil }
+            edit.change(&entry)
             envelope["entries"] = [entry]
             json["limitEvidence"] = envelope
         }
-        #expect(phone.evidence(for: s.windows[0], in: s, now: now) == nil, "kept without \(removed)")
+        #expect(phone.evidence(for: s.windows[0], in: s, now: now) == nil, "kept with \(edit.name)")
         let frame = AssessmentEngine.companion(phone, now: now, calendar: AssessmentFixtures.calendar)
         let limit = try #require(frame.limits.first)
         #expect(limit.evidence?.isLocal == true)
