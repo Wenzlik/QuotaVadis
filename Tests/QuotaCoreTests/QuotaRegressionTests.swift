@@ -5,7 +5,9 @@ import Testing
 @Test func codexModelLimitRemainsSignificantWhenCollapsed() throws {
     let json = #"{"rate_limit":{"primary_window":{"used_percent":10,"reset_at":1788806972}},"additional_rate_limits":[{"limit_name":"Spark","rate_limit":{"primary_window":{"used_percent":100,"reset_at":1788806972}}}]}"#
     let response = try JSONDecoder().decode(CodexUsageResponse.self, from: Data(json.utf8))
-    let snapshot = CodexUsageFetcher.snapshot(from: response, account: nil, fallbackPlan: nil)
+    var snapshot = CodexUsageFetcher.snapshot(from: response, account: nil, fallbackPlan: nil)
+    // Measured before the reset: a window past it raises nothing (E3-fix3 #1), so the test keeps its own clock.
+    snapshot.fetchedAt = Date(timeIntervalSince1970: 1_788_800_000)
     #expect(snapshot.worstWindow?.usedPercent == 100)
     #expect(snapshot.worstWindow?.title == "Spark session")
     #expect(snapshot.compactWindows.first?.id == snapshot.worstWindow?.id)
@@ -16,7 +18,7 @@ import Testing
     #expect(spark.windowSeconds == 18_000)
     #expect(spark.windowLength() == 18_000)
     var alerts = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
-    let due = alerts.evaluate(snapshots: [snapshot])
+    let due = alerts.evaluate(snapshots: [snapshot], now: snapshot.fetchedAt)
     #expect(due.count == 1)
     #expect(due.first?.title.contains("Spark") == true)
     #expect(due.first?.body.contains("this model limit only") == true)

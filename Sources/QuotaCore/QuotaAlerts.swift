@@ -119,7 +119,10 @@ public struct QuotaAlertEngine: Sendable {
             // The history key (as in the assessment frame): two windows sharing an id (Codex primary and secondary
             // without a length) get distinct keys, and a forecast for one coalesces with and is snoozed with its threshold.
             let alertWindows = snapshot.alertWindows
-            for (window, key) in zip(snapshot.windows, UsageHistory.keys(for: snapshot)) where alertWindows.contains(window) {
+            // A window already past its reset is no current reading (§4.1.3 "Waiting for new reading"): the card waits
+            // for the new cycle, and so do its events.
+            for (window, key) in zip(snapshot.windows, UsageHistory.keys(for: snapshot))
+            where alertWindows.contains(window) && Self.isCurrent(window, at: now) {
                 // "Never" (above 100) sends no threshold alert but still tracks a reached cycle, so the reset switch
                 // stands on its own (§3.6).
                 let above = window.usedPercent >= Double(min(warnAtPercent, 100))
@@ -229,6 +232,9 @@ public struct QuotaAlertEngine: Sendable {
         return alerts
     }
 
+    /// Before its reset (or without one): a measured window still describes the cycle it was read in.
+    static func isCurrent(_ window: UsageWindow, at now: Date) -> Bool { window.resetsAt.map { now < $0 } ?? true }
+
     private mutating func extraUsageAlerts(for snapshot: UsageSnapshot, title: String, now: Date) -> [QuotaAlert] {
         var alerts: [QuotaAlert] = []
         for credit in snapshot.credits {
@@ -255,7 +261,7 @@ public struct QuotaAlertEngine: Sendable {
             guard snoozed[key] == nil, growthCooldown[key] == nil else { continue }
             let delta = credit.used - previous
             let amount = { (v: Double) in credit.describe(v) }
-            let exhausted = snapshot.alertWindows.filter { $0.usedPercent >= 100 }
+            let exhausted = snapshot.alertWindows.filter { $0.usedPercent >= 100 && Self.isCurrent($0, at: now) }
             if exhausted.isEmpty {
                 alerts.append(QuotaAlert(kind: .extraUsageUnexpected, key: key,
                                          title: "\(title): paying extra usage while limits remain",
