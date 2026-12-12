@@ -135,6 +135,9 @@ public struct EvidenceEntry: Codable, Sendable, Hashable {
     public var weight: Double
     /// The recent rise is credible (a scenario exists).
     public var credibleRise: Bool
+    /// Rising intervals in the recent slice, so the phone tells one jump from repeated rises as the Mac does. nil from
+    /// a Mac before it: the phone infers it from the blend and the scenario.
+    public var risingIntervals: Int?
     /// Start of the confirmed run, when a warning is confirmed.
     public var confirmedAt: Date?
     /// `Severity` case name, or "paused".
@@ -164,6 +167,7 @@ public struct EvidenceEntry: Codable, Sendable, Hashable {
         recentRate = evidence?.recentPerHour
         weight = evidence?.recentWeight ?? 0
         credibleRise = evidence?.scenario != nil
+        risingIntervals = evidence?.risingIntervals
         confirmedAt = limit.decision.state.confirmed ? limit.decision.state.candidateSince : nil
         stateCode = limit.decision.severity.map { "\($0)" } ?? "paused"
         reasonCode = limit.decision.reason?.rawValue
@@ -195,6 +199,7 @@ public struct EvidenceEntry: Codable, Sendable, Hashable {
     var isWellFormed: Bool {
         let numbers = [usedPercent, weight] + [baselineRate, recentRate, cap].compactMap { $0 }
         guard numbers.allSatisfy({ $0.isFinite && $0 >= 0 }), usedPercent <= RateEstimator.maxPercent, weight <= 1,
+              (risingIntervals ?? 0) >= 0,
               staleAt > measuredAt else { return false }
         if let derived = estimate() {
             // An estimate always travels with its lifetime: a missing one is not "valid forever".

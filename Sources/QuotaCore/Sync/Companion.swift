@@ -56,14 +56,14 @@ public extension DevicePayload {
 }
 
 extension Evidence {
-    /// The Mac's evidence as the estimator would have returned it, both projections recomputed (§5.3). It carries no
-    /// count of rising intervals: two when the blend qualified (which needs two), one for any other credible rise,
-    /// so the phone may understate a rise ("Recent jump") but never overstate one.
+    /// The Mac's evidence as the estimator would have returned it, both projections recomputed (§5.3). The count of
+    /// rising intervals is the Mac's; from a Mac that does not send it: two when the blend qualified (which needs two),
+    /// one for any other credible rise, so the phone may understate a rise ("Recent jump") but never overstate one.
     init(mac entry: EvidenceEntry, policy: ForecastPolicy) {
         self.init(baselinePerHour: entry.baselineRate, recentPerHour: entry.recentRate,
                   recentSpan: TimeInterval(entry.recentSeconds), sampleCount: entry.sampleCount, recentWeight: entry.weight,
                   confidence: entry.confidence, reason: entry.reasonCode.flatMap(PauseReason.init(rawValue:)),
-                  risingIntervals: entry.weight > 0 ? 2 : entry.credibleRise ? 1 : 0,
+                  risingIntervals: entry.risingIntervals ?? (entry.weight > 0 ? 2 : entry.credibleRise ? 1 : 0),
                   estimate: entry.estimate(policy: policy), scenario: entry.scenario(policy: policy),
                   baselineCrossing: nil, jumpCapsSeverity: false)
     }

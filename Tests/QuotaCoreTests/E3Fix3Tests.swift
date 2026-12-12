@@ -101,4 +101,23 @@ struct E3Fix3Tests {
         var older = window; older.durationOrigin = nil            // before origins were sent
         #expect(RateInput(window: older, measuredAt: t).origin == .unknown)
     }
+
+    // #8: two real rises without a qualified blend travel as two, so the phone shows the Mac's conditional ETA, not
+    // "Recent jump"; a Mac that does not send the count still falls back to one.
+    @Test func phoneTakesTheMacsCountOfRises() throws {
+        var evidence = AssessmentTestKit.evidence(crossing: nil)
+        evidence.recentWeight = 0; evidence.risingIntervals = 2
+        evidence.scenario = Projection(projectedPercent: 130, crossing: at(1_800), validUntil: at(900))
+        let reading = LimitReading(used: 60, measuredAt: at(0), start: at(-3_600), reset: at(4 * 3_600), staleAt: at(900))
+        let limit = LimitAssessment(id: LimitID(deviceID: "mac", instanceID: "claude", sourceID: "session"), provider: .claude,
+                                    title: "Claude Code · Session", sourceKey: "session", kind: .window, isBreakdown: false,
+                                    reading: reading, pace: nil, evidence: evidence,
+                                    decision: RiskDecision(severity: .watch, reason: nil, cause: .earlyCrossing, state: RiskState()))
+        var entry = EvidenceEntry(limit)
+        #expect(entry.risingIntervals == 2)
+        let decoded = try JSONDecoder().decode(EvidenceEntry.self, from: JSONEncoder().encode(entry))
+        #expect(Evidence(mac: decoded, policy: .current).risingIntervals == 2)
+        entry.risingIntervals = nil
+        #expect(Evidence(mac: entry, policy: .current).risingIntervals == 1)
+    }
 }
