@@ -50,16 +50,21 @@ private func tempFile(_ name: String = "payload.json") -> URL {
     #expect(WidgetContent.providerState(result, provider: .claude).headline == "Data unreadable")
 }
 
-@Test func writeRecordsTheFailureInsteadOfThrowingItAway() {
-    let unwritable = URL(fileURLWithPath: "/System/this-path-cannot-be-written/payload.json")
-    SharedStore.write(Data("{}".utf8), to: unwritable)
-    #expect(SharedStore.lastError != nil)
+/// Every test that goes through `SharedStore.write`, which sets the process-wide `lastError`/`lastWriteAt`.
+/// Swift Testing runs tests in parallel, so without `.serialized` one test's write resets the other's reading.
+/// Tests in other files join through an extension (see `SyncRegressionTests.swift`).
+@Suite(.serialized) struct SharedStoreGlobalStateTests {
+    @Test func writeRecordsTheFailureInsteadOfThrowingItAway() {
+        let unwritable = URL(fileURLWithPath: "/System/this-path-cannot-be-written/payload.json")
+        SharedStore.write(Data("{}".utf8), to: unwritable)
+        #expect(SharedStore.lastError != nil)
 
-    let url = tempFile()
-    defer { try? FileManager.default.removeItem(at: url) }
-    SharedStore.write(Data("{}".utf8), to: url)
-    #expect(SharedStore.lastError == nil)
-    #expect(SharedStore.lastWriteAt != nil)
+        let url = tempFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        SharedStore.write(Data("{}".utf8), to: url)
+        #expect(SharedStore.lastError == nil)
+        #expect(SharedStore.lastWriteAt != nil)
+    }
 }
 
 @Test func emptySnapshotListIsNotTrackedToolsNotAMissingPayload() {

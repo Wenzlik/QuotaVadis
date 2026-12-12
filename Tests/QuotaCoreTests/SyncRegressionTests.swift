@@ -586,17 +586,20 @@ private actor OrderLog {
     #expect(decoded.evidence(for: s.windows[0], in: s, now: AssessmentFixtures.sessionMeasured) == nil)
 }
 
-/// The widget hand-off keeps the section, and a malformed one never costs the widget its payload.
-@Test func widgetHandoffCarriesEvidence() throws {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: url) }
-    SharedStore.write(try EvidenceFixture.payload.encoded(), to: url)
-    let read = try SharedStore.readResult(at: url).get()
-    #expect(read.limitEvidence?.entries.count == 1)
-    var json = try #require(try JSONSerialization.jsonObject(with: EvidenceFixture.payload.encoded()) as? [String: Any])
-    json["limitEvidence"] = ["format": "one"]
-    try JSONSerialization.data(withJSONObject: json).write(to: url)
-    let tolerant = try SharedStore.readResult(at: url).get()
-    #expect(tolerant.limitEvidence == nil)
-    #expect(tolerant.snapshots == [EvidenceFixture.snapshot])
+// Writes through `SharedStore.write`, so it runs serialized with the other global-state tests.
+extension SharedStoreGlobalStateTests {
+    /// The widget hand-off keeps the section, and a malformed one never costs the widget its payload.
+    @Test func widgetHandoffCarriesEvidence() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        SharedStore.write(try EvidenceFixture.payload.encoded(), to: url)
+        let read = try SharedStore.readResult(at: url).get()
+        #expect(read.limitEvidence?.entries.count == 1)
+        var json = try #require(try JSONSerialization.jsonObject(with: EvidenceFixture.payload.encoded()) as? [String: Any])
+        json["limitEvidence"] = ["format": "one"]
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        let tolerant = try SharedStore.readResult(at: url).get()
+        #expect(tolerant.limitEvidence == nil)
+        #expect(tolerant.snapshots == [EvidenceFixture.snapshot])
+    }
 }
