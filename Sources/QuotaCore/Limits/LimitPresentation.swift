@@ -91,7 +91,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
 
     /// `given` is re-evaluated at `now`: only its limit is read, so an entry kept on screen past its estimate's expiry,
     /// its stale deadline or its reset still shows the state that holds now.
-    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) {
+    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = AppLocale.current) {
         let entry = DisplayFrame.Entry(given.limit, at: now)
         let limit = entry.limit, reading = limit.reading
         func clock(_ date: Date) -> String { date.resetClockLabel(now: now, calendar: calendar, locale: locale) }
@@ -344,7 +344,7 @@ public struct EstimateExplanation: Sendable, Hashable {
     public var notes: [String] = []
 
     /// Re-evaluates `given` at `now`, as `LimitPresentation` does.
-    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) {
+    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = AppLocale.current) {
         let entry = DisplayFrame.Entry(given.limit, at: now)
         let limit = entry.limit, reading = limit.reading
         func clock(_ date: Date) -> String { date.resetClockLabel(now: now, calendar: calendar, locale: locale) }

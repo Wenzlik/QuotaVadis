@@ -416,7 +416,7 @@ public extension Date {
 
     /// "14:35" today, weekday+time within 6 days, day+month+time beyond — formatted with the given
     /// calendar and its time zone, respecting the user's locale and 12/24h setting.
-    func resetClockLabel(now: Date = .now, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) -> String {
+    func resetClockLabel(now: Date = .now, calendar: Calendar = .current, locale: Locale = AppLocale.current) -> String {
         let nowDay = calendar.startOfDay(for: now)
         let selfDay = calendar.startOfDay(for: self)
         let dayDistance = calendar.dateComponents([.day], from: nowDay, to: selfDay).day ?? 0
@@ -444,7 +444,7 @@ public extension Date {
 
     /// "in 1h 5m · 14:35" — time left plus the exact clock time; adds the weekday when it is not today
     /// (within 6 days), and the date when it is more than a week away.
-    func resetLabel(now: Date = .now, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) -> String {
+    func resetLabel(now: Date = .now, calendar: Calendar = .current, locale: Locale = AppLocale.current) -> String {
         "\(remainingLabel(now: now)) · \(resetClockLabel(now: now, calendar: calendar, locale: locale))"
     }
 }

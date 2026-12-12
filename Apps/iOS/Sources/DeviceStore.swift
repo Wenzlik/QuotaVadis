@@ -95,7 +95,7 @@ final class DeviceStore {
             QuotaAlert(kind: .extraUsageAtLimit, key: "test/extra-limit", title: "Claude Code: paying extra usage, reset in 30 min",
                        body: "Session is exhausted; further use is billed. Extra usage grew by $0.42 to $3.59. Resets \(soon.resetLabel(now: now))."),
             QuotaAlert(kind: .likely, key: "test/likely", title: "Claude Code · Session: likely full",
-                       body: "97% used. The estimate puts full usage at \(now.addingTimeInterval(20 * 60).formatted(date: .omitted, time: .shortened)). Resets \(soon.resetLabel(now: now))."),
+                       body: "97% used. The estimate puts full usage at \(now.addingTimeInterval(20 * 60).appFormatted(date: .omitted, time: .shortened)). Resets \(soon.resetLabel(now: now))."),
         ]
         Task {
             let center = UNUserNotificationCenter.current()

@@ -38,7 +38,7 @@ public struct LimitCard: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.calendar) private var calendar
-    @Environment(\.locale) private var locale
+    private var locale: Locale { AppLocale.current }
     @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(entry: DisplayFrame.Entry, style: Style = .main, now: Date? = nil, explain: (() -> Void)? = nil) {

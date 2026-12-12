@@ -70,6 +70,6 @@ public struct ProviderSyncStatus: Codable, Sendable, Hashable, Identifiable {
     public func label(now: Date = .now) -> String {
         let state = freshness(now: now).rawValue
         guard let lastSuccessAt else { return state }
-        return "\(state) · measured \(lastSuccessAt.formatted(.relative(presentation: .named)))"
+        return "\(state) · measured \(lastSuccessAt.relativeLabel)"
     }
 }

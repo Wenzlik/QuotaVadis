@@ -9,7 +9,7 @@ public struct EstimateDetail: View {
     let showMeasurements: (() -> Void)?
     let makeMain: (() -> Void)?
     @Environment(\.calendar) private var calendar
-    @Environment(\.locale) private var locale
+    private var locale: Locale { AppLocale.current }
 
     public init(entry: DisplayFrame.Entry, showMeasurements: (() -> Void)? = nil, makeMain: (() -> Void)? = nil) {
         self.entry = entry; self.showMeasurements = showMeasurements; self.makeMain = makeMain

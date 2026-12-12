@@ -53,7 +53,7 @@ public struct CostSection: View {
                         Text("Provider total \(style == .dashboard ? "on this Mac" : "from your Mac") · days in \(report.timeZoneID ?? TimeZone.current.identifier)")
                         Text(report.source)
                     }
-                    Text("Computed \(report.generatedAt.formatted(.relative(presentation: .named)))")
+                    Text("Computed \(report.generatedAt.relativeLabel)")
                 }
                 .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
             }
@@ -160,7 +160,7 @@ public struct UsageHistoryChart: View {
             .chartXAxis {
                 AxisMarks(values: .stride(by: .day, count: height > 150 ? 5 : 10)) { _ in
                     AxisGridLine().foregroundStyle(.secondary.opacity(0.15))
-                    AxisValueLabel(format: .dateTime.day().month(.abbreviated), centered: false).font(.caption2)
+                    AxisValueLabel(format: .dateTime.day().month(.abbreviated).locale(AppLocale.current), centered: false).font(.caption2)
                 }
             }
             .chartYAxis {
@@ -179,7 +179,7 @@ public struct UsageHistoryChart: View {
     private func readout(_ point: Point?) -> some View {
         HStack(spacing: 6) {
             if let point {
-                Text(point.date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: report.bucketCalendar.timeZone)))
+                Text(point.date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: AppLocale.current, timeZone: report.bucketCalendar.timeZone)))
                     .fontWeight(.medium)
                 Text("·")
                 Text(CostFormat.money(point.bucket.costUSD))
@@ -198,7 +198,7 @@ public struct UsageHistoryChart: View {
         let total = metric == .cost ? CostFormat.money(report.totalCostUSD) : "\(CostFormat.tokens(report.totalTokens)) tokens"
         var text = "Daily \(metric == .cost ? "estimated cost" : "tokens") for the last \(points.count) days, total \(total)."
         if let peak, peak.bucket.value(metric) > 0 {
-            text += " Highest on \(peak.date.formatted(date: .abbreviated, time: .omitted)): " +
+            text += " Highest on \(peak.date.appFormatted(date: .abbreviated, time: .omitted)): " +
                 (metric == .cost ? CostFormat.money(peak.bucket.costUSD) : "\(CostFormat.tokens(peak.bucket.tokens.total)) tokens") + "."
         }
         return text
@@ -463,7 +463,7 @@ public struct LimitHistoryChart: View {
                         }
                         ForEach(points.reversed()) { v in
                             GridRow {
-                                Text(v.at.formatted(date: .abbreviated, time: .shortened))
+                                Text(v.at.appFormatted(date: .abbreviated, time: .shortened))
                                 Text(LimitHistoryChart.percent(v.percent)).monospacedDigit()
                             }
                             .font(.caption)
@@ -483,10 +483,10 @@ public struct LimitHistoryChart: View {
 
     private func summary(_ points: [Vertex], estimate: Projection?) -> String {
         guard let first = points.first, let last = points.last else { return "No readings in this range." }
-        var text = "\(points.count) readings from \(first.at.formatted(date: .omitted, time: .shortened)), "
-            + "\(Self.percent(first.percent)), to \(last.at.formatted(date: .omitted, time: .shortened)), \(Self.percent(last.percent))."
+        var text = "\(points.count) readings from \(first.at.appFormatted(date: .omitted, time: .shortened)), "
+            + "\(Self.percent(first.percent)), to \(last.at.appFormatted(date: .omitted, time: .shortened)), \(Self.percent(last.percent))."
         if let crossing = estimate?.crossing {
-            text += " Estimate: full around \(crossing.formatted(date: .abbreviated, time: .shortened))."
+            text += " Estimate: full around \(crossing.appFormatted(date: .abbreviated, time: .shortened))."
         } else if let estimate {
             text += " Estimate: \(Self.percent(estimate.projectedPercent)) at reset."
         }

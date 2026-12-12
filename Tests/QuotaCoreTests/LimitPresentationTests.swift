@@ -232,6 +232,24 @@ struct LimitPresentationTests {
         #expect(try status(.held, used: 80).status == "Easing after a warning")
     }
 
+    /// Dates follow the app's language, not the system's: an English UI on a Czech system says "30 seconds ago" and
+    /// "Wed 13:32", never "před 30 sekundami" or "st 13:32", and keeps the system's region (and with it the clock). The
+    /// Mac's partial cs.lproj does not make the dates Czech either.
+    @Test func datesFollowTheAppLanguage() {
+        let system = Locale(identifier: "cs_CZ")
+        for localizations: [String] in [["en"], ["cs", "en"], []] {
+            let locale = AppLocale.resolve(localizations: localizations, system: system)
+            #expect(locale.language.languageCode?.identifier == "en")
+            #expect(locale.region?.identifier == "CZ")
+            let now = Date(timeIntervalSince1970: 1_796_650_320)  // Mon 7 Dec 2026 13:32 GMT
+            let relative = RelativeDateTimeFormatter()
+            relative.locale = locale
+            #expect(relative.localizedString(for: now.addingTimeInterval(-30), relativeTo: now) == "30 seconds ago")
+            let clock = now.addingTimeInterval(2 * 86_400).resetClockLabel(now: now, calendar: F.calendar, locale: locale)
+            #expect(clock.hasPrefix("Wed ") && clock.hasSuffix(":32"))
+        }
+    }
+
     @Test func formatting() {
         typealias P = LimitPresentation
         #expect(P.percent(0) == "0%")

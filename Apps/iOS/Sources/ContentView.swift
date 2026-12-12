@@ -236,7 +236,7 @@ struct OverviewView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Label(device.deviceName, systemImage: "desktopcomputer").font(.subheadline.weight(.semibold))
-                    Text("Transferred \(device.updatedAt, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
+                    Text("Transferred \(device.updatedAt.relativeLabel)").font(.footnote).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 8)
@@ -443,9 +443,9 @@ struct IOSSettingsView: View {
                     } else {
                         Picker("Show", selection: store.devicePickBinding) { DeviceOptions(store: store) }
                     }
-                    LabeledContent("Last sync", value: store.lastRefresh.map { $0.formatted(.relative(presentation: .named)) } ?? "never")
+                    LabeledContent("Last sync", value: store.lastRefresh.map { $0.relativeLabel } ?? "never")
                     if let device = store.selectedDevice {
-                        LabeledContent("Mac published", value: device.updatedAt.formatted(.relative(presentation: .named)))
+                        LabeledContent("Mac published", value: device.updatedAt.relativeLabel)
                     }
                     if let error = store.lastError { Text(error).font(.footnote).foregroundStyle(.orange) }
                     Button("Refresh now") { Task { await store.refresh() } }.disabled(store.isRefreshing)

@@ -49,7 +49,7 @@ struct ProviderDetailView: View {
                                 DetailLine(
                                     title: "Expire",
                                     value: snapshot.resetCreditExpiries
-                                        .map { $0.formatted(.dateTime.day().month(.abbreviated)) }
+                                        .map { $0.formatted(.dateTime.day().month(.abbreviated).locale(AppLocale.current)) }
                                         .joined(separator: ", ")
                                 )
                             }
@@ -69,7 +69,7 @@ struct ProviderDetailView: View {
                     if let org = snapshot.organization { DetailLine(title: "Organization", value: org) }
                     if let account = snapshot.account { DetailLine(title: "Account", value: account) }
                     DetailLine(title: "Read on", value: deviceName)
-                    DetailLine(title: "Measured", value: snapshot.fetchedAt.formatted(.relative(presentation: .named)))
+                    DetailLine(title: "Measured", value: snapshot.fetchedAt.relativeLabel)
                     if status.freshness(now: now) != .fresh {
                         MeasurementStatusView(status: status)
                     }

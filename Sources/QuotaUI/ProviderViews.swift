@@ -99,7 +99,7 @@ public struct ProviderRow: View {
                         DetailLine(title: "Limit resets available", value: "\(resets)")
                         if !snapshot.resetCreditExpiries.isEmpty {
                             DetailLine(title: "Expire", value: snapshot.resetCreditExpiries
-                                .map { $0.formatted(.dateTime.day().month(.abbreviated)) }.joined(separator: ", "))
+                                .map { $0.formatted(.dateTime.day().month(.abbreviated).locale(AppLocale.current)) }.joined(separator: ", "))
                         }
                     }
                     if let org = snapshot.organization {
@@ -111,7 +111,7 @@ public struct ProviderRow: View {
                     if case .failed(let error, _) = state {
                         DetailLine(title: "Last error", value: error.localizedDescription).foregroundStyle(.orange)
                     }
-                    DetailLine(title: "Updated", value: snapshot.fetchedAt.formatted(.relative(presentation: .named)))
+                    DetailLine(title: "Updated", value: snapshot.fetchedAt.relativeLabel)
                     if let cost {
                         Divider().padding(.vertical, 2)
                         // The glance: figures and the daily chart. Models, projects and the token mix are a
@@ -330,7 +330,7 @@ public struct LimitBar: View {
                 }
                 .font(.caption2).foregroundStyle(.secondary)
                 .lineLimit(compact ? 2 : 1).fixedSize(horizontal: false, vertical: compact)
-                .help(reset.formatted(date: .complete, time: .shortened))
+                .help(reset.appFormatted(date: .complete, time: .shortened))
             } else {
                 EmptyView()
             }
@@ -428,7 +428,7 @@ struct ResetLabel: View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             Text(reset <= context.date ? "Reset passed" : "Resets \(reset.resetLabel(now: context.date))")
                 .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                .help(reset.formatted(date: .complete, time: .shortened))
+                .help(reset.appFormatted(date: .complete, time: .shortened))
         }
     }
 }
@@ -590,7 +590,7 @@ public struct ProviderSection: View {
             ProviderMark(provider: provider, size: 26)
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).font(.headline).lineLimit(1)
-                let age = showsAge ? state.snapshot.map { "Measured \($0.fetchedAt.formatted(.relative(presentation: .named)))" } : nil
+                let age = showsAge ? state.snapshot.map { "Measured \($0.fetchedAt.relativeLabel)" } : nil
                 if let line = [state.snapshot?.plan, age].compactMap({ $0 }).nonEmptyJoined {
                     Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -816,7 +816,7 @@ public struct RiskSummaryPanel: View {
     /// Every reason in rank order (§3.2 "Detail lists every reason"), each a jump; four by default.
     @State private var showsAll = false
     @Environment(\.calendar) private var calendar
-    @Environment(\.locale) private var locale
+    private var locale: Locale { AppLocale.current }
 
     public init(frame: DisplayFrame, placement: RiskSummaryPlacement, scope: String? = nil, jump: @escaping (LimitID) -> Void) {
         self.frame = frame; self.placement = placement; self.scope = scope; self.jump = jump

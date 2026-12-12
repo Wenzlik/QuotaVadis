@@ -65,7 +65,7 @@ public struct CredentialStatus: Sendable, Hashable {
     public var summary: String {
         if let problem { return problem }
         guard let expiresAt else { return source }
-        let rel = expiresAt.formatted(.relative(presentation: .named))
+        let rel = expiresAt.relativeLabel
         return expiresAt > .now ? "\(source) · valid until \(rel)" : "\(source) · expired \(rel)"
     }
 }

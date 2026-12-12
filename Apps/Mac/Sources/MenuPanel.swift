@@ -83,7 +83,7 @@ struct MenuPanel: View {
                     Text("This Mac").font(.caption.weight(.semibold))
                     Spacer()
                     if minutes.count == 1, let measured = snapshots.first?.fetchedAt {
-                        Text("Measured \(measured.formatted(.relative(presentation: .named)))").font(.caption)
+                        Text("Measured \(measured.relativeLabel)").font(.caption)
                     }
                 }
                 .foregroundStyle(isObservatory ? ObservatoryTheme.secondaryText : .secondary)

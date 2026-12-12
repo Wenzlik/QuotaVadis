@@ -59,7 +59,7 @@ struct SettingsView: View {
             ? "Adaptive: every 2 min right after you open the panel, 5 min while you work with the tools or looked within the hour, 15–30 min when idle, 30 min on Low Power. Opening the panel always refreshes."
             : "Fixed interval. Claude is still read at most every 5 minutes: Anthropic's usage API throttles faster polling."
         if let reason = model.adaptiveReason, let next = model.nextRefreshAt {
-            text += " Now: \(reasonLabel(reason)), next check \(next.formatted(.relative(presentation: .named)))."
+            text += " Now: \(reasonLabel(reason)), next check \(next.relativeLabel)."
         }
         text += " After an HTTP 429 the app backs off and keeps the last values."
         return text
@@ -88,7 +88,7 @@ struct SettingsView: View {
         case .unavailable(let why): return why
         case .unknown, .available:
             if let error = model.lastSyncError { return "Last push failed: \(error)" }
-            if let date = model.lastSyncPush { return "Last pushed \(date.formatted(.relative(presentation: .named))). " }
+            if let date = model.lastSyncPush { return "Last pushed \(date.relativeLabel). " }
             return "Publishes this Mac's numbers to your iCloud private database for the iOS app. No credentials leave this Mac."
         }
     }
@@ -454,7 +454,7 @@ struct SettingsView: View {
                     if model.isSyncing { ProgressView().controlSize(.small) }
                     Spacer()
                     if let attempt = model.lastSyncAttempt {
-                        Text("Last attempt \(attempt.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.tertiary)
+                        Text("Last attempt \(attempt.relativeLabel)").font(.caption).foregroundStyle(.tertiary)
                     }
                 }
                 Text(SyncPrivacy.summary).font(.caption).foregroundStyle(.secondary)
@@ -466,7 +466,7 @@ struct SettingsView: View {
                 if let error = model.widgetHandoffError {
                     Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                 } else if let written = model.widgetHandoffWrittenAt {
-                    Text("Desktop widgets updated \(written.formatted(.relative(presentation: .named))).")
+                    Text("Desktop widgets updated \(written.relativeLabel).")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("Nothing written for the widgets yet. Refresh once and come back.")
@@ -522,7 +522,7 @@ struct SettingsView: View {
                     Button("Check for Updates…") { updater.check() }.disabled(!updater.canCheck)
                     Spacer()
                     if let date = updater.lastCheck {
-                        Text("Last checked \(date.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary)
+                        Text("Last checked \(date.relativeLabel)").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -683,7 +683,7 @@ struct ClaudeKeychainPicker: View {
                                 HStack {
                                     Text(entry.suffix).font(.body.monospaced())
                                     Spacer()
-                                    Text(entry.modified.map { $0.formatted(.relative(presentation: .named)) } ?? "")
+                                    Text(entry.modified.map { $0.relativeLabel } ?? "")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 .padding(.vertical, 4).padding(.horizontal, 6)

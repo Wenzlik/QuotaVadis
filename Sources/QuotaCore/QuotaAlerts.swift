@@ -124,7 +124,7 @@ public struct QuotaAlertEngine: Sendable {
                         warned.insert(key)
                         warnedCycles[key] = window.resetsAt
                         if warnAtPercent <= 100, snoozed[key] == nil {
-                            let reset = window.resetsAt.map { " · resets \($0.formatted(.relative(presentation: .named)))" } ?? ""
+                            let reset = window.resetsAt.map { " · resets \($0.relativeLabel)" } ?? ""
                             alerts.append(QuotaAlert(kind: .threshold, key: key,
                                                      title: "\(title): \(window.title) at \(Int(window.usedPercent.rounded()))%",
                                                      body: "\(Int(window.remainingPercent.rounded()))% left\(reset)" +
@@ -180,7 +180,7 @@ public struct QuotaAlertEngine: Sendable {
             func handled(_ tag: String) -> Bool { forecastHandled["\(key)#\(tag)"].map { abs($0.timeIntervalSince(cycle)) <= 120 } ?? false }
             func mark(_ tag: String) { forecastHandled["\(key)#\(tag)"] = cycle }
             let resets = limit.reading.reset.map { " Resets \($0.resetLabel(now: now))." } ?? ""
-            let measured = " Measured \(limit.reading.measuredAt.formatted(date: .omitted, time: .shortened))."
+            let measured = " Measured \(limit.reading.measuredAt.appFormatted(date: .omitted, time: .shortened))."
             switch entry.severity {
             case .reached?:
                 guard !handled("reached") else { continue }
@@ -194,7 +194,7 @@ public struct QuotaAlertEngine: Sendable {
                       crossing.timeIntervalSince(now) <= Self.forecastHorizon else { continue }
                 mark("likely")
                 guard snoozed[key] == nil else { continue }
-                let at = crossing.formatted(date: .omitted, time: .shortened)
+                let at = crossing.appFormatted(date: .omitted, time: .shortened)
                 alerts.append(QuotaAlert(kind: .likely, key: key, title: "\(limit.title): likely full",
                                          body: "\(Int(limit.used.rounded()))% used. The estimate puts full usage at \(at).\(resets)\(measured)"))
             default:

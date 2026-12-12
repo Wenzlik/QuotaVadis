@@ -165,11 +165,11 @@ struct ProviderDashboardView: View {
             if let resets = snapshot?.resetCreditsAvailable {
                 DetailLine(title: "Limit resets available", value: "\(resets)")
                 if let expiries = snapshot?.resetCreditExpiries, !expiries.isEmpty {
-                    DetailLine(title: "Expire", value: expiries.map { $0.formatted(.dateTime.day().month(.abbreviated)) }.joined(separator: ", "))
+                    DetailLine(title: "Expire", value: expiries.map { $0.formatted(.dateTime.day().month(.abbreviated).locale(AppLocale.current)) }.joined(separator: ", "))
                 }
             }
             if let fetched = snapshot?.fetchedAt {
-                DetailLine(title: "Measured", value: fetched.formatted(.relative(presentation: .named)))
+                DetailLine(title: "Measured", value: fetched.relativeLabel)
             }
             HStack(spacing: 14) {
                 Link(destination: instance.provider.dashboardURL) { Label("Open provider website", systemImage: "arrow.up.right.square") }

@@ -191,7 +191,7 @@ public struct MenuBarReading: Sendable, Hashable {
     }
 
     /// VoiceOver and the tooltip: source, limit, percentage, status, age and reset.
-    public func accessibilityLabel(now: Date, locale: Locale = .autoupdatingCurrent) -> String {
+    public func accessibilityLabel(now: Date, locale: Locale = AppLocale.current) -> String {
         let relative = RelativeDateTimeFormatter()
         relative.locale = locale
         let status = switch entry.severity {

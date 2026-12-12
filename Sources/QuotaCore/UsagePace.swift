@@ -162,7 +162,7 @@ public struct UsageForecast: Sendable, Hashable {
         self.risk = risk
     }
 
-    public func label(now: Date = .now, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) -> String {
+    public func label(now: Date = .now, calendar: Calendar = .current, locale: Locale = AppLocale.current) -> String {
         if risk == .exhausted { return "limit reached" }
         if let runsOutAt {
             let gap = Self.shortDuration(resetsAt.timeIntervalSince(runsOutAt))
@@ -175,7 +175,7 @@ public struct UsageForecast: Sendable, Hashable {
     public static let notEnoughDataLabel = "forecast: not enough data yet"
 
     /// Card-width variant: "runs out Sun 10:47" without the gap to the reset; `label` goes in the tooltip.
-    public func compactLabel(now: Date = .now, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) -> String {
+    public func compactLabel(now: Date = .now, calendar: Calendar = .current, locale: Locale = AppLocale.current) -> String {
         guard risk != .exhausted, let runsOutAt else { return label(now: now, calendar: calendar, locale: locale) }
         return "runs out \(runsOutAt.resetClockLabel(now: now, calendar: calendar, locale: locale))"
     }
