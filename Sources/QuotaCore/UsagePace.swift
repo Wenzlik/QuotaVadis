@@ -310,12 +310,12 @@ public enum UsageForecaster {
         guard let reset = window.resetsAt, reset > now else { return nil }
         let used = window.usedPercent
 
-        // Usage never drops within a window, so a stale 100% is still exhausted.
+        // Same boundary as `ProviderSyncStatus.freshness`: at the deadline itself the reading is stale. A stale 100% is
+        // "last measured at 100%", not a live "exhausted" (§4.1.4): no forecast either.
+        if let measuredAt, now.timeIntervalSince(measuredAt) >= staleAfter { return nil }
         if used >= 100 {
             return UsageForecast(projectedPercent: used, runsOutAt: nil, resetsAt: reset, ratePerHour: 0, basis: .recent, risk: .exhausted)
         }
-        // Same boundary as `ProviderSyncStatus.freshness`: at the deadline itself the reading is stale.
-        if let measuredAt, now.timeIntervalSince(measuredAt) >= staleAfter { return nil }
         // Everything below is "as of the measurement": the window average and the current sample belong to
         // `measuredAt`, not to the clock (a few refresh intervals at most, given the guard above).
         let asOf = min(measuredAt ?? now, now)
@@ -398,24 +398,34 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     /// The credit lines of that reading (`id=used/limit`), so a balance going 10 → 9 within the stored second is a
     /// new reading, not a replay. Optional: files written before it decode without it, and then the windows decide.
     private var lastCredits: [String: [String]]?
-    /// Revised acceptance (§4.3): the cycle each series was last recorded in, so a moved reset or a changed cap
-    /// starts a new series instead of mixing two. Optional, written by revised acceptance only.
+    /// Revised acceptance (§4.3): the cycle each series was last recorded in, so a moved reset, a changed cap or unit
+    /// or another login starts a new series instead of mixing two. Optional, written by revised acceptance only.
     private var cycles: [String: SeriesCycle]?
+    /// Unexplained breaks per series (§4.3, §4.7): a reset-sized drop with unchanged dates, or a cap or unit change
+    /// within the cycle. Until the origin is known again (a new cycle) no start-based average is taken.
+    private var breaks: [String: Date]?
     public init() {}
 
-    /// What a series was measured against: its reset and, for a capped amount, its cap.
+    /// What a series was measured against: its reset, for a capped amount its cap and unit, and the login.
     struct SeriesCycle: Codable, Sendable, Hashable {
         var resetsAt: Date?
         var cap: Double?
+        var unit: String?
+        /// The snapshot's account: another login never inherits a series (§4.3 "login generation").
+        var account: String?
 
-        /// Same cycle: the same cap, and resets within two minutes of each other (providers drift a little).
-        func continues(_ previous: SeriesCycle) -> Bool {
-            guard cap == previous.cap else { return false }
+        /// The same reset, within two minutes (providers drift a little).
+        func sameReset(_ previous: SeriesCycle) -> Bool {
             switch (resetsAt, previous.resetsAt) {
             case (nil, nil): return true
             case let (a?, b?): return abs(a.timeIntervalSince(b)) <= 120
             default: return false
             }
+        }
+
+        /// Same cycle: same reset, cap, unit and login.
+        func continues(_ previous: SeriesCycle) -> Bool {
+            sameReset(previous) && cap == previous.cap && unit == previous.unit && account == previous.account
         }
     }
 
@@ -431,22 +441,32 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         "\(instanceID)/\(windowID)"
     }
 
-    /// History key of each window, in order. A window id repeated within one snapshot (Codex primary and secondary
-    /// without a length both map to "session") gets an ordinal from the second one on ("session#2"), so two limits
-    /// never share a series. The first keeps the plain key: older files and the UI's window picks still match it.
+    /// History key of each window, in order. A unique window id keeps its plain key (older files match it). An id
+    /// repeated within one snapshot (Codex primary and secondary without a length both map to "session") has no stable
+    /// discriminator, so every member is keyed by its position and the size of the group ("session#1of2",
+    /// "session#2of2"): two limits never share a series, and when the group changes nobody inherits another's history
+    /// (§5.1: order is low trust, warm up anew rather than attach unrelated history).
     public static func keys(for snapshot: UsageSnapshot) -> [String] {
+        let counts = Dictionary(snapshot.windows.map { ($0.id, 1) }, uniquingKeysWith: +)
         var seen: [String: Int] = [:]
         return snapshot.windows.map { window in
             let n = (seen[window.id] ?? 0) + 1
             seen[window.id] = n
-            return key(instanceID: snapshot.instanceID, windowID: n == 1 ? window.id : "\(window.id)#\(n)")
+            let total = counts[window.id] ?? 1
+            return key(instanceID: snapshot.instanceID, windowID: total == 1 ? window.id : "\(window.id)#\(n)of\(total)")
         }
     }
 
-    /// History key of one window of `snapshot`, by its position; the plain key for a window it does not report.
+    /// History key of one window of `snapshot`. Found by equality: when several windows are equal in every field the
+    /// match is ambiguous and the key has no history (no forecast beats a borrowed one). A window the snapshot does not
+    /// report gets its plain key.
     public static func key(for window: UsageWindow, in snapshot: UsageSnapshot) -> String {
-        let index = snapshot.windows.firstIndex(of: window) ?? snapshot.windows.firstIndex { $0.id == window.id }
-        return index.map { keys(for: snapshot)[$0] } ?? key(instanceID: snapshot.instanceID, windowID: window.id)
+        let matches = snapshot.windows.indices.filter { snapshot.windows[$0] == window }
+        if matches.count == 1 { return keys(for: snapshot)[matches[0]] }
+        if matches.isEmpty, snapshot.windows.filter({ $0.id == window.id }).count == 1 {
+            return keys(for: snapshot)[snapshot.windows.firstIndex { $0.id == window.id }!]
+        }
+        return key(instanceID: snapshot.instanceID, windowID: matches.isEmpty ? window.id : "\(window.id)#ambiguous")
     }
 
     /// Key of a capped credit line's series (revised acceptance records them as percent of cap).
@@ -454,11 +474,13 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         key(instanceID: instanceID, windowID: "credit:\(creditID)")
     }
 
-    /// Credit lines that are limits of their own: a positive cap, not a balance, not a mirror of a window.
+    /// Credit lines that are limits of their own: a positive cap, not a balance, not a mirror of a window. A mirror
+    /// is known by its role; a matching id proves nothing (Codex's "monthly" budget and a "monthly" window are two
+    /// limits) and only decides for older payloads without a role.
     static func creditSeries(of snapshot: UsageSnapshot) -> [(credits: UsageCredits, percent: Double)] {
         snapshot.credits.compactMap { line in
             guard let percent = line.usedPercent, percent.isFinite, line.role != .balance, line.role != .includedMirror,
-                  !snapshot.windows.contains(where: { $0.id == line.id }) else { return nil }
+                  line.role != nil || !snapshot.windows.contains(where: { $0.id == line.id }) else { return nil }
             return (line, percent)
         }
     }
@@ -472,22 +494,32 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     /// minutes or its cap changes, and capped credit lines keep series of their own.
     public mutating func record(_ snapshot: UsageSnapshot, at now: Date = .now, revised: Bool = false) {
         for (window, key) in zip(snapshot.windows, Self.keys(for: snapshot)) {
-            append(window.usedPercent, to: key, at: now, start: window.windowStart(), cycle: SeriesCycle(resetsAt: window.resetsAt),
-                   keepSeconds: window.windowLength(), revised: revised)
+            append(window.usedPercent, to: key, at: now, start: window.windowStart(),
+                   cycle: SeriesCycle(resetsAt: window.resetsAt, account: snapshot.account), keepSeconds: window.windowLength(),
+                   revised: revised)
         }
         guard revised else { return }
         for (line, percent) in Self.creditSeries(of: snapshot) {
             append(percent, to: Self.creditKey(instanceID: snapshot.instanceID, creditID: line.id), at: now, start: nil,
-                   cycle: SeriesCycle(resetsAt: line.resetsAt, cap: line.limit), keepSeconds: nil, revised: true)
+                   cycle: SeriesCycle(resetsAt: line.resetsAt, cap: line.limit, unit: line.currency, account: snapshot.account),
+                   keepSeconds: nil, revised: true)
         }
     }
+
+    /// The unexplained break of a series in its current cycle, if any: no start-based average before a new cycle.
+    public func unexplainedBreak(for key: String) -> Date? { breaks?[key] }
 
     private mutating func append(_ percent: Double, to key: String, at now: Date, start: Date?, cycle: SeriesCycle,
                                  keepSeconds: TimeInterval?, revised: Bool) {
         var list = samples[key] ?? []
         if revised {
-            // Never combine observations from either side of a reset or a cap change (§4.3, §4.7).
-            if let previous = cycles?[key], !cycle.continues(previous) { list = [] }
+            // Never combine observations from either side of a reset, a cap or unit change, or a login (§4.3, §4.7).
+            if let previous = cycles?[key], !cycle.continues(previous) {
+                list = []
+                breaks?[key] = nil
+                // Same cycle, same login, new cap or unit: the start no longer explains the reading (§4.7).
+                if cycle.sameReset(previous), cycle.account == previous.account { markBreak(key, at: now) }
+            }
             cycles = (cycles ?? [:]).merging([key: cycle]) { $1 }
         }
         if let last = list.last, now.timeIntervalSince(last.at) < 120, abs(last.percent - percent) < 0.01 {
@@ -499,10 +531,13 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         // or, without a known start, a reset-sized drop -> keep only the new sample.
         if let start {
             list.removeAll { $0.at < start }
+            if let at = breaks?[key], at < start { breaks?[key] = nil }   // a new cycle explains the origin again
         }
         if let newest = list.last, let previous = list.dropLast().last,
            UsageForecaster.isReset(from: previous.percent, to: newest.percent) {
             list = [newest]
+            // Both inside the same known window: the dates did not move, so this break is unexplained (§4.3).
+            if let start, previous.at >= start { markBreak(key, at: newest.at) }
         }
         // Prune by window length.
         let cutoff = max(keepSeconds ?? 8 * 86400, 86400)
@@ -511,6 +546,10 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         // Cap at newest 600.
         if list.count > 600 { list = Array(list.suffix(600)) }
         samples[key] = list
+    }
+
+    private mutating func markBreak(_ key: String, at: Date) {
+        breaks = (breaks ?? [:]).merging([key: at]) { $1 }
     }
 
     public mutating func prune(keeping validKeys: Set<String>, now: Date = .now) {
@@ -526,6 +565,7 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         lastReading = lastReading?.filter { measuredAt?[$0.key] != nil }
         lastCredits = lastCredits?.filter { measuredAt?[$0.key] != nil }
         cycles = cycles?.filter { samples[$0.key] != nil }
+        breaks = breaks?.filter { samples[$0.key] != nil }
     }
 
     /// Records one measurement at its own time (`fetchedAt`), never at the time it was handed over. A replay — a cached
@@ -560,6 +600,15 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         lastReading = (lastReading ?? [:]).merging([snapshot.instanceID: Self.reading(snapshot)]) { $1 }
         lastCredits = (lastCredits ?? [:]).merging([snapshot.instanceID: Self.creditReading(snapshot)]) { $1 }
         return true
+    }
+
+    /// The replay marks without any series: what a migration may carry from a store that never recorded the login.
+    func replayMarksOnly() -> UsageHistory {
+        var marks = UsageHistory()
+        marks.measuredAt = measuredAt
+        marks.lastReading = lastReading
+        marks.lastCredits = lastCredits
+        return marks
     }
 
     public func samples(instanceID: String, windowID: String) -> [UsageSample] {

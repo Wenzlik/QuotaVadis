@@ -268,7 +268,7 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     var history = UsageHistory()
     let accepted = history.recordMeasurement(snapshot)
     #expect(accepted)
-    let before = history.samples(instanceID: "codex", windowID: "session")
+    let before = history.samples(instanceID: "codex", windowID: "session#1of2")
 
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
     defer { try? FileManager.default.removeItem(at: url) }
@@ -276,7 +276,8 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     var loaded = UsageHistory.load(from: url)
     let replayed = loaded.recordMeasurement(snapshot)
     #expect(!replayed)
-    #expect(loaded.samples(instanceID: "codex", windowID: "session").map(\.percent) == before.map(\.percent))
+    #expect(before.map(\.percent) == [10])
+    #expect(loaded.samples(instanceID: "codex", windowID: "session#1of2").map(\.percent) == before.map(\.percent))
 
     // In memory too, and a genuinely new reading in the same second is still taken.
     let again = history.recordMeasurement(snapshot)

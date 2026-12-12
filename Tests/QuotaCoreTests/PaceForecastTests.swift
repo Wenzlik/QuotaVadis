@@ -249,11 +249,13 @@ struct PaceForecastTests {
                                                       measuredAt: measured, staleAfter: 900, calendar: cal))
         #expect(f.basis == .windowAverage)
         #expect(abs(f.ratePerHour - 50.0 / 24) < 0.000_1)
-        // A stale 100% is still exhausted: usage never drops within a window.
+        // A stale 100% is "last measured at 100%", not a live exhausted forecast (§4.1.4).
         let full = UsageWindow(id: "w", kind: .weekly, title: "Weekly", usedPercent: 100, resetsAt: reset)
-        let e = try #require(UsageForecaster.forecast(window: full, samples: [], now: measured.addingTimeInterval(7_200),
-                                                      measuredAt: measured, staleAfter: 900, calendar: cal))
-        #expect(e.risk == .exhausted)
+        #expect(UsageForecaster.forecast(window: full, samples: [], now: measured.addingTimeInterval(7_200),
+                                         measuredAt: measured, staleAfter: 900, calendar: cal) == nil)
+        let current = try #require(UsageForecaster.forecast(window: full, samples: [], now: measured.addingTimeInterval(60),
+                                                            measuredAt: measured, staleAfter: 900, calendar: cal))
+        #expect(current.risk == .exhausted)
         #expect(ProviderSyncStatus.staleAfter(refreshInterval: 1_800) == 3_660)
     }
 
@@ -391,16 +393,19 @@ struct CurrentForecastCharacterizationTests {
         #expect(f.risk == .watch)
     }
 
-    /// Stale 100%: handled before the age guard, so an old full reading stays "exhausted"; 99.6% stale has no forecast.
-    @Test func staleHundredStaysExhaustedStaleOtherwiseHasNone() throws {
+    /// Stale readings have no forecast, 100% included: a stale full reading is the last measurement, not "exhausted"
+    /// now (§4.1.4). While current, 100% is exhausted.
+    @Test func staleReadingsHaveNoForecastNotEvenAtHundred() throws {
         let measured = F.sessionMeasured
         let later = measured.addingTimeInterval(2 * 3_600)
         func window(_ used: Double) -> UsageWindow {
             UsageWindow(id: "w", kind: .weekly, title: "Weekly", usedPercent: used, resetsAt: later.addingTimeInterval(86_400))
         }
-        let full = try #require(UsageForecaster.forecast(window: window(100), samples: [], now: later, measuredAt: measured,
-                                                         staleAfter: 900, calendar: cal))
-        #expect(full.risk == .exhausted)
+        #expect(UsageForecaster.forecast(window: window(100), samples: [], now: later, measuredAt: measured,
+                                         staleAfter: 900, calendar: cal) == nil)
+        let fresh = try #require(UsageForecaster.forecast(window: window(100), samples: [], now: measured.addingTimeInterval(60),
+                                                          measuredAt: measured, staleAfter: 900, calendar: cal))
+        #expect(fresh.risk == .exhausted)
         #expect(UsageForecaster.forecast(window: window(99.6), samples: [], now: later, measuredAt: measured,
                                          staleAfter: 900, calendar: cal) == nil)
     }

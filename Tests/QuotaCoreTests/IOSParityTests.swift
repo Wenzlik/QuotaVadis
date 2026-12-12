@@ -161,8 +161,9 @@ struct IOSParityTests {
         #expect(legacy.samples(instanceID: "codex", windowID: "spark").map(\.percent) == [40, 43])
     }
 
-    /// First use of the revisioned file imports the old store's points and keeps the old file for rollback.
-    @Test func fileMigrationImportsTheOldStore() throws {
+    /// First use of the revisioned file keeps the old file for rollback but imports none of its points: the old store
+    /// never recorded the login, so no series is unambiguous (§5.3 "otherwise warm up anew"). Its replay marks carry over.
+    @Test func fileMigrationKeepsTheOldStoreAndWarmsUpAnew() throws {
         let legacyURL = tempURL(), url = tempURL()
         defer { try? FileManager.default.removeItem(at: legacyURL); try? FileManager.default.removeItem(at: url) }
         var old = UsageHistory()
@@ -171,7 +172,7 @@ struct IOSParityTests {
         let loaded = HistoryStore.load(from: url, legacyURL: legacyURL)
         #expect(loaded.outcome == .migrated)
         #expect(loaded.file.revision == 0)
-        #expect(loaded.file.history.samples(instanceID: "claude", windowID: "session") == [UsageSample(at: now, percent: 10)])
+        #expect(loaded.file.history.samples.isEmpty)
         #expect(FileManager.default.fileExists(atPath: legacyURL.path))
         // Imported replay marks still reject the same measurement.
         var history = loaded.file.history
@@ -216,6 +217,39 @@ struct IOSParityTests {
         #expect(HistoryStore.load(from: url, legacyURL: nil).file.revision == 3)
     }
 
+    /// Two writers saving at the same time (two stores, as two processes would): check and write are one step under the
+    /// file lock, so whatever the interleaving the newest revision is what stays on disk.
+    @Test func concurrentWritersKeepTheNewestRevision() async throws {
+        for round in 0..<20 {
+            let url = tempURL()
+            defer {
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(atPath: url.path + ".lock")
+            }
+            let a = HistoryStore(url: url), b = HistoryStore(url: url)
+            _ = try await a.save(HistoryFile(revision: 1, history: UsageHistory()))
+            async let high = b.save(HistoryFile(revision: 3, history: UsageHistory()))
+            async let low = a.save(HistoryFile(revision: 2, history: UsageHistory()))
+            let (wroteHigh, _) = try await (high, low)
+            #expect(wroteHigh, "round \(round)")
+            #expect(HistoryStore.load(from: url, legacyURL: nil).file.revision == 3, "round \(round)")
+        }
+    }
+
+    /// A file of a newer format (a newer QuotaVadis wrote it) is read as unusable and never overwritten.
+    @Test func newerFormatIsNeverOverwritten() async throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url); try? FileManager.default.removeItem(atPath: url.path + ".lock") }
+        let newer = #"{"format":3,"revision":7,"history":{"samples":{}},"futureField":true}"#
+        try Data(newer.utf8).write(to: url)
+        let loaded = HistoryStore.load(from: url, legacyURL: nil)
+        guard case .unreadable = loaded.outcome else { Issue.record("expected unreadable"); return }
+        await #expect(throws: HistoryStore.SaveError.newerFormat) {
+            try await HistoryStore(url: url).save(HistoryFile(revision: loaded.file.revision + 1, history: UsageHistory()))
+        }
+        #expect(try String(contentsOf: url, encoding: .utf8) == newer)
+    }
+
     /// No file at all is a fresh start; an unreadable one is reported and replaced by the next save, never fatal.
     @Test func missingOrUnreadableFile() async throws {
         let url = tempURL()
@@ -240,8 +274,26 @@ struct IOSParityTests {
         history.recordMeasurement(snapshot(50, fetchedAt: now), revised: true)
         history.recordMeasurement(snapshot(49, fetchedAt: now.addingTimeInterval(300)), revised: true)
         #expect(history.samples(instanceID: "claude", windowID: "session").map(\.percent) == [50, 49])
+        #expect(history.unexplainedBreak(for: "claude/session") == nil)
         history.recordMeasurement(snapshot(40, fetchedAt: now.addingTimeInterval(600)), revised: true)
         #expect(history.samples(instanceID: "claude", windowID: "session").map(\.percent) == [40])
+        // Same reset, so the drop is unexplained: recorded for the estimator (no start-based average this cycle).
+        #expect(history.unexplainedBreak(for: "claude/session") == now.addingTimeInterval(600))
+    }
+
+    /// Another login of the same instance never inherits the previous account's series (§4.3 "login generation").
+    @Test func anotherLoginStartsANewSeries() {
+        func signedIn(_ account: String, _ percent: Double, at offset: TimeInterval) -> UsageSnapshot {
+            var s = snapshot(percent, fetchedAt: now.addingTimeInterval(offset))
+            s.account = account
+            return s
+        }
+        var history = UsageHistory()
+        history.recordMeasurement(signedIn("a@example.com", 30, at: 0), revised: true)
+        history.recordMeasurement(signedIn("a@example.com", 32, at: 300), revised: true)
+        history.recordMeasurement(signedIn("b@example.com", 5, at: 600), revised: true)
+        #expect(history.samples(instanceID: "claude", windowID: "session").map(\.percent) == [5])
+        #expect(history.unexplainedBreak(for: "claude/session") == nil)      // its own window start is real
     }
 
     /// A capped credit line keeps a series of its own (percent of cap); a changed cap splits it. Balances and mirrors
@@ -263,8 +315,40 @@ struct IOSParityTests {
         #expect(history.samples[od]?.map(\.percent) == [20, 25])
         history.recordMeasurement(spend(5, cap: 40, at: now.addingTimeInterval(600)), revised: true)
         #expect(history.samples[od]?.map(\.percent) == [12.5])
+        // Same reset: the cycle start no longer explains the new percent, so no start-based average (§4.7).
+        #expect(history.unexplainedBreak(for: od) == now.addingTimeInterval(600))
         #expect(history.samples[UsageHistory.creditKey(instanceID: "cursor", creditID: "bal")] == nil)
         #expect(UsageHistory.seriesKeys(for: spend(5, cap: 40, at: now)) == ["cursor/plan", od])
+    }
+
+    /// A changed unit (currency) with the same cap is another amount: the series splits.
+    @Test func currencyChangeSplitsTheSeries() {
+        func spend(_ used: Double, currency: String, at offset: TimeInterval) -> UsageSnapshot {
+            UsageSnapshot(provider: .codex, account: nil, plan: nil, windows: [], credits: [
+                UsageCredits(id: "monthly", title: "Monthly", used: used, limit: 100, currency: currency,
+                             resetsAt: now.addingTimeInterval(86_400), role: .cappedBudget),
+            ], fetchedAt: now.addingTimeInterval(offset), deviceName: "test")
+        }
+        var history = UsageHistory()
+        history.recordMeasurement(spend(10, currency: "USD", at: 0), revised: true)
+        history.recordMeasurement(spend(11, currency: "USD", at: 300), revised: true)
+        history.recordMeasurement(spend(12, currency: UsageCredits.creditUnit, at: 600), revised: true)
+        #expect(history.samples[UsageHistory.creditKey(instanceID: "codex", creditID: "monthly")]?.map(\.percent) == [12])
+    }
+
+    /// A Codex workspace budget "monthly" and a 30-day window also called "monthly" are two limits: a matching id is
+    /// no mirror. Only a role says so (or, for older payloads without one, the id still does).
+    @Test func budgetSharingAWindowIDIsStillALimit() {
+        let reset = now.addingTimeInterval(20 * 86_400)
+        var snap = UsageSnapshot(provider: .codex, account: nil, plan: nil, windows: [
+            UsageWindow(id: "monthly", kind: .monthly, title: "Monthly", usedPercent: 40, resetsAt: reset, windowSeconds: 30 * 86_400),
+        ], credits: [
+            UsageCredits(id: "monthly", title: "Monthly credits", used: 300, limit: 1_000, currency: UsageCredits.creditUnit,
+                         resetsAt: reset, role: .cappedBudget),
+        ], fetchedAt: now, deviceName: "test")
+        #expect(UsageHistory.seriesKeys(for: snap) == ["codex/monthly", "codex/credit:monthly"])
+        snap.credits[0].role = nil
+        #expect(UsageHistory.seriesKeys(for: snap) == ["codex/monthly"])
     }
 
     /// Inactive series age out after eight days unless still reported; series still reported stay.
@@ -307,8 +391,8 @@ struct IOSParityTests {
         #expect(nextSecond)
     }
 
-    /// Codex primary and secondary windows without a length both arrive as "session": each keeps its own series, the
-    /// first under the plain key (old files, picks), the second as "session#2". Picks still name the window id.
+    /// Codex primary and secondary windows without a length both arrive as "session": each keeps its own series, keyed
+    /// by position within the group ("session#1of2", "session#2of2"). Picks still name the window id.
     @Test func windowsSharingAnIDNeverShareASeries() {
         func codex(_ primary: Double, _ secondary: Double, at offset: TimeInterval) -> UsageSnapshot {
             let reset = now.addingTimeInterval(4 * 3_600)
@@ -321,9 +405,9 @@ struct IOSParityTests {
         history.recordMeasurement(codex(10, 60, at: 0))
         history.recordMeasurement(codex(12, 61, at: 600))
         let snap = codex(12, 61, at: 600)
-        #expect(UsageHistory.keys(for: snap) == ["codex/session", "codex/session#2"])
-        #expect(history.samples(instanceID: "codex", windowID: "session").map(\.percent) == [10, 12])
-        #expect(history.samples(instanceID: "codex", windowID: "session#2").map(\.percent) == [60, 61])
+        #expect(UsageHistory.keys(for: snap) == ["codex/session#1of2", "codex/session#2of2"])
+        #expect(history.samples(instanceID: "codex", windowID: "session#1of2").map(\.percent) == [10, 12])
+        #expect(history.samples(instanceID: "codex", windowID: "session#2of2").map(\.percent) == [60, 61])
         #expect(history.samples(for: snap.windows[1], in: snap).map(\.percent) == [60, 61])
         #expect(snap.reportedWindowID("session") == "session")
         // Each window forecasts from its own series: 2 vs 1 point in ten minutes.
@@ -331,6 +415,31 @@ struct IOSParityTests {
         let second = history.forecast(for: snap.windows[1], in: snap, now: snap.fetchedAt)
         #expect(abs((first?.ratePerHour ?? 0) - 12) < 0.001)
         #expect(abs((second?.ratePerHour ?? 0) - 6) < 0.001)
+    }
+
+    /// Order is low trust (§5.1): when one of two same-id windows disappears, the other keeps no one's history; two
+    /// windows equal in every field cannot be told apart, so neither gets one.
+    @Test func sameIDWindowsNeverInheritAnotherSeries() {
+        let reset = now.addingTimeInterval(4 * 3_600)
+        func window(_ used: Double) -> UsageWindow {
+            UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: used, resetsAt: reset)
+        }
+        func codex(_ windows: [UsageWindow], at offset: TimeInterval) -> UsageSnapshot {
+            UsageSnapshot(provider: .codex, account: nil, plan: nil, windows: windows,
+                          fetchedAt: now.addingTimeInterval(offset), deviceName: "test")
+        }
+        var history = UsageHistory()
+        history.recordMeasurement(codex([window(10), window(60)], at: 0), revised: true)
+        history.recordMeasurement(codex([window(12), window(61)], at: 600), revised: true)
+        // The primary disappears: the secondary is alone, under the plain key, with no borrowed samples.
+        let alone = codex([window(62)], at: 1_200)
+        history.recordMeasurement(alone, revised: true)
+        #expect(UsageHistory.keys(for: alone) == ["codex/session"])
+        #expect(history.samples(for: alone.windows[0], in: alone).map(\.percent) == [62])
+        // Equal in every field: ambiguous, no series.
+        let twins = codex([window(70), window(70)], at: 1_800)
+        #expect(UsageHistory.key(for: twins.windows[0], in: twins) == "codex/session#ambiguous")
+        #expect(history.samples(for: twins.windows[0], in: twins).isEmpty)
     }
 
     /// The tab bar's minute clock sleeps to the next whole minute.

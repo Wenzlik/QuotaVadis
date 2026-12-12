@@ -41,7 +41,8 @@ public actor HistoryStore {
         case loaded
         /// No file yet and nothing to import: a fresh start.
         case missing
-        /// No file yet; the old store's points were imported (the old file is kept).
+        /// No file yet; the old store exists and is kept for rollback, but its points are not imported: it records no
+        /// login, so no series is unambiguous (§5.3 "otherwise warm up anew"). Only its replay marks carry over.
         case migrated
         /// The file exists but cannot be used. Estimates continue from memory; the next save replaces it.
         case unreadable(String)
@@ -62,6 +63,11 @@ public actor HistoryStore {
         UsageHistory.defaultURL.deletingLastPathComponent().appendingPathComponent("usage-history-v2.json")
     }
 
+    public enum SaveError: Error, Equatable {
+        /// The file on disk was written by a newer format; it is never overwritten.
+        case newerFormat
+    }
+
     public let url: URL
     private var writtenRevision = 0
 
@@ -72,8 +78,9 @@ public actor HistoryStore {
     nonisolated static let encoder = JSONEncoder()     // dates as seconds with fractions: exact instants
     nonisolated static let decoder = JSONDecoder()
 
-    /// Reads the revisioned file; without one, imports the old store's samples and replay marks (§5.3). No risk
-    /// confirmation is imported: the old file never had any.
+    /// Reads the revisioned file. Without one the old store is left in place and nothing of its series is imported:
+    /// it never recorded the login, so its points cannot be matched to an account (§5.3). Its replay marks are kept,
+    /// so a measurement already counted is not taken again. No risk confirmation exists to import.
     public nonisolated static func load(from url: URL = defaultURL, legacyURL: URL? = UsageHistory.defaultURL) -> Loaded {
         let data: Data
         do {
@@ -83,7 +90,8 @@ public actor HistoryStore {
                 return Loaded(file: HistoryFile(revision: 0, history: UsageHistory()), outcome: .missing)
             }
             let legacy = UsageHistory.load(from: legacyURL)
-            return Loaded(file: HistoryFile(revision: 0, history: legacy), outcome: legacy.samples.isEmpty ? .missing : .migrated)
+            return Loaded(file: HistoryFile(revision: 0, history: legacy.replayMarksOnly()),
+                          outcome: legacy.samples.isEmpty ? .missing : .migrated)
         } catch {
             return Loaded(file: HistoryFile(revision: 0, history: UsageHistory()), outcome: .unreadable(error.localizedDescription))
         }
@@ -99,26 +107,34 @@ public actor HistoryStore {
         }
     }
 
-    /// Writes `file` unless its revision is not newer than the last one written here or found on disk.
-    /// Returns whether it was written.
+    /// Writes `file` unless its revision is not newer than the last one written here or found on disk, and never
+    /// over a newer format. Check and write happen under an exclusive lock on a sibling lock file, so two writers
+    /// (two stores, two processes) cannot both pass the check and land out of order. Returns whether it was written.
     @discardableResult
     public func save(_ file: HistoryFile) throws -> Bool {
         guard file.revision > writtenRevision else { return false }
-        if let onDisk = Self.revision(at: url), onDisk >= file.revision {
-            writtenRevision = max(writtenRevision, onDisk)
-            return false
-        }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let lock = open(url.path + ".lock", O_CREAT | O_RDWR, 0o644)
+        guard lock >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(lock) }                       // closing releases the lock
+        guard flock(lock, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        if let onDisk = Self.header(at: url) {
+            if onDisk.format ?? 0 > HistoryFile.currentFormat { throw SaveError.newerFormat }
+            if onDisk.revision >= file.revision {
+                writtenRevision = max(writtenRevision, onDisk.revision)
+                return false
+            }
+        }
         try Self.encoder.encode(file).write(to: url, options: .atomic)
         writtenRevision = file.revision
         return true
     }
 
-    private struct Header: Decodable { var revision: Int }
+    struct Header: Decodable { var revision: Int; var format: Int? }
 
-    /// Revision of the file on disk; nil when there is none or it cannot be read (then it is replaced).
-    nonisolated static func revision(at url: URL) -> Int? {
+    /// Header of the file on disk; nil when there is none or it cannot be read (then it is replaced).
+    nonisolated static func header(at url: URL) -> Header? {
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return (try? decoder.decode(Header.self, from: data))?.revision
+        return try? decoder.decode(Header.self, from: data)
     }
 }
