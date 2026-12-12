@@ -761,6 +761,8 @@ public struct RiskSummaryPanel: View {
     let frame: DisplayFrame
     let placement: RiskSummaryPlacement
     let jump: (LimitID) -> Void
+    /// Every reason in rank order (§3.2 "Detail lists every reason"), each a jump; four by default.
+    @State private var showsAll = false
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
 
@@ -770,7 +772,7 @@ public struct RiskSummaryPanel: View {
 
     public var body: some View {
         if let summary = frame.summary(placement: placement) {
-            let reasons = Self.reasons(frame)
+            let reasons = Self.reasons(frame, limit: showsAll ? .max : 4)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(Self.headline(summary.headline)).font(.caption.weight(.semibold))
@@ -778,8 +780,10 @@ public struct RiskSummaryPanel: View {
                     Text(summary.label).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
                 }
                 ForEach(reasons.shown) { row($0) }
-                if reasons.more > 0 {
-                    Text("+\(reasons.more) more").font(.caption).foregroundStyle(.secondary)
+                if reasons.more > 0 || showsAll {
+                    Button(showsAll ? "Show fewer" : "+\(reasons.more) more") { showsAll.toggle() }
+                        .buttonStyle(.borderless).font(.caption)
+                        .accessibilityLabel(showsAll ? "Show fewer reasons" : "Show \(reasons.more) more reasons")
                 }
             }
             .padding(12)
