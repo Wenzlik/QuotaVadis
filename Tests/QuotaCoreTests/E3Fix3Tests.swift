@@ -151,4 +151,21 @@ struct E3Fix3Tests {
         #expect(LimitPresentation.spendTone(extra(85), entry: entry(nil)) == .muted)     // stale
         #expect(LimitPresentation.spendTone(UsageCredits(id: "od", title: "On-demand", used: 85, limit: nil)) == .muted)
     }
+
+    // #11: a second Claude account's organization never reaches a notification preview, measured or predicted.
+    @Test func previewsOmitTheOrganization() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
+        let titles = ["claude-2": "Claude Code · Acme Secret"]
+        _ = engine.evaluate(snapshots: [snap(10, at: 0, organization: "Acme Secret", instanceID: "claude-2")], titles: titles, now: at(0))
+        let reading = LimitReading(used: 100, measuredAt: at(60), start: nil, reset: at(6 * 3_600), staleAt: at(960))
+        let reached = LimitAssessment(id: LimitID(deviceID: "mac", instanceID: "claude-2", sourceID: "weekly"), provider: .claude,
+                                      title: "Claude Code · Acme Secret · Weekly", sourceKey: "weekly", kind: .window, isBreakdown: false,
+                                      reading: reading, pace: nil, evidence: nil,
+                                      decision: RiskDecision(severity: .reached, reason: nil, cause: nil, state: RiskState()))
+        let due = engine.evaluate(snapshots: [snap(85, at: 60, organization: "Acme Secret", instanceID: "claude-2")], titles: titles,
+                                  frame: AssessmentFrame(limits: [reached], states: [:]), now: at(60))
+        #expect(Set(due.map(\.kind)) == [.threshold, .reached])
+        #expect(due.allSatisfy { !$0.title.contains("Acme") && !$0.body.contains("Acme") })
+        #expect(due.contains { $0.title == "Claude Code: Session at 85%" })
+    }
 }

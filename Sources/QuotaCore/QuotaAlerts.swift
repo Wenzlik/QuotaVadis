@@ -187,15 +187,26 @@ public struct QuotaAlertEngine: Sendable {
         // limit the card already shows.
         if let frame {
             let forecasts = forecastAlerts(frame: frame, instances: current, now: now)
-            guard notifyForecast else { return alerts }
-            // One notification per limit: reached, then likely, then threshold or paid growth; the rest are handled
-            // with it (the growth cooldown is already set).
-            let covered = Set(forecasts.map(\.key))
-            let merged: Set<QuotaAlert.Kind> = [.threshold, .extraUsageUnexpected, .extraUsageAtLimit]
-            alerts.removeAll { merged.contains($0.kind) && covered.contains($0.key) }
-            alerts += forecasts
+            if notifyForecast {
+                // One notification per limit: reached, then likely, then threshold or paid growth; the rest are handled
+                // with it (the growth cooldown is already set).
+                let covered = Set(forecasts.map(\.key))
+                let merged: Set<QuotaAlert.Kind> = [.threshold, .extraUsageUnexpected, .extraUsageAtLimit]
+                alerts.removeAll { merged.contains($0.kind) && covered.contains($0.key) }
+                alerts += forecasts
+            }
         }
-        return alerts
+        return Self.private(alerts, organizations: snapshots.compactMap(\.organization))
+    }
+
+    /// Previews show on a locked screen: no organization name of an account (§3.6 "Omit private account details"), so
+    /// "Claude Code · Acme: Session at 80%" says "Claude Code: Session at 80%".
+    /// ponytail: strips the " · <organization>" the hosts' titles add; a host title in another shape would need its own.
+    static func `private`(_ alerts: [QuotaAlert], organizations: [String]) -> [QuotaAlert] {
+        let marks = organizations.filter { !$0.isEmpty }.map { " · " + $0 }
+        guard !marks.isEmpty else { return alerts }
+        func clean(_ text: String) -> String { marks.reduce(text) { $0.replacingOccurrences(of: $1, with: "") } }
+        return alerts.map { QuotaAlert(kind: $0.kind, key: $0.key, title: clean($0.title), body: clean($0.body)) }
     }
 
     /// The alert key of an assessed limit: a window's "<instance>/<window>", a budget's "<instance>/credit/<id>", so a
