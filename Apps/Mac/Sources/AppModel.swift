@@ -712,8 +712,12 @@ final class AppModel {
             if refreshAgain { refreshAgain = false; Task { await ProviderInteractionContext.$userInitiated.withValue(false) { await refresh() } } }
         }
         for instance in visibleInstances { lastAttempts[instance.id] = .now }
+        // The delay expected to follow this refresh, decided once: every measurement it brings freezes this interval
+        // the first time it is seen, so all writes agree on one deadline per fetchedAt. (The timer is still armed
+        // from a fresh decision at the end, exactly as before.)
+        let upcomingDelay = upcomingRefreshDecision().delay
         let result = await service.refresh(enabled: enabledProviders) { [weak self] id, state in
-            await self?.received(id: id, state: state)
+            await self?.received(id: id, state: state, upcomingDelay: upcomingDelay)
         }
         // History takes each measurement once, at its own time: a cached Claude result or a reused in-flight
         // fetch is a replay and adds nothing; a slow sibling no longer moves anyone's sample time.
@@ -742,18 +746,14 @@ final class AppModel {
         for (key, state) in states where key.hasPrefix("claude-web:") {
             if let org = state.snapshot?.organization, covered.contains(org) { states[key] = nil }
         }
-        // Schedule first, so new measurements freeze the delay that follows them before anything is written.
-        if isAdaptiveRefresh { scheduleRefresh() }
-        for (id, state) in result {
-            guard case .fresh(let snapshot) = state, measurementIntervals[id]?.measuredAt != snapshot.fetchedAt else { continue }
-            measurementIntervals[id] = (snapshot.fetchedAt,
-                                        MeasurementPolicy.effectiveInterval(scheduled: scheduledRefreshDelay, provider: snapshot.provider))
-        }
+        // Web rows held back above are frozen here; everything streamed was frozen on arrival and keeps its value.
+        for (id, state) in result { freezeInterval(id: id, state: state, upcomingDelay: upcomingDelay) }
         measurementIntervals = measurementIntervals.filter { states[$0.key] != nil }
         updateWidgets()
         lastRefresh = .now
         notifyIfNeeded()
         schedulePublish()
+        if isAdaptiveRefresh { scheduleRefresh() }
         if lastCostRefresh.map({ !Calendar.current.isDateInToday($0) || Date.now.timeIntervalSince($0) > costInterval }) ?? true {
             Task { await refreshCosts() }
         }
@@ -764,8 +764,10 @@ final class AppModel {
     /// be the same organization and got removed. Hold web rows back until `refresh()` knows the final set.
     private var pendingWebStates: [String: ProviderState] = [:]
 
-    private func received(id: String, state: ProviderState) {
+    private func received(id: String, state: ProviderState, upcomingDelay: TimeInterval) {
         if id.hasPrefix("claude-web:") { pendingWebStates[id] = state; return }
+        // Freeze before the first write, so the widget file and iCloud never see two deadlines for one fetchedAt.
+        freezeInterval(id: id, state: state, upcomingDelay: upcomingDelay)
         states[id] = state
         updateWidgets()
         schedulePublish()
@@ -1040,15 +1042,29 @@ final class AppModel {
         defaults.set(lastSyncError, forKey: "lastSyncError")
     }
 
+    /// What the next timer would be armed with right now: the policy's adaptive delay, or the fixed interval.
+    private func upcomingRefreshDecision() -> (delay: TimeInterval, reason: AdaptiveRefreshPolicy.Reason?) {
+        guard isAdaptiveRefresh else { return (TimeInterval(refreshIntervalSeconds), nil) }
+        let input = AdaptiveRefreshPolicy.Input(
+            lastPanelOpen: lastPanelOpen,
+            lastCodingActivity: ActivityProbe.lastCodingActivity(),
+            lowPowerOrHot: ProcessInfo.processInfo.isLowPowerModeEnabled || [.serious, .critical].contains(ProcessInfo.processInfo.thermalState))
+        let next = AdaptiveRefreshPolicy.next(input)
+        return (next.delay, next.reason)
+    }
+
+    /// Freezes a new measurement's deadline interval the first time it is seen; a replay (same `fetchedAt`) keeps it.
+    private func freezeInterval(id: String, state: ProviderState, upcomingDelay: TimeInterval) {
+        guard case .fresh(let snapshot) = state, measurementIntervals[id]?.measuredAt != snapshot.fetchedAt else { return }
+        measurementIntervals[id] = (snapshot.fetchedAt,
+                                    MeasurementPolicy.effectiveInterval(scheduled: upcomingDelay, provider: snapshot.provider))
+    }
+
     /// Fixed cadence: repeating timer. Adaptive: one-shot timer re-armed after every tick with the policy's delay.
     private func scheduleRefresh() {
         timer?.invalidate()
         if isAdaptiveRefresh {
-            let input = AdaptiveRefreshPolicy.Input(
-                lastPanelOpen: lastPanelOpen,
-                lastCodingActivity: ActivityProbe.lastCodingActivity(),
-                lowPowerOrHot: ProcessInfo.processInfo.isLowPowerModeEnabled || [.serious, .critical].contains(ProcessInfo.processInfo.thermalState))
-            let (delay, reason) = AdaptiveRefreshPolicy.next(input)
+            let (delay, reason) = upcomingRefreshDecision()
             adaptiveReason = reason
             scheduledRefreshDelay = delay
             nextRefreshAt = .now.addingTimeInterval(delay)
