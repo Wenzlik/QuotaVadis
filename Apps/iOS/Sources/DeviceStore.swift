@@ -197,10 +197,13 @@ final class DeviceStore {
             let fetched = try await withTimeout(seconds: 15) { try await self.cloud.fetchAll() }
             let readWarning = await cloud.lastReadWarning
             // A confirmed empty read clears the cache; a failed one (or one that decoded no record) keeps the last
-            // good devices and says so.
-            let changed = read.apply(fetched: fetched, warning: readWarning)
+            // good devices and says so. The screen takes the new devices only once the cache holds them: a failed
+            // write keeps app, cache and widgets on the old ones, and the next read tries again.
+            var next = read
+            let changed = next.apply(fetched: fetched, warning: readWarning)
+            if next.isConfirmed, changed { try JSONEncoder.iso.encode(fetched).write(to: Self.cacheURL, options: .atomic) }
+            read = next
             guard read.isConfirmed else { return .failed }
-            if changed { try JSONEncoder.iso.encode(fetched).write(to: Self.cacheURL, options: .atomic) }
             if let device = selectedDevice { picks.migrate(device) }
             await recordHistory()
             updateWidgets()
