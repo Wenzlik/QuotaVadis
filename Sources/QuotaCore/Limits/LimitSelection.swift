@@ -29,6 +29,25 @@ public enum LimitSelection {
         UsageHistory.keys(for: snapshot).map { String($0.dropFirst(snapshot.instanceID.count + 1)) }
     }
 
+    /// Each window's title, in snapshot order. Windows sharing an id (Codex primary and secondary without a length, both
+    /// "Session") are told apart as their keys are: by reset ("Session (resets 14:20)"), else by rank ("Session 2").
+    /// No " · " inside, so the limit stays the last part of "<account> · <limit>".
+    public static func windowTitles(_ snapshot: UsageSnapshot) -> [String] {
+        zip(snapshot.windows, windowKeys(snapshot)).map { window, key in
+            guard let rank = rank(key) else { return window.title }
+            if key.contains("#reset"), let reset = window.resetsAt {
+                return "\(window.title) (resets \(reset.resetClockLabel(now: snapshot.fetchedAt)))"
+            }
+            return "\(window.title) \(rank)"
+        }
+    }
+
+    /// The rank in a shared id's key ("session#reset2of2" → 2); nil for a plain id.
+    public static func rank(_ key: String) -> Int? {
+        guard let suffix = key.split(separator: "#", maxSplits: 1).dropFirst().first else { return nil }
+        return Int(suffix.drop { !$0.isNumber }.prefix { $0.isNumber })
+    }
+
     /// `key` among `keys`: itself, or for a plain id saved before its window shared that id ("session") the first
     /// window with it, which is also the one Automatic shows.
     static func resolve(_ key: String, among keys: [String]) -> String? {

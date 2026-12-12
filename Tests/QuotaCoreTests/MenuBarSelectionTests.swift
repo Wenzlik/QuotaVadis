@@ -358,4 +358,28 @@ struct MenuBarSelectionTests {
         #expect(MenuBarPreferences.excluding(["claude/five_hour"], instanceID: "claude", windowKey: "five_hour",
                                              counted: true, windowKeys: ["five_hour", "seven_day"]).isEmpty)
     }
+
+    /// Two windows sharing an id and title read apart everywhere their titles go: the frame (cards, pickers, menu bar,
+    /// VoiceOver), menu bar options and main bar choices. By reset when ranked by it, else by rank.
+    @Test func windowsSharingATitleReadApart() {
+        let snapshot = Self.codexPair
+        let resets = snapshot.windows.map { $0.resetsAt!.resetClockLabel(now: snapshot.fetchedAt) }
+        let titles: [String] = ["Session (resets \(resets[0]))", "Session (resets \(resets[1]))"]
+        #expect(LimitSelection.windowTitles(snapshot) == titles)
+        #expect(Self.frame([(snapshot, "Codex", 1_800)]).limits.map { $0.title } == titles.map { "Codex · \($0)" })
+        #expect(LimitSelection.mainChoices(in: snapshot).map { $0.title } == titles)
+        let context = Self.context([(snapshot, "Codex", 1_800)])
+        let labels = context.options().filter { $0.source.instanceID == "codex" }.map { $0.label }
+        #expect(Set(labels).count == labels.count)
+        #expect(context.reading(.window("codex", windowID: "session#reset2of2"))?
+            .accessibilityLabel(now: Self.now).hasPrefix("Codex · \(titles[1])") == true)
+        // Resets that cannot tell them apart: by rank.
+        var ambiguous = snapshot
+        ambiguous.windows = ambiguous.windows.map { var w = $0; w.resetsAt = nil; return w }
+        #expect(LimitSelection.windowTitles(ambiguous) == ["Session 1", "Session 2"] as [String])
+        // A plain id keeps its title.
+        #expect(LimitSelection.windowTitles(Self.claude) == ["Session", "Weekly"] as [String])
+        #expect(LimitSelection.rank("session#reset2of2") == 2)
+        #expect(LimitSelection.rank("session") == nil)
+    }
 }

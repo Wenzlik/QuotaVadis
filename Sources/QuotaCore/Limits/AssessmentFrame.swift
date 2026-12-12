@@ -128,7 +128,8 @@ public enum AssessmentEngine {
             let snapshot = input.snapshot
             let t = snapshot.fetchedAt
             let alert = snapshot.alertWindows.isEmpty ? snapshot.windows : snapshot.alertWindows
-            for (window, key) in zip(snapshot.windows, UsageHistory.keys(for: snapshot)) {
+            let titles = LimitSelection.windowTitles(snapshot)
+            for (index, (window, key)) in zip(snapshot.windows, UsageHistory.keys(for: snapshot)).enumerated() {
                 let id = LimitID(deviceID: deviceID, instanceID: snapshot.instanceID,
                                  sourceID: String(key.dropFirst(snapshot.instanceID.count + 1)))
                 let isBreakdown = !alert.contains(window)
@@ -145,7 +146,7 @@ public enum AssessmentEngine {
                 states[id] = decision.state
                 // Pace only for a known start, and not in the first five minutes ("Just reset", §4.2).
                 let pace = start.flatMap { t.timeIntervalSince($0) >= 300 ? window.pace(now: t, calendar: calendar) : nil }
-                limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(window.title)",
+                limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(titles[index])",
                                               sourceKey: id.sourceID, kind: .window, isBreakdown: isBreakdown, reading: reading,
                                               pace: pace, evidence: evidence, decision: decision))
             }

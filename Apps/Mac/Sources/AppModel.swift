@@ -647,8 +647,9 @@ final class AppModel {
             guard let snapshot = states[instance.id]?.snapshot else { return [] }
             let windows = snapshot.alertWindows.isEmpty ? snapshot.windows : snapshot.alertWindows
             // Keyed like the limits (`LimitSelection.windowKeys`): windows sharing an id stay two toggles.
-            return zip(LimitSelection.windowKeys(snapshot), snapshot.windows).filter { windows.contains($0.1) }
-                .map { ("\(instance.id)/\($0.0)", instance.id, $0.0, "\(title(for: instance)) · \($0.1.title)") }
+            let titles = LimitSelection.windowTitles(snapshot)
+            return zip(LimitSelection.windowKeys(snapshot), snapshot.windows).enumerated().filter { windows.contains($0.element.1) }
+                .map { ("\(instance.id)/\($0.element.0)", instance.id, $0.element.0, "\(title(for: instance)) · \(titles[$0.offset])") }
         }
     }
 

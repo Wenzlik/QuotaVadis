@@ -316,7 +316,7 @@ extension LimitSelection {
     /// Main bar choices for Settings: every window, then every capped budget, by key and title ("Automatic" is nil).
     public static func mainChoices(in snapshot: UsageSnapshot) -> [(key: String, title: String)] {
         let budgets = Set(Self.budgets(in: snapshot))
-        return zip(windowKeys(snapshot), snapshot.windows).map { ($0, $1.title) }
+        return zip(windowKeys(snapshot), windowTitles(snapshot)).map { ($0, $1) }
             + snapshot.credits.filter { budgets.contains(budgetKey($0.id)) }.map { (budgetKey($0.id), "\($0.title) (budget)") }
     }
 }
