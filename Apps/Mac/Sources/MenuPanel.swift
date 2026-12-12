@@ -11,6 +11,10 @@ struct MenuPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The limit whose estimate explanation is open; a summary jump sets it too.
     @State private var detail: LimitID?
+    /// From five instances (§3.1 "Many providers"): the attention filter and a local Find over account names. A view of
+    /// the list, not a setting: neither is saved, and a summary jump clears them when they hide its target.
+    @State private var attentionOnly = false
+    @State private var query = ""
 
     private var theme: AppTheme { model.resolvedTheme }
     private var isObservatory: Bool { theme == .observatory }
@@ -56,6 +60,9 @@ struct MenuPanel: View {
         let snapshots = model.visibleInstances.compactMap { model.states[$0.id]?.snapshot }
         // A common measurement age only when every reading shares the displayed minute; otherwise one per provider.
         let minutes = Set(snapshots.map { Int($0.fetchedAt.timeIntervalSince1970 / 60) })
+        let many = model.visibleInstances.count >= Self.manyInstances
+        let shown = model.visibleInstances.filter { passesFilters($0, frame: frame, now: now) }
+        let filtering = shown.count < model.visibleInstances.count || (many && (attentionOnly || !query.isEmpty))
         return VStack(alignment: .leading, spacing: 8) {
             if model.showClaudeConnectTip { connectTip }
             if needsClaudeConnect { connectCard }
@@ -63,7 +70,10 @@ struct MenuPanel: View {
                 ContentUnavailableView("Nothing to track on this Mac", systemImage: "flame",
                                        description: Text("Log in to a provider on this Mac, then Refresh."))
             } else {
-                if model.riskSummaryPlacement == .top { riskSummary(display, frame: frame, proxy: proxy) }
+                if model.riskSummaryPlacement == .top { riskSummary(display, frame: frame, filtering: filtering, proxy: proxy) }
+                if many {
+                    listTools(attention: model.visibleInstances.filter { needsAttention($0, frame: frame, now: now) }.count)
+                }
                 HStack(alignment: .firstTextBaseline) {
                     Text("This Mac").font(.caption.weight(.semibold))
                     Spacer()
@@ -72,11 +82,58 @@ struct MenuPanel: View {
                     }
                 }
                 .foregroundStyle(isObservatory ? ObservatoryTheme.secondaryText : .secondary)
-                providerRows(frame, now: now, showsAge: minutes.count > 1)
-                if model.riskSummaryPlacement == .bottom { riskSummary(display, frame: frame, proxy: proxy) }
+                providerRows(shown, frame: frame, now: now, showsAge: minutes.count > 1)
+                if shown.isEmpty {
+                    Text(attentionOnly && query.isEmpty ? "Nothing needs attention." : "No account matches.")
+                        .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 8)
+                }
+                if model.riskSummaryPlacement == .bottom { riskSummary(display, frame: frame, filtering: filtering, proxy: proxy) }
             }
         }
         .padding(12)
+    }
+
+    /// §3.1: Find, the attention filter and Collapse all appear at five instances.
+    static let manyInstances = 5
+
+    /// "[All 6] [Needs attention 2] [Find…] [Collapse all]". Full cards stay the default; nothing is reordered.
+    private func listTools(attention: Int) -> some View {
+        HStack(spacing: 6) {
+            Picker("Show", selection: $attentionOnly) {
+                Text("All \(model.visibleInstances.count)").tag(false)
+                Text("Needs attention \(attention)").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .accessibilityLabel("Show accounts")
+            TextField("Find", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Find an account")
+            Button { model.expanded.removeAll() } label: { Image(systemName: "rectangle.compress.vertical") }
+                .buttonStyle(.borderless)
+                .help("Collapse all")
+                .accessibilityLabel("Collapse all")
+                .disabled(model.expanded.isEmpty)
+        }
+        .controlSize(.small)
+    }
+
+    /// The attention filter (§3.1): watch, reached, likely, failed and stale.
+    private func needsAttention(_ instance: AppModel.Instance, frame: AssessmentFrame, now: Date) -> Bool {
+        let entries = frame.limits.filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: now) }
+        if entries.contains(where: { ($0.severity ?? .uncertain) >= .watch }) { return true }
+        let state = model.states[instance.id] ?? .unavailable
+        if case .failed = state { return true }
+        let status = ProviderSyncStatus(instanceID: instance.id, provider: instance.provider, state: state, lastAttemptAt: nil,
+                                        refreshInterval: model.measurementInterval(for: instance.id))
+        return state.snapshot == nil || status.freshness(now: now) != .fresh
+    }
+
+    /// Below five instances there is nothing to filter. Find matches the account's name only, never private data.
+    private func passesFilters(_ instance: AppModel.Instance, frame: AssessmentFrame, now: Date) -> Bool {
+        guard model.visibleInstances.count >= Self.manyInstances else { return true }
+        let find = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !find.isEmpty, !model.title(for: instance).localizedCaseInsensitiveContains(find) { return false }
+        return !attentionOnly || needsAttention(instance, frame: frame, now: now)
     }
 
     /// Leave room for the menu bar, header and footer on the smallest common display.
@@ -200,8 +257,8 @@ struct MenuPanel: View {
             .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
     }
 
-    private func providerRows(_ frame: AssessmentFrame, now: Date, showsAge: Bool) -> some View {
-        ForEach(model.visibleInstances) { instance in
+    private func providerRows(_ instances: [AppModel.Instance], frame: AssessmentFrame, now: Date, showsAge: Bool) -> some View {
+        ForEach(instances) { instance in
             if model.states[instance.id] == nil, model.isRefreshing {
                 // First read after setup: a spinner, not "sign in and refresh" for the second the fetch takes.
                 loadingCard(instance)
@@ -279,13 +336,22 @@ struct MenuPanel: View {
     }
 
     /// Bottom by default, top or hidden from Settings (§3.2). Hidden = no summary and no badge; inline warnings stay.
-    private func riskSummary(_ display: DisplayFrame, frame: AssessmentFrame, proxy: ScrollViewProxy) -> some View {
-        RiskSummaryPanel(frame: display, placement: model.riskSummaryPlacement) { jump(to: $0, frame: frame, proxy: proxy) }
+    /// It always covers every account; while the list is filtered it says so ("All accounts").
+    private func riskSummary(_ display: DisplayFrame, frame: AssessmentFrame, filtering: Bool, proxy: ScrollViewProxy) -> some View {
+        RiskSummaryPanel(frame: display, placement: model.riskSummaryPlacement, scope: filtering ? "All accounts" : nil) {
+            jump(to: $0, frame: frame, proxy: proxy)
+        }
     }
 
     /// A summary jump (§3.1): reveal the limit if it waits behind "+N more", scroll it into view, open its explanation
     /// (which also moves focus to it). Nothing is reordered.
     private func jump(to id: LimitID, frame: AssessmentFrame, proxy: ScrollViewProxy) {
+        // A filter that hides the target gives way (§3.1).
+        if let instance = model.visibleInstances.first(where: { $0.id == id.instanceID }),
+           !passesFilters(instance, frame: frame, now: .now) {
+            attentionOnly = false
+            query = ""
+        }
         if let snapshot = model.states[id.instanceID]?.snapshot, !model.expanded.contains(id.instanceID) {
             let entries = frame.limits.filter { $0.id.instanceID == id.instanceID }.map { DisplayFrame.Entry($0, at: .now) }
             let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[id.instanceID], expanded: false)

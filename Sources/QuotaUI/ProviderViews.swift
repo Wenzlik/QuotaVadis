@@ -760,14 +760,16 @@ public struct SecondaryGrid: Layout {
 public struct RiskSummaryPanel: View {
     let frame: DisplayFrame
     let placement: RiskSummaryPlacement
+    /// "All accounts" while the panel's list is filtered: the summary still covers everything.
+    let scope: String?
     let jump: (LimitID) -> Void
     /// Every reason in rank order (§3.2 "Detail lists every reason"), each a jump; four by default.
     @State private var showsAll = false
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
 
-    public init(frame: DisplayFrame, placement: RiskSummaryPlacement, jump: @escaping (LimitID) -> Void) {
-        self.frame = frame; self.placement = placement; self.jump = jump
+    public init(frame: DisplayFrame, placement: RiskSummaryPlacement, scope: String? = nil, jump: @escaping (LimitID) -> Void) {
+        self.frame = frame; self.placement = placement; self.scope = scope; self.jump = jump
     }
 
     public var body: some View {
@@ -775,7 +777,8 @@ public struct RiskSummaryPanel: View {
             let reasons = Self.reasons(frame, limit: showsAll ? .max : 4)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(Self.headline(summary.headline)).font(.caption.weight(.semibold))
+                    Text([Self.headline(summary.headline), scope].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption.weight(.semibold))
                     Spacer(minLength: 8)
                     Text(summary.label).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
                 }
