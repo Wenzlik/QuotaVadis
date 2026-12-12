@@ -312,9 +312,18 @@ private struct Payload064: Decodable {
         var instanceID: String; var provider: Provider; var lastAttemptAt: Date?; var lastSuccessAt: Date?; var errorCode: Code?
         var refreshInterval: TimeInterval?
     }
+    /// `CostReport` and its buckets as 0.6.4 synthesizes them: every key required.
+    struct Tokens: Decodable { var input: Int; var output: Int; var cacheRead: Int; var cacheWrite: Int }
+    struct Bucket: Decodable { var id: String; var tokens: Tokens; var costUSD: Double; var requests: Int }
+    struct Cost: Decodable {
+        var provider: Provider; var days: [Bucket]; var byModel: [Bucket]; var byProject: [Bucket]; var generatedAt: Date
+        var timeZoneID: String?; var source: String
+    }
     var schemaVersion: Int
     var deviceID: String
+    var deviceName: String
     var snapshots: [Snapshot]
+    var costs: [Cost]
     var providerStatuses: [Status]?
     var updatedAt: Date
 }
@@ -337,7 +346,9 @@ private struct Payload064: Decodable {
         ProviderSyncStatus(instanceID: "cursor", provider: .cursor, state: .fresh(cursor), lastAttemptAt: t, refreshInterval: 300),
         ProviderSyncStatus(instanceID: "claude", provider: .claude, state: .failed(.signInRequired("Sign in"), last: nil), lastAttemptAt: t),
     ]
-    var payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [cursor], costs: [], providerStatuses: statuses,
+    let cost = CostReport(provider: .cursor, days: [CostBucket(id: "2026-12-12", tokens: TokenCounts(input: 10, output: 2), costUSD: 0.5, requests: 1)],
+                          byModel: [CostBucket(id: "grok", costUSD: 0.5, requests: 1)], byProject: [], generatedAt: t, source: "Cursor usage")
+    var payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [cursor], costs: [cost], providerStatuses: statuses,
                                 updatedAt: t.addingTimeInterval(5))
     let frame = AssessmentEngine.ingest([MeasurementInput(snapshot: cursor, name: "Cursor", failed: false, staleAt: t.addingTimeInterval(900))],
                                         deviceID: "mac", history: UsageHistory(), previous: [:], calendar: AssessmentFixtures.calendar)
@@ -346,7 +357,9 @@ private struct Payload064: Decodable {
     let data = try payload.encoded()
 
     let old = try DevicePayload.decoder.decode(Payload064.self, from: data)
-    #expect(old.schemaVersion == 1 && old.deviceID == "mac")
+    #expect(old.schemaVersion == 1 && old.deviceID == "mac" && old.deviceName == "Mac")
+    #expect(old.costs.count == 1)
+    #expect(old.costs.first?.days.first?.costUSD == 0.5 && old.costs.first?.byModel.first?.id == "grok")
     #expect(old.snapshots.count == 1)
     let windows: [String] = (old.snapshots.first?.windows ?? []).map { $0.id }
     #expect(windows == ["grok-bot", "total"] as [String])
@@ -358,6 +371,7 @@ private struct Payload064: Decodable {
     let new = try DevicePayload.decode(data)
     #expect(new.snapshots == payload.snapshots)
     #expect(new.providerStatuses == payload.providerStatuses)
+    #expect(new.costs == payload.costs)
     let sources: [String] = (new.limitEvidence?.entries ?? []).map { $0.sourceID }
     let published: [String] = (payload.limitEvidence?.entries ?? []).map { $0.sourceID }
     #expect(sources == published)
