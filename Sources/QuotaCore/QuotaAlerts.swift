@@ -44,8 +44,12 @@ public struct QuotaAlertEngine: Sendable {
     public var accounts: [String: String] = [:]
     /// Account, unit and cap per credit line: a change starts a new baseline instead of reporting a jump.
     public var creditFingerprints: [String: String] = [:]
-    /// Keys snoozed until a date (the user's "Snooze 1 hour": mutes the limit across categories).
+    /// Keys snoozed until a date (the user's "Snooze 1 hour": mutes the limit across categories), each prefixed with
+    /// the `snoozeScope` it was snoozed under.
     public var snoozed: [String: Date]
+    /// Whose limits are evaluated, as a prefix of `snoozed` keys: empty on the Mac, "<deviceID>|" on the phone, so a
+    /// limit snoozed for one Mac stays loud for another with the same instance (§3.6 per device). Set by the host.
+    public var snoozeScope = ""
     /// Paid lines in their one-hour growth cooldown. Kept apart from `snoozed`, so a growth alert never mutes the
     /// same budget's cap event.
     public var growthCooldown: [String: Date] = [:]
@@ -69,9 +73,15 @@ public struct QuotaAlertEngine: Sendable {
         self.creditBaseline = creditBaseline
     }
 
+    /// `key` as the notification carried it: `snoozeKey(for:)` of its alert.
     public mutating func snooze(key: String, for interval: TimeInterval = 3600, now: Date = .now) {
         snoozed[key] = now.addingTimeInterval(interval)
     }
+
+    /// The key a notification hands back to `snooze(key:)`: the alert's key under the current scope.
+    public func snoozeKey(for alert: QuotaAlert) -> String { snoozeScope + alert.key }
+
+    func isSnoozed(_ key: String) -> Bool { snoozed[snoozeScope + key] != nil }
 
     /// Starts over from `snapshots` without raising anything: the state another source left (another Mac, an older
     /// build) is dropped, so a limit it had warned about can never come back as a reset or a credit jump. The user's
@@ -133,7 +143,7 @@ public struct QuotaAlertEngine: Sendable {
                 if warned.contains(key), let old = warnedCycles[key], let reset = window.resetsAt {
                     if reset.timeIntervalSince(old) > 120, now >= old.addingTimeInterval(-120) || window.usedPercent < 15 {
                         warned.remove(key); warnedCycles[key] = nil
-                        if !above, notifyOnReset, snoozed[key] == nil {
+                        if !above, notifyOnReset, !isSnoozed(key) {
                             alerts.append(QuotaAlert(kind: .reset, key: key,
                                                      title: "\(title): \(window.title) reset",
                                                      body: "Back to \(100 - LimitPresentation.wholePercent(window.usedPercent))% available."))
@@ -146,7 +156,7 @@ public struct QuotaAlertEngine: Sendable {
                     if !warned.contains(key) {
                         warned.insert(key)
                         warnedCycles[key] = window.resetsAt
-                        if warnAtPercent <= 100, snoozed[key] == nil {
+                        if warnAtPercent <= 100, !isSnoozed(key) {
                             let reset = window.resetsAt.map { " · resets \($0.relativeLabel)" } ?? ""
                             alerts.append(QuotaAlert(kind: .threshold, key: key,
                                                      title: "\(title): \(window.title) at \(LimitPresentation.percent(window.usedPercent))",
@@ -159,7 +169,7 @@ public struct QuotaAlertEngine: Sendable {
                     // correction and keeps the warning. (A reset date here without a saved cycle is a pre-0.7 key first
                     // read below the threshold: cleared as before.)
                     warned.remove(key); warnedCycles[key] = nil
-                    if notifyOnReset, window.usedPercent < 15, snoozed[key] == nil {
+                    if notifyOnReset, window.usedPercent < 15, !isSnoozed(key) {
                         alerts.append(QuotaAlert(kind: .reset, key: key,
                                                  title: "\(title): \(window.title) reset",
                                                  body: "Back to \(100 - LimitPresentation.wholePercent(window.usedPercent))% available."))
@@ -211,7 +221,7 @@ public struct QuotaAlertEngine: Sendable {
             case .reached?:
                 guard !handled("reached") else { continue }
                 mark("reached"); mark("likely")
-                guard snoozed[key] == nil else { continue }
+                guard !isSnoozed(key) else { continue }
                 alerts.append(QuotaAlert(kind: .reached, key: key, title: "\(limit.title): reached",
                                          body: "\(LimitPresentation.percent(limit.used)) used.\(resets)\(measured)"))
             case .likely?:
@@ -219,7 +229,7 @@ public struct QuotaAlertEngine: Sendable {
                       let crossing = entry.crossing, crossing > now,
                       crossing.timeIntervalSince(now) <= Self.forecastHorizon else { continue }
                 mark("likely")
-                guard snoozed[key] == nil else { continue }
+                guard !isSnoozed(key) else { continue }
                 let at = crossing.appFormatted(date: .omitted, time: .shortened)
                 alerts.append(QuotaAlert(kind: .likely, key: key, title: "\(limit.title): likely full",
                                          body: "\(LimitPresentation.percent(limit.used)) used. The estimate puts full usage at \(at).\(resets)\(measured)"))
@@ -258,7 +268,7 @@ public struct QuotaAlertEngine: Sendable {
             // unit where it is known, else the old 0.005 tolerance.
             let tolerance = credit.minorUnit.map { $0 / 2 } ?? 0.005
             guard notifyExtraUsage, let previous, credit.used > previous + tolerance else { continue }
-            guard snoozed[key] == nil, growthCooldown[key] == nil else { continue }
+            guard !isSnoozed(key), growthCooldown[key] == nil else { continue }
             let delta = credit.used - previous
             let amount = { (v: Double) in credit.describe(v) }
             let exhausted = snapshot.alertWindows.filter { $0.usedPercent >= 100 && Self.isCurrent($0, at: now) }

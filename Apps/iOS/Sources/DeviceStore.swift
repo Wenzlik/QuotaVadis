@@ -121,6 +121,8 @@ final class DeviceStore {
         for s in device.snapshots { titles[s.instanceID] = s.displayTitle }
         let now = Date.now
         let frame = AssessmentEngine.companion(device, now: now)
+        // Snoozes are this Mac's: the same limit on another Mac stays loud (§3.6 per device).
+        alerts.snoozeScope = device.deviceID + "|"
         var due: [QuotaAlert] = []
         if CompanionSelection.seedsAlerts(lastAlertedDeviceID: alertedDeviceID, device: device) {
             // Seeding takes every measured limit, stale too, so none of them is announced later.
@@ -141,7 +143,7 @@ final class DeviceStore {
             content.sound = alert.kind == .reset ? nil : .default
             content.threadIdentifier = alert.key.split(separator: "/").first.map(String.init) ?? "quota"
             content.categoryIdentifier = Self.alertCategory
-            content.userInfo = ["key": alert.key]
+            content.userInfo = ["key": alerts.snoozeKey(for: alert)]
             try? await center.add(UNNotificationRequest(identifier: alert.id + "/" + UUID().uuidString, content: content, trigger: nil))
         }
     }

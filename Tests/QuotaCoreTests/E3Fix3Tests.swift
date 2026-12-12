@@ -58,4 +58,22 @@ struct E3Fix3Tests {
         #expect(RiskPolicy.decide(reading(40, at: 0), evidence: nil, previous: back.state).severity == back.severity)
         #expect(RiskPolicy.decide(reading(45, at: 300), evidence: nil, previous: back.state).state.decidedAt == at(300))
     }
+
+    // #4: a snooze on the work Mac does not mute the same limit after switching to the home Mac, and stays for the work Mac.
+    @Test func snoozeBelongsToOneMac() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        engine.snoozeScope = "work|"
+        engine.seed(snapshots: [snap(10, at: 0)], now: at(0))
+        let warned = engine.evaluate(snapshots: [snap(85, at: 60)], now: at(60))
+        #expect(warned.map(\.kind) == [.threshold])
+        engine.snooze(key: engine.snoozeKey(for: warned[0]), now: at(60))
+
+        engine.snoozeScope = "home|"
+        engine.seed(snapshots: [snap(10, at: 120)], now: at(120))
+        #expect(engine.evaluate(snapshots: [snap(90, at: 180)], now: at(180)).map(\.kind) == [.threshold])
+
+        engine.snoozeScope = "work|"
+        engine.seed(snapshots: [snap(10, at: 240)], now: at(240))
+        #expect(engine.evaluate(snapshots: [snap(90, at: 300)], now: at(300)).isEmpty)
+    }
 }
