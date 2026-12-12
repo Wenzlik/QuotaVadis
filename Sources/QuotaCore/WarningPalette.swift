@@ -1,0 +1,50 @@
+import Foundation
+
+/// Warning text colours shared by every theme (Docs/redesign-astra-6.3.md §3.7), as sRGB hex so the contrast can be
+/// checked without a renderer. Text at full opacity, never on a red pill. The same colours fill warning bars, which
+/// only need 3:1. QuotaUI turns them into SwiftUI colours (`warningColor`).
+///
+/// Targets: ≥ 4.5:1 on every surface below, ≥ 7:1 with Increase Contrast. Light danger is the proposal's #B42318; dark
+/// danger is a shade paler than its #FF9B96, which is only 4.51:1 on the darkest popover glass.
+public enum WarningPalette {
+    public enum Role: CaseIterable, Sendable { case danger, watch }
+
+    public struct Variant: Sendable, Hashable {
+        public var light: UInt32
+        public var dark: UInt32
+    }
+
+    public static func text(_ role: Role, increasedContrast: Bool = false) -> Variant {
+        switch (role, increasedContrast) {
+        case (.danger, false): Variant(light: 0xB42318, dark: 0xFFA8A3)
+        case (.watch, false): Variant(light: 0x804000, dark: 0xFFCA80)
+        case (.danger, true): Variant(light: 0x8A1A10, dark: 0xFFD9D6)
+        case (.watch, true): Variant(light: 0x5C2E00, dark: 0xFFE6B8)
+        }
+    }
+
+    /// Light surfaces warning text sits on: white, GoodLimits.ai card and track, the light popover glass composite.
+    public static let lightSurfaces: [UInt32] = [0xFFFFFF, 0xF2F2F2, 0xE6E6E7, 0xE5E5EA]
+    /// Dark surfaces: GoodLimits.ai background and card, the dark popover glass composites, and Observatory's cards,
+    /// which are dark in both appearances (so Observatory always takes the dark variant).
+    public static let darkSurfaces: [UInt32] = [0x09090C, 0x222224, 0x3A3A3C, 0x48484A, 0x383852, 0x24263D]
+
+    /// WCAG contrast `(lighter + 0.05) / (darker + 0.05)` of two sRGB colours.
+    public static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        let la = luminance(a), lb = luminance(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    static func luminance(_ hex: UInt32) -> Double {
+        func channel(_ shift: UInt32) -> Double {
+            let c = Double((hex >> shift) & 0xFF) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+
+    /// (r, g, b) in 0...1.
+    public static func components(_ hex: UInt32) -> (Double, Double, Double) {
+        (Double((hex >> 16) & 0xFF) / 255, Double((hex >> 8) & 0xFF) / 255, Double(hex & 0xFF) / 255)
+    }
+}
