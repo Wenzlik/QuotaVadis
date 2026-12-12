@@ -65,9 +65,13 @@ public struct AssessmentFrame: Sendable, Hashable {
     /// Shown instances whose read failed with nothing cached: no limit to assess, but never "all clear" (§4.5
     /// "provider-only failures").
     public var unreadInstances: [String]
+    /// "<instance>/<source>" of optional sources a snapshot names without a usable reading (a bucket with no value or
+    /// an invalid one): no limit to assess, but counted as unavailable, so a partial reading is never "all clear".
+    public var missingSources: [String]
 
-    public init(limits: [LimitAssessment], states: [LimitID: RiskState], unreadInstances: [String] = []) {
-        self.limits = limits; self.states = states; self.unreadInstances = unreadInstances
+    public init(limits: [LimitAssessment], states: [LimitID: RiskState], unreadInstances: [String] = [],
+                missingSources: [String] = []) {
+        self.limits = limits; self.states = states; self.unreadInstances = unreadInstances; self.missingSources = missingSources
     }
 
     public func display(at now: Date) -> DisplayFrame { DisplayFrame(frame: self, now: now) }
@@ -169,7 +173,18 @@ public enum AssessmentEngine {
                                               evidence: evidence, decision: decision, unit: line.currency, cap: line.limit))
             }
         }
-        return AssessmentFrame(limits: limits, states: states, unreadInstances: unread.sorted())
+        return AssessmentFrame(limits: limits, states: states, unreadInstances: unread.sorted(),
+                               missingSources: missingSources(inputs.map(\.snapshot)))
+    }
+
+    /// Sources marked unavailable or invalid that have no reading of their own in the snapshot (see `missingSources`).
+    public static func missingSources(_ snapshots: [UsageSnapshot]) -> [String] {
+        snapshots.flatMap { snapshot in
+            (snapshot.sourceAvailability ?? [:]).filter { key, value in
+                (value == .unavailable || value == .invalid)
+                    && !snapshot.windows.contains { $0.id == key } && !snapshot.credits.contains { $0.id == key }
+            }.keys.map { "\(snapshot.instanceID)/\($0)" }
+        }.sorted()
     }
 
     /// §4.2 pace of a budget whose cycle start is known, from the fifth minute on (as for windows).
@@ -262,10 +277,13 @@ public struct DisplayFrame: Sendable, Hashable {
     public var unavailable: [Entry]
     /// Instances whose read failed with nothing cached, counted as unavailable.
     public var unreadInstances: [String]
+    /// Optional sources without a reading (`AssessmentFrame.missingSources`), counted as unavailable.
+    public var missingSources: [String]
 
     init(frame: AssessmentFrame, now: Date) {
         self.now = now
         unreadInstances = frame.unreadInstances
+        missingSources = frame.missingSources
         var live: [Entry] = [], paused: [Entry] = []
         for limit in frame.limits {
             let entry = Entry(limit, at: now)
@@ -329,7 +347,7 @@ public struct DisplayFrame: Sendable, Hashable {
             case .uncertain?, nil: c.uncertain += 1
             }
         }
-        c.unavailable = unavailable.count + unreadInstances.count
+        c.unavailable = unavailable.count + unreadInstances.count + missingSources.count
         return c
     }
 

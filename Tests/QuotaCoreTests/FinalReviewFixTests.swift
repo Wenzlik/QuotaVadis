@@ -32,4 +32,18 @@ struct FinalReviewFixTests {
         #expect(frame.limits.first?.pace == nil)
         _ = frame.limits.map { LimitPresentation(DisplayFrame.Entry($0, at: at(3_600)), now: at(3_600)) }
     }
+
+    /// 8: a source named without a reading counts as unknown, so the summary is never "all clear".
+    @Test func missingSourceIsNeverAllClear() {
+        var s = snap(10, at: 3_600)
+        s.sourceAvailability = ["g-none": .unavailable]
+        let frame = AssessmentEngine.ingest([input(s)], deviceID: "mac", history: UsageHistory(), previous: [:])
+        #expect(frame.missingSources == ["claude/g-none"])
+        let display = frame.display(at: at(3_600))
+        #expect(!display.allClear)
+        #expect(display.counts.unavailable == 1)
+        // A flagged source that still has its own (paused) reading is counted once, as that limit.
+        s.sourceAvailability = ["session": .invalid]
+        #expect(AssessmentEngine.missingSources([s]).isEmpty)
+    }
 }

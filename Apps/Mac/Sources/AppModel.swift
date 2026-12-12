@@ -611,6 +611,7 @@ final class AppModel {
         frame.limits.removeAll { !current.contains($0.id.instanceID) }
         frame.limits += legacyFrame(behind, unread: [], now: now).limits
         frame.unreadInstances = inputs.unread.sorted()
+        frame.missingSources = AssessmentEngine.missingSources(inputs.measured.map(\.snapshot))
         return frame
     }
 
