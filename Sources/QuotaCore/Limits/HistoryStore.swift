@@ -75,8 +75,10 @@ public actor HistoryStore {
         self.url = url
     }
 
-    nonisolated static let encoder = JSONEncoder()     // dates as seconds with fractions: exact instants
-    nonisolated static let decoder = JSONDecoder()
+    // A fresh coder per call: nothing shared between stores, tasks or processes. Default date strategy: seconds with
+    // fractions, so exact instants.
+    nonisolated static var encoder: JSONEncoder { JSONEncoder() }
+    nonisolated static var decoder: JSONDecoder { JSONDecoder() }
 
     /// Reads the revisioned file. Without one the old store is left in place and nothing of its series is imported:
     /// it never recorded the login, so its points cannot be matched to an account (§5.3). Its replay marks are kept,
