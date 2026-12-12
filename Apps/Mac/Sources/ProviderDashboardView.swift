@@ -33,8 +33,9 @@ struct ProviderDashboardView: View {
     private func content(_ instance: AppModel.Instance) -> some View {
         let state = model.states[instance.id] ?? .unavailable
         let snapshot = state.snapshot
-        // Local logs are not split per organization, so only the primary instance carries a cost report.
-        let isPrimary = instance.id == instance.provider.rawValue
+        // Local logs are not split per organization, so only the provider's first shown instance carries the cost
+        // report: "claude", or with claude.ai only, its first "claude-web:<org>".
+        let isPrimary = model.visibleInstances.first { $0.provider == instance.provider }?.id == instance.id
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
