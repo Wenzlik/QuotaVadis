@@ -62,9 +62,9 @@ private func cursorFixture() throws -> CursorUsageSummary {
     #expect(failed.reportedWindowID("grok-bot") == nil)
 }
 
-/// Characterization: alerts do not read `role` yet, so growth of Cursor's included dollars still raises the paid
-/// extra-usage alert (Docs/redesign-astra-6.3.md §2.2). Phase D3 gates growth alerts on `.cappedBudget`/`.paidMeter`.
-@Test func includedMirrorStillEntersGrowthAlertsToday() throws {
+/// Phase D3 gates growth alerts on `.cappedBudget`/`.paidMeter` (Docs/redesign-astra-6.3.md §3.6): growth of Cursor's
+/// included dollars no longer raises the paid extra-usage alert.
+@Test func includedMirrorNeverEntersGrowthAlerts() throws {
     let r = try cursorFixture()
     let before = CursorUsageFetcher.snapshot(from: r, bot: nil, account: nil)
     var after = before
@@ -73,8 +73,7 @@ private func cursorFixture() throws -> CursorUsageSummary {
     var engine = QuotaAlertEngine(warnAtPercent: 90, notifyOnReset: false)
     _ = engine.evaluate(snapshots: [before])
     let alerts = engine.evaluate(snapshots: [after])
-    #expect(alerts.map(\.kind) == [.extraUsageUnexpected])
-    #expect(alerts.first?.key == "cursor/credit/plan")
+    #expect(alerts.isEmpty)
 }
 
 @Test func unlimitedAndBalanceOnlyCodexStillValidate() throws {

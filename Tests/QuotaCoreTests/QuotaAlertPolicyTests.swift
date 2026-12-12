@@ -1,0 +1,224 @@
+import Foundation
+import Testing
+@testable import QuotaCore
+
+/// Phase D3 · events (Docs/redesign-astra-6.3.md §3.6, Decisions 6): one event per threshold and cycle, reset only on a
+/// new cycle, paid-only growth, snooze across a restart, the opt-in forecast category with its two-hour horizon and
+/// coalescing, delivery off, a device switch and repeated payloads. Fixed clock; `now` is always the measurement time.
+struct QuotaAlertPolicyTests {
+    private let t0 = AssessmentFixtures.date(2026, 12, 13, 0, 0)
+    private var reset: Date { t0.addingTimeInterval(6 * 3_600) }
+
+    private func at(_ offset: TimeInterval) -> Date { t0.addingTimeInterval(offset) }
+
+    private func snap(_ used: Double, at offset: TimeInterval, reset: Date? = nil, credits: [UsageCredits] = [],
+                      account: String = "a") -> UsageSnapshot {
+        UsageSnapshot(provider: .claude, account: account, plan: nil,
+                      windows: [UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: used,
+                                            resetsAt: reset ?? self.reset)],
+                      credits: credits, fetchedAt: at(offset))
+    }
+
+    /// One assessed limit with a fixed decision, as a host's frame would carry it.
+    private func frame(_ used: Double, at offset: TimeInterval, severity: Severity?, crossingIn: TimeInterval? = nil,
+                       kind: LimitAssessment.Kind = .window, source: String = "session", staleAt: Date? = nil,
+                       local: Bool = false) -> AssessmentFrame {
+        let t = at(offset)
+        var state = RiskState()
+        state.severity = severity
+        var evidence = crossingIn.map { AssessmentTestKit.evidence(crossing: t.addingTimeInterval($0)) }
+        evidence?.isLocal = local
+        let reading = LimitReading(used: used, measuredAt: t, start: nil, reset: reset, staleAt: staleAt ?? .distantFuture)
+        let limit = LimitAssessment(id: LimitID(deviceID: "mac", instanceID: "claude", sourceID: source), provider: .claude,
+                                    title: "Claude Code · Session", sourceKey: source, kind: kind, isBreakdown: false,
+                                    reading: reading, pace: nil, evidence: evidence,
+                                    decision: RiskDecision(severity: severity, reason: nil, cause: nil, state: state))
+        return AssessmentFrame(limits: [limit], states: [:])
+    }
+
+    private func kinds(_ alerts: [QuotaAlert]) -> [QuotaAlert.Kind] { alerts.map { $0.kind } }
+
+    // MARK: Measured
+
+    @Test func oneEventPerThresholdAndCycle() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        #expect(engine.evaluate(snapshots: [snap(50, at: 0)], now: at(0)).isEmpty)
+        #expect(kinds(engine.evaluate(snapshots: [snap(85, at: 600)], now: at(600))) == [QuotaAlert.Kind.threshold])
+        // A dip below and back is a correction in the same cycle: nothing again, no reset.
+        #expect(engine.evaluate(snapshots: [snap(78, at: 1_200)], now: at(1_200)).isEmpty)
+        #expect(engine.evaluate(snapshots: [snap(86, at: 1_800)], now: at(1_800)).isEmpty)
+        #expect(engine.warned.contains("claude/session"))
+        // The next cycle already above: warned once more, and no reset claimed.
+        let next = engine.evaluate(snapshots: [snap(85, at: 6 * 3_600 + 60, reset: reset.addingTimeInterval(18_000))],
+                                   now: at(6 * 3_600 + 60))
+        #expect(kinds(next) == [QuotaAlert.Kind.threshold])
+    }
+
+    @Test func resetIsConfirmedOnlyByANewCycle() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        _ = engine.evaluate(snapshots: [snap(90, at: 0)], now: at(0))
+        // The countdown reaching zero with the old cycle still reported, then a correction: no reset.
+        #expect(engine.evaluate(snapshots: [snap(90, at: 6 * 3_600 + 60)], now: at(6 * 3_600 + 60)).isEmpty)
+        #expect(engine.evaluate(snapshots: [snap(40, at: 6 * 3_600 + 120)], now: at(6 * 3_600 + 120)).isEmpty)
+        // A new cycle with fresh usage confirms it.
+        let fresh = engine.evaluate(snapshots: [snap(3, at: 6 * 3_600 + 300, reset: reset.addingTimeInterval(18_000))],
+                                    now: at(6 * 3_600 + 300))
+        #expect(kinds(fresh) == [QuotaAlert.Kind.reset])
+        #expect(!engine.warned.contains("claude/session"))
+
+        // A reset that slides later while usage stays high, before the old one passed, is no new cycle.
+        var sliding = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        _ = sliding.evaluate(snapshots: [snap(90, at: 0)], now: at(0))
+        #expect(sliding.evaluate(snapshots: [snap(88, at: 600, reset: reset.addingTimeInterval(600))], now: at(600)).isEmpty)
+        // An early reset (usage near empty, later reset) is one, even before the old reset.
+        let early = sliding.evaluate(snapshots: [snap(2, at: 1_200, reset: reset.addingTimeInterval(3_600))], now: at(1_200))
+        #expect(kinds(early) == [QuotaAlert.Kind.reset])
+    }
+
+    @Test func repeatedAndOlderPayloadsDoNotRaiseAgain() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        let extra = { (used: Double) in [UsageCredits(id: "extra", title: "Extra usage", used: used, limit: 20, role: .cappedBudget)] }
+        let current = snap(90, at: 600, credits: extra(2))
+        _ = engine.evaluate(snapshots: [snap(50, at: 0, credits: extra(1))], now: at(0))
+        #expect(kinds(engine.evaluate(snapshots: [current], now: at(600))).sorted { $0.rawValue < $1.rawValue }
+                == [QuotaAlert.Kind.extraUsageUnexpected, .threshold])
+        // The same payload again, then an older one replayed: nothing, and the state stays.
+        #expect(engine.evaluate(snapshots: [current], now: at(4_300)).isEmpty)
+        #expect(engine.evaluate(snapshots: [snap(5, at: 0, credits: extra(1))], now: at(4_400)).isEmpty)
+        #expect(engine.warned.contains("claude/session"))
+        #expect(engine.creditBaseline["claude/credit/extra"] == 2)
+    }
+
+    @Test func growthAlertsReadOnlyPaidSpend() {
+        var engine = QuotaAlertEngine(warnAtPercent: 101, notifyOnReset: false)
+        func credits(_ used: Double, cap: Double? = 20) -> [UsageCredits] {
+            [UsageCredits(id: "plan", title: "Included", used: used, limit: 20, role: .includedMirror),
+             UsageCredits(id: "balance", title: "Credits", used: used, limit: nil, role: .balance),
+             UsageCredits(id: "extra", title: "On-demand", used: used, limit: cap, role: .cappedBudget)]
+        }
+        _ = engine.evaluate(snapshots: [snap(10, at: 0, credits: credits(1))], now: at(0))
+        let grown = engine.evaluate(snapshots: [snap(10, at: 600, credits: credits(1.4))], now: at(600))
+        // Only the paid line; the included mirror and the balance never raise a paid alert.
+        #expect(grown.map { $0.key } == ["claude/credit/extra"])
+        #expect(grown.first?.body.contains("Fable") == false)
+        #expect(engine.creditBaseline["claude/credit/plan"] == nil)
+        // A new cap is a new baseline, not a jump; so is another account.
+        engine.snoozed = [:]
+        #expect(engine.evaluate(snapshots: [snap(10, at: 1_200, credits: credits(9, cap: 50))], now: at(1_200)).isEmpty)
+        #expect(engine.evaluate(snapshots: [snap(10, at: 1_800, credits: credits(12, cap: 50), account: "b")], now: at(1_800)).isEmpty)
+        // A growth within the tolerance of 0.005 is no growth.
+        #expect(engine.evaluate(snapshots: [snap(10, at: 2_400, credits: credits(12.004, cap: 50), account: "b")], now: at(2_400)).isEmpty)
+    }
+
+    @Test func snoozeAndStateSurviveARestart() throws {
+        let suite = "QuotaAlertPolicyTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
+        _ = engine.evaluate(snapshots: [snap(50, at: 0)], now: at(0))
+        engine.snooze(key: "claude/session", now: at(0))
+        engine.save(to: defaults)
+
+        var restarted = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
+        restarted.restore(from: defaults)
+        #expect(restarted.snoozed["claude/session"] == at(3_600))
+        // Muted across categories: neither the threshold nor a prediction for this limit.
+        let muted = restarted.evaluate(snapshots: [snap(85, at: 600)],
+                                       frame: frame(85, at: 600, severity: .likely, crossingIn: 1_800), now: at(600))
+        #expect(muted.isEmpty)
+        // After expiry the next reading is reassessed, but the muted events are not replayed.
+        #expect(restarted.evaluate(snapshots: [snap(86, at: 3_900)],
+                                   frame: frame(86, at: 3_900, severity: .likely, crossingIn: 1_200), now: at(3_900)).isEmpty)
+
+        // Pre-0.7 keys are read when there is no saved state yet.
+        let legacy = "QuotaAlertPolicyTests.legacy.\(UUID().uuidString)"
+        let old = try #require(UserDefaults(suiteName: legacy))
+        defer { old.removePersistentDomain(forName: legacy) }
+        old.set(["claude/session"], forKey: "warnedKeys")
+        old.set(["claude/credit/extra": 3.0], forKey: "creditBaseline")
+        var migrated = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        migrated.restore(from: old)
+        #expect(migrated.warned == ["claude/session"])
+        #expect(migrated.creditBaseline["claude/credit/extra"] == 3)
+    }
+
+    // MARK: Forecast category
+
+    @Test func predictionsNeedOptInConfirmationAndTheHorizon() {
+        // Off by default: a confirmed likely limit raises nothing.
+        var off = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        #expect(off.evaluate(snapshots: [snap(60, at: 0)], frame: frame(60, at: 0, severity: .likely, crossingIn: 1_800),
+                             now: at(0)).isEmpty)
+
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
+        // Unconfirmed (Watch · checking), stale, or a phone-local estimate: never.
+        #expect(engine.evaluate(snapshots: [snap(60, at: 0)], frame: frame(60, at: 0, severity: .watch, crossingIn: 1_800),
+                                now: at(0)).isEmpty)
+        #expect(engine.evaluate(snapshots: [snap(60, at: 300)],
+                                frame: frame(60, at: 300, severity: .likely, crossingIn: 1_800, staleAt: at(300)),
+                                now: at(300)).isEmpty)
+        #expect(engine.evaluate(snapshots: [snap(60, at: 600)],
+                                frame: frame(60, at: 600, severity: .likely, crossingIn: 1_800, local: true), now: at(600)).isEmpty)
+        // Confirmed but full more than two hours ahead: rechecked on the next measurement.
+        #expect(engine.evaluate(snapshots: [snap(60, at: 900)],
+                                frame: frame(60, at: 900, severity: .likely, crossingIn: 3 * 3_600), now: at(900)).isEmpty)
+        let likely = engine.evaluate(snapshots: [snap(65, at: 1_200)],
+                                     frame: frame(65, at: 1_200, severity: .likely, crossingIn: 90 * 60), now: at(1_200))
+        #expect(kinds(likely) == [QuotaAlert.Kind.likely])
+        #expect(likely.first?.key == "claude/session")
+        // Once per cycle.
+        #expect(engine.evaluate(snapshots: [snap(70, at: 1_500)],
+                                frame: frame(70, at: 1_500, severity: .likely, crossingIn: 60 * 60), now: at(1_500)).isEmpty)
+    }
+
+    @Test func simultaneousEventsCoalesceByPriority() {
+        // Reached and the threshold in one refresh: reached only, the threshold handled with it.
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
+        let reached = engine.evaluate(snapshots: [snap(100, at: 0)], frame: frame(100, at: 0, severity: .reached), now: at(0))
+        #expect(kinds(reached) == [QuotaAlert.Kind.reached])
+        #expect(engine.warned.contains("claude/session"))
+        #expect(engine.evaluate(snapshots: [snap(100, at: 300)], frame: frame(100, at: 300, severity: .reached),
+                                now: at(300)).isEmpty)
+
+        // Likely and the threshold together: likely only.
+        var other = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
+        let likely = other.evaluate(snapshots: [snap(85, at: 0)], frame: frame(85, at: 0, severity: .likely, crossingIn: 1_800),
+                                    now: at(0))
+        #expect(kinds(likely) == [QuotaAlert.Kind.likely])
+
+        // A reached budget uses the credit line's key, so its snooze is shared with growth alerts.
+        var budget = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
+        let cap = budget.evaluate(snapshots: [snap(10, at: 0)],
+                                  frame: frame(100, at: 0, severity: .reached, kind: .budget, source: "credit:extra"), now: at(0))
+        #expect(cap.map { $0.key } == ["claude/credit/extra"])
+    }
+
+    // MARK: Hosts
+
+    @Test func evaluatingWhileOffNeverReplaysLater() {
+        // The hosts evaluate with delivery off and drop the result; turning delivery on sends only what is new.
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        _ = engine.evaluate(snapshots: [snap(90, at: 0)], now: at(0))
+        #expect(engine.evaluate(snapshots: [snap(92, at: 600)], now: at(600)).isEmpty)
+        // "Never": no threshold and no reset, whatever the reading.
+        var never = QuotaAlertEngine(warnAtPercent: 101, notifyOnReset: true)
+        #expect(never.evaluate(snapshots: [snap(100, at: 0)], now: at(0)).isEmpty)
+        #expect(never.evaluate(snapshots: [snap(2, at: 6 * 3_600 + 60, reset: reset.addingTimeInterval(18_000))],
+                               now: at(6 * 3_600 + 60)).isEmpty)
+    }
+
+    @Test func aDeviceSwitchSeedsInsteadOfAnnouncing() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
+        _ = engine.evaluate(snapshots: [snap(95, at: 0)], now: at(0))
+        // The next Mac's first reading is seeded: its warned limit, its likely one and its credit are not announced.
+        let extra = [UsageCredits(id: "extra", title: "Extra usage", used: 30, limit: nil, role: .paidMeter)]
+        engine.seed(snapshots: [snap(90, at: 300, credits: extra)],
+                    frame: frame(90, at: 300, severity: .likely, crossingIn: 1_800), now: at(300))
+        #expect(engine.notifyForecast)
+        #expect(engine.evaluate(snapshots: [snap(91, at: 600, credits: extra)],
+                                frame: frame(91, at: 600, severity: .likely, crossingIn: 1_500), now: at(600)).isEmpty)
+        // A measurement older than the seed (the old Mac's) is not evaluated.
+        #expect(engine.evaluate(snapshots: [snap(5, at: 0)], now: at(700)).isEmpty)
+    }
+}
