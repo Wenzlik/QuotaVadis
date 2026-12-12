@@ -47,6 +47,10 @@ public struct LimitAssessment: Sendable, Hashable, Identifiable {
     public var evidence: Evidence?
     public var decision: RiskDecision
 
+    /// A budget's currency and cap (§4.7 unit/cap fingerprint); nil for a window.
+    public var unit: String?
+    public var cap: Double?
+
     public var used: Double { reading.used }
 }
 
@@ -56,9 +60,12 @@ public struct AssessmentFrame: Sendable, Hashable {
     public var limits: [LimitAssessment]
     /// Next risk state per limit; the caller commits it once.
     public var states: [LimitID: RiskState]
+    /// Shown instances whose read failed with nothing cached: no limit to assess, but never "all clear" (§4.5
+    /// "provider-only failures").
+    public var unreadInstances: [String]
 
-    public init(limits: [LimitAssessment], states: [LimitID: RiskState]) {
-        self.limits = limits; self.states = states
+    public init(limits: [LimitAssessment], states: [LimitID: RiskState], unreadInstances: [String] = []) {
+        self.limits = limits; self.states = states; self.unreadInstances = unreadInstances
     }
 
     public func display(at now: Date) -> DisplayFrame { DisplayFrame(frame: self, now: now) }
@@ -81,7 +88,8 @@ public struct MeasurementInput: Sendable {
 /// Builds frames from measurements (§5.1 `ingest`). Pure: the history, previous states and calendar come in, the
 /// frame and the states to persist come out.
 public enum AssessmentEngine {
-    public static func ingest(_ inputs: [MeasurementInput], deviceID: String, history: UsageHistory,
+    /// `unread`: shown instances whose read failed without any cached snapshot.
+    public static func ingest(_ inputs: [MeasurementInput], unread: [String] = [], deviceID: String, history: UsageHistory,
                               previous: [LimitID: RiskState], policy: ForecastPolicy = .current,
                               calendar: Calendar = .current) -> AssessmentFrame {
         var limits: [LimitAssessment] = []
@@ -94,36 +102,50 @@ public enum AssessmentEngine {
                 let id = LimitID(deviceID: deviceID, instanceID: snapshot.instanceID,
                                  sourceID: String(key.dropFirst(snapshot.instanceID.count + 1)))
                 let isBreakdown = !alert.contains(window)
-                let reading = LimitReading(used: window.usedPercent, measuredAt: t, start: window.windowStart(calendar: calendar),
-                                           reset: window.resetsAt, staleAt: input.staleAt, failed: input.failed, isCap: true)
+                var rate = RateInput(window: window, measuredAt: t, staleAt: input.staleAt, calendar: calendar)
+                rate.brokenAt = history.unexplainedBreak(for: key)
+                // A start inferred for a window of unknown length is no start: no pace, no length-based rule (§4.1.1).
+                let start = rate.origin == .unknown ? nil : rate.start
+                let reading = LimitReading(used: window.usedPercent, measuredAt: t, start: start, reset: window.resetsAt,
+                                           staleAt: input.staleAt, failed: input.failed, isCap: true,
+                                           cycleIdentity: Self.identity(account: snapshot.account))
                 // No estimate from a failed read or a stale one, however recent its cached data (§4.1.3).
                 let evidence = input.failed || t >= input.staleAt ? nil
-                    : RateEstimator.evidence(for: RateInput(window: window, measuredAt: t, staleAt: input.staleAt, calendar: calendar),
-                                             history: history.samples[key] ?? [], policy: policy)
+                    : RateEstimator.evidence(for: rate, history: history.samples[key] ?? [], policy: policy)
                 let decision = RiskPolicy.decide(reading, evidence: evidence, previous: previous[id], policy: policy)
                 states[id] = decision.state
+                // Pace only for a known start, and not in the first five minutes ("Just reset", §4.2).
+                let pace = start.flatMap { t.timeIntervalSince($0) >= 300 ? window.pace(now: t, calendar: calendar) : nil }
                 limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(window.title)",
                                               sourceKey: window.id, kind: .window, isBreakdown: isBreakdown, reading: reading,
-                                              pace: window.pace(now: t, calendar: calendar), evidence: evidence, decision: decision))
+                                              pace: pace, evidence: evidence, decision: decision))
             }
             for (line, percent) in UsageHistory.creditSeries(of: snapshot) where line.role == nil || line.role == .cappedBudget {
                 let cycle = Self.cycle(of: line, in: snapshot, calendar: calendar)
                 let id = LimitID(deviceID: deviceID, instanceID: snapshot.instanceID, sourceID: "credit:\(line.id)")
                 let reading = LimitReading(used: percent, measuredAt: t, start: cycle?.start, reset: line.resetsAt, staleAt: input.staleAt,
-                                           failed: input.failed, isCap: true)
+                                           failed: input.failed, isCap: true,
+                                           cycleIdentity: Self.identity(account: snapshot.account, cap: line.limit, unit: line.currency))
                 let key = UsageHistory.creditKey(instanceID: snapshot.instanceID, creditID: line.id)
                 let evidence = input.failed || t >= input.staleAt ? nil
                     : RateInput(credits: line, measuredAt: t, start: cycle?.start, origin: cycle?.origin ?? .unknown, staleAt: input.staleAt).flatMap {
-                        RateEstimator.evidence(for: $0, history: history.samples[key] ?? [], policy: policy)
+                        var rate = $0
+                        rate.brokenAt = history.unexplainedBreak(for: key)
+                        return RateEstimator.evidence(for: rate, history: history.samples[key] ?? [], policy: policy)
                     }
                 let decision = RiskPolicy.decide(reading, evidence: evidence, previous: previous[id], policy: policy)
                 states[id] = decision.state
                 limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(line.title)",
                                               sourceKey: line.id, kind: .budget, isBreakdown: false, reading: reading,
-                                              pace: nil, evidence: evidence, decision: decision))
+                                              pace: nil, evidence: evidence, decision: decision, unit: line.currency, cap: line.limit))
             }
         }
-        return AssessmentFrame(limits: limits, states: states)
+        return AssessmentFrame(limits: limits, states: states, unreadInstances: unread.sorted())
+    }
+
+    /// Login, cap and unit of a cycle, for `LimitReading.cycleIdentity`.
+    static func identity(account: String?, cap: Double? = nil, unit: String? = nil) -> String {
+        [account ?? "-", cap.map { "\($0)" } ?? "-", unit ?? "-"].joined(separator: "|")
     }
 
     /// A budget's cycle start: the start of a window in the same snapshot that resets with it (within 1 s), e.g.
@@ -135,7 +157,7 @@ public enum AssessmentEngine {
         for window in snapshot.windows {
             guard let windowReset = window.resetsAt, abs(windowReset.timeIntervalSince(reset)) <= 1 else { continue }
             let input = RateInput(window: window, measuredAt: snapshot.fetchedAt, calendar: calendar)
-            if let start = input.start { return (start, input.origin) }
+            if input.origin != .unknown, let start = input.start { return (start, input.origin) }
         }
         return nil
     }
@@ -169,9 +191,12 @@ public struct DisplayFrame: Sendable, Hashable {
     public var ranked: [Entry]
     /// Failed, stale or past reset, by identity.
     public var unavailable: [Entry]
+    /// Instances whose read failed with nothing cached, counted as unavailable.
+    public var unreadInstances: [String]
 
     init(frame: AssessmentFrame, now: Date) {
         self.now = now
+        unreadInstances = frame.unreadInstances
         var live: [Entry] = [], paused: [Entry] = []
         for limit in frame.limits {
             let estimate = limit.evidence?.estimate
@@ -239,7 +264,7 @@ public struct DisplayFrame: Sendable, Hashable {
             case .uncertain?, nil: c.uncertain += 1
             }
         }
-        c.unavailable = unavailable.count
+        c.unavailable = unavailable.count + unreadInstances.count
         return c
     }
 
@@ -253,7 +278,7 @@ public struct DisplayFrame: Sendable, Hashable {
     }
 
     public var headline: Headline? {
-        guard let top = ranked.first else { return unavailable.isEmpty ? nil : .checkReadings }
+        guard let top = ranked.first else { return counts.unavailable == 0 ? nil : .checkReadings }
         switch top.severity {
         case .reached?, .likely?: return .mostAtRisk
         case .watch?: return .watch

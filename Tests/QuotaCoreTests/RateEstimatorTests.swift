@@ -167,6 +167,30 @@ struct RateEstimatorTests {
         #expect(e.estimate == nil)
     }
 
+    /// The same through the production path: the history truncates at the drop, yet records the break, so the
+    /// estimator still withholds the start-based average (legacy and revised acceptance alike).
+    @Test func unexplainedBreakSurvivesTheHistoryPath() throws {
+        let t = F.grokMeasured
+        func snap(_ used: Double, at offset: TimeInterval) -> UsageSnapshot {
+            UsageSnapshot(provider: .cursor, account: nil, plan: nil, windows: [F.grokWindow(used: used)],
+                          fetchedAt: t.addingTimeInterval(offset), deviceName: "test")
+        }
+        for revised in [false, true] {
+            var history = UsageHistory()
+            history.recordMeasurement(snap(40, at: -1_200), revised: revised)
+            history.recordMeasurement(snap(30, at: -600), revised: revised)
+            let current = snap(30.5, at: 0)
+            history.recordMeasurement(current, revised: revised)
+            #expect(history.samples(instanceID: "cursor", windowID: "grok-bot").map(\.percent) == [30, 30.5])
+            let frame = AssessmentEngine.ingest([MeasurementInput(snapshot: current, name: "Cursor", failed: false,
+                                                                  staleAt: t.addingTimeInterval(900))],
+                                                deviceID: "mac", history: history, previous: [:], calendar: F.calendar)
+            let e = try #require(frame.limits.first?.evidence)
+            #expect(e.baselinePerHour == nil, "revised: \(revised)")
+            #expect(e.estimate == nil, "revised: \(revised)")
+        }
+    }
+
     // MARK: Units and calendars
 
     /// $12 of a $20 cap halfway through a known 30-day cycle: 60%, baseline demand $24, budget reached on day 25.
@@ -241,8 +265,19 @@ struct RateEstimatorTests {
                 }
             }
         }
-        for bad in [-1, Double.nan, .infinity] {
+        for bad in [-1, Double.nan, .infinity, .greatestFiniteMagnitude] {
             #expect(RateEstimator.evidence(window: F.grokWindow(used: bad), samples: [], measuredAt: t) == nil)
         }
+        // Finite but huge: rejected rather than overflowing the baseline (u / a) to infinity 15 min into a window.
+        let young = UsageWindow(id: "s", kind: .session, title: "Session", usedPercent: .greatestFiniteMagnitude,
+                                resetsAt: t.addingTimeInterval(18_000 - 900), windowSeconds: 18_000)
+        #expect(RateEstimator.evidence(window: young, samples: [], measuredAt: t) == nil)
+        // The largest accepted reading stays finite end to end; a huge sample in the history is ignored.
+        var big = young
+        big.usedPercent = RateEstimator.maxPercent
+        let e = RateEstimator.evidence(window: big, samples: [UsageSample(at: t.addingTimeInterval(-600), percent: .greatestFiniteMagnitude)],
+                                       measuredAt: t)
+        let numbers = [e?.baselinePerHour, e?.recentPerHour, e?.estimate?.projectedPercent].compactMap { $0 }
+        #expect(numbers.allSatisfy(\.isFinite))
     }
 }

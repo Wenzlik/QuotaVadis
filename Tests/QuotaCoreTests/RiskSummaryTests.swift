@@ -541,7 +541,10 @@ struct RiskPolicyTests {
         #expect(RiskPolicy.decide(reading(91, at: 0), evidence: nil, previous: nil).severity == .watch)
         #expect(RiskPolicy.decide(reading(60, at: 0), evidence: K.evidence(crossing: nil, projected: 98.5), previous: nil).cause == .closeAtReset)
         #expect(RiskPolicy.decide(reading(60, at: 0), evidence: fits, previous: nil).severity == .within)
+        // §4.5 is read top down: P ≥ 98 is Watch whatever the confidence; low confidence only rules out red and "within".
         #expect(RiskPolicy.decide(reading(60, at: 0), evidence: K.evidence(crossing: nil, projected: 99, confidence: .low),
+                                  previous: nil).cause == .closeAtReset)
+        #expect(RiskPolicy.decide(reading(60, at: 0), evidence: K.evidence(crossing: nil, projected: 90, confidence: .low),
                                   previous: nil).severity == .uncertain)
         #expect(RiskPolicy.decide(reading(100, at: 0), evidence: nil, previous: nil).severity == .reached)
         #expect(RiskPolicy.decide(reading(50, at: 0, reset: t), evidence: nil, previous: nil).reason == .awaitingReset)
@@ -725,5 +728,122 @@ struct RiskPolicyTests {
         let quiet = LimitSelection.secondary(in: claude, main: "session", severity: { _ in .within })
         #expect(quiet.shown == ["weekly", "fable"])
         #expect(quiet.more == 1)                                            // the minor Opus row stays out while within
+    }
+}
+
+/// Fix round B2: expiry boundary, the imminent exception, low confidence, failures, clock skew, cycle identity,
+/// unread providers and pace.
+struct RiskPolicyEdgeTests {
+    private typealias K = AssessmentTestKit
+    private let t = AssessmentFixtures.date(2026, 12, 13, 1, 0)
+    private var reset: Date { t.addingTimeInterval(3_600) }
+
+    private func reading(_ used: Double, at offset: TimeInterval, failed: Bool = false, identity: String? = nil) -> LimitReading {
+        LimitReading(used: used, measuredAt: t.addingTimeInterval(offset), start: reset.addingTimeInterval(-18_000), reset: reset,
+                     staleAt: t.addingTimeInterval(offset + 900), failed: failed, cycleIdentity: identity)
+    }
+
+    private func candidate(at offset: TimeInterval, validFor: TimeInterval = 900) -> Evidence {
+        K.evidence(crossing: t.addingTimeInterval(offset + 1_200), validUntil: t.addingTimeInterval(offset + validFor))
+    }
+
+    /// u ≥ 95, strong, full within 10 min after `offset`.
+    private func soon(_ offset: TimeInterval) -> Evidence {
+        K.evidence(crossing: t.addingTimeInterval(offset + 300), validUntil: t.addingTimeInterval(offset + 300))
+    }
+
+    /// An estimate is expired at its `validUntil` itself, so an observation exactly then starts a new run.
+    @Test func candidateExpiresAtItsOwnDeadline() {
+        let a = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0, validFor: 300), previous: nil)
+        let b = RiskPolicy.decide(reading(82, at: 300), evidence: candidate(at: 300), previous: a.state)
+        #expect(b.severity == .watch && b.cause == .checking)
+        #expect(b.state.candidateSince == t.addingTimeInterval(300))
+    }
+
+    /// The 2 min exception counts from the first imminent observation, not from an ordinary candidate before it.
+    @Test func imminentSpanStartsAtTheFirstImminentObservation() {
+        let ordinary = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0), previous: nil)
+        let first = RiskPolicy.decide(reading(96, at: 110), evidence: soon(110), previous: ordinary.state)
+        let ten = RiskPolicy.decide(reading(96.5, at: 120), evidence: soon(120), previous: first.state)
+        #expect(first.severity == .watch)
+        #expect(ten.severity == .watch)                         // 10 s of imminent evidence is not 2 min
+        let two = RiskPolicy.decide(reading(97, at: 230), evidence: soon(230), previous: ten.state)
+        #expect(two.severity == .likely)                        // 2 min since the first imminent one
+    }
+
+    /// Watch rules apply before the confidence split; low confidence never reaches red.
+    @Test func lowConfidenceCanBeWatchNeverLikely() {
+        let low = K.evidence(crossing: t.addingTimeInterval(1_200), confidence: .low, validUntil: t.addingTimeInterval(900))
+        let a = RiskPolicy.decide(reading(60, at: 0), evidence: low, previous: nil)
+        #expect(a.severity == .watch && a.cause == .earlyCrossing)
+        let b = RiskPolicy.decide(reading(62, at: 400), evidence: low, previous: a.state)
+        #expect(b.severity == .watch && b.state.candidateSince == nil)
+    }
+
+    /// The cached measurement served again as fresh after a failure is a replay: it cannot clear the failure or start
+    /// a run (§5.2). A newer acquisition can.
+    @Test func replayAfterAFailureCannotClearIt() {
+        let a = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0), previous: nil)
+        let failed = RiskPolicy.decide(reading(80, at: 0, failed: true), evidence: nil, previous: a.state)
+        let replay = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0), previous: failed.state)
+        #expect(replay.severity == nil && replay.reason == .failed)
+        #expect(replay.state.candidateSince == nil)
+        let newer = RiskPolicy.decide(reading(81, at: 60), evidence: candidate(at: 60), previous: replay.state)
+        #expect(newer.severity == .watch && newer.state.candidateSince == t.addingTimeInterval(60))
+    }
+
+    /// A measurement from the future (§4.1.2): beyond 2 min a clock mismatch outside ranking; within, no prediction
+    /// until the clock catches up, while a measured state still holds.
+    @Test func futureMeasurementsWaitForTheClock() {
+        let r = reading(80, at: 0)
+        let a = RiskPolicy.decide(r, evidence: candidate(at: 0), previous: nil)
+        let skewed = RiskPolicy.effective(a, reading: r, estimate: candidate(at: 0).estimate, now: t.addingTimeInterval(-600))
+        #expect(skewed.severity == nil && skewed.reason == .clockMismatch)
+        let early = RiskPolicy.effective(a, reading: r, estimate: candidate(at: 0).estimate, now: t.addingTimeInterval(-60))
+        #expect(early.severity == .uncertain)
+        let full = reading(100, at: 0)
+        let reached = RiskPolicy.decide(full, evidence: nil, previous: nil)
+        #expect(RiskPolicy.effective(reached, reading: full, estimate: nil, now: t.addingTimeInterval(-60)).severity == .reached)
+    }
+
+    /// Another login, cap or unit (`cycleIdentity`) ends confirmation like a new reset (§4.7).
+    @Test func anotherLoginCapOrUnitStartsOver() {
+        let a = RiskPolicy.decide(reading(80, at: 0, identity: "a|20.0|USD"), evidence: candidate(at: 0), previous: nil)
+        let b = RiskPolicy.decide(reading(82, at: 300, identity: "a|20.0|USD"), evidence: candidate(at: 300), previous: a.state)
+        #expect(b.severity == .likely)
+        let c = RiskPolicy.decide(reading(41, at: 360, identity: "a|40.0|USD"), evidence: candidate(at: 360), previous: b.state)
+        #expect(c.severity == .watch && c.cause == .checking)
+        #expect(!c.state.confirmed)
+    }
+
+    /// A shown provider that failed with nothing cached keeps "all clear" away and counts as unknown.
+    @Test func unreadProviderIsNeverAllClear() {
+        let within = K.entry("w", used: 30, severity: .within)
+        let frame = AssessmentFrame(limits: [within], states: [:], unreadInstances: ["codex"]).display(at: K.now)
+        #expect(!frame.allClear)
+        #expect(frame.counts.unavailable == 1)
+        #expect(frame.statusLabel == "1 unknown")
+        let nothing = AssessmentFrame(limits: [], states: [:], unreadInstances: ["codex"]).display(at: K.now)
+        #expect(nothing.headline == .checkReadings)
+        let ingested = AssessmentEngine.ingest([], unread: ["codex"], deviceID: "mac", history: UsageHistory(), previous: [:])
+        #expect(ingested.unreadInstances == ["codex"])
+    }
+
+    /// Pace needs a known start and five minutes of window (§4.2); a length the provider did not report is no start.
+    @Test func paceOnlyForAKnownStartAfterFiveMinutes() throws {
+        let start = reset.addingTimeInterval(-18_000)
+        func pace(_ window: UsageWindow, at date: Date) throws -> LimitAssessment {
+            let frame = AssessmentEngine.ingest([K.input(window, at: date, provider: .codex, name: "Codex")], deviceID: "mac",
+                                                history: UsageHistory(), previous: [:], calendar: AssessmentFixtures.calendar)
+            return try #require(frame.limits.first)
+        }
+        let unknown = UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 10, resetsAt: reset,
+                                  windowSeconds: 18_000, durationOrigin: .unknown)
+        let guessed = try pace(unknown, at: start.addingTimeInterval(3_600))
+        #expect(guessed.pace == nil && guessed.reading.start == nil)
+        let known = UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 1, resetsAt: reset,
+                                windowSeconds: 18_000, durationOrigin: .reported)
+        #expect(try pace(known, at: start.addingTimeInterval(120)).pace == nil)          // "Just reset"
+        #expect(try pace(known, at: start.addingTimeInterval(600)).pace != nil)
     }
 }

@@ -25,11 +25,14 @@ public struct RateInput: Sendable, Hashable {
     public var resolution: Double?
     /// The measurement's stale deadline; no estimate outlives it.
     public var staleAt: Date?
+    /// An unexplained break the history recorded in this cycle (`UsageHistory.unexplainedBreak(for:)`): a reset-sized
+    /// drop with unchanged dates, or a cap or unit change. No start-based average until a new cycle (§4.3, §4.7).
+    public var brokenAt: Date?
 
     public init(used: Double, measuredAt: Date, start: Date?, reset: Date?, origin: DurationOrigin? = nil,
-                resolution: Double? = nil, staleAt: Date? = nil) {
+                resolution: Double? = nil, staleAt: Date? = nil, brokenAt: Date? = nil) {
         self.used = used; self.measuredAt = measuredAt; self.start = start; self.reset = reset
-        self.origin = origin; self.resolution = resolution; self.staleAt = staleAt
+        self.origin = origin; self.resolution = resolution; self.staleAt = staleAt; self.brokenAt = brokenAt
     }
 }
 
@@ -65,9 +68,12 @@ public struct Evidence: Sendable, Hashable {
 /// The proposed estimator (§4.3–4.4). Pure: same input, same evidence. It runs beside `UsageForecaster` until the
 /// release gate switches the hosts over.
 public enum RateEstimator {
+    /// Readings above this many percent are rejected as invalid; far beyond any real overrun, far below overflow.
+    static let maxPercent = 1_000_000.0
     public static func evidence(for input: RateInput, history: [UsageSample], policy: ForecastPolicy = .current) -> Evidence? {
         let u = input.used, t = input.measuredAt
-        guard u.isFinite, u >= 0 else { return nil }
+        // Bounded inputs keep every rate and projection finite (a raw value above 100 stays valid).
+        guard u.isFinite, u >= 0, u <= Self.maxPercent else { return nil }
         let hour = 3_600.0
         let reset = input.reset
         var start = input.origin == .unknown ? nil : input.start
@@ -75,7 +81,8 @@ public enum RateEstimator {
 
         // Same-cycle samples before the measurement, then the measurement itself as the endpoint.
         var series = history.filter { sample in
-            sample.percent.isFinite && sample.at < t.addingTimeInterval(-1) && (start.map { $0 <= sample.at } ?? true)
+            sample.percent.isFinite && sample.percent >= 0 && sample.percent <= Self.maxPercent
+                && sample.at < t.addingTimeInterval(-1) && (start.map { $0 <= sample.at } ?? true)
         }.sorted { $0.at < $1.at }
         series.append(UsageSample(at: t, percent: u))
         // A reset-sized drop breaks the series; with unchanged dates the origin is unexplained until verified.
@@ -84,6 +91,7 @@ public enum RateEstimator {
             series = Array(series[last...])
             broken = true
         }
+        if let at = input.brokenAt, let s = start, at >= s { broken = true }
 
         // Baseline: cumulative average since a known, valid origin.
         let length = start.flatMap { s in reset.map { $0.timeIntervalSince(s) } }
@@ -177,6 +185,10 @@ public enum RateEstimator {
         }
         if reason == nil, recent == nil, estimate == nil { reason = .sparse }
 
+        // Belt and braces: a non-finite number never leaves the estimator.
+        func finite(_ p: Projection?) -> Projection? { p.flatMap { $0.projectedPercent.isFinite ? $0 : nil } }
+        estimate = finite(estimate); scenario = finite(scenario)
+        if !(baseline?.isFinite ?? true) || !(recent?.isFinite ?? true) { return nil }
         return Evidence(baselinePerHour: baseline, recentPerHour: recent, recentSpan: span, sampleCount: slice.count,
                         recentWeight: weight, confidence: confidence, reason: reason, risingIntervals: risingEnds.count,
                         estimate: estimate, scenario: scenario, baselineCrossing: baselineCrossing, jumpCapsSeverity: jumpCaps)

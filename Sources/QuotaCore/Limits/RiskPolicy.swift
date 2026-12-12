@@ -32,10 +32,14 @@ public struct LimitReading: Sendable, Hashable {
     public var failed: Bool
     /// A real cap: measured 100% is "Reached" (not for an explanatory breakdown).
     public var isCap: Bool
+    /// What else makes the cycle: login, and for a capped amount its cap and unit. A change invalidates confirmation
+    /// like a new reset does (§4.3, §4.7).
+    public var cycleIdentity: String?
 
-    public init(used: Double, measuredAt: Date, start: Date?, reset: Date?, staleAt: Date, failed: Bool = false, isCap: Bool = true) {
+    public init(used: Double, measuredAt: Date, start: Date?, reset: Date?, staleAt: Date, failed: Bool = false, isCap: Bool = true,
+                cycleIdentity: String? = nil) {
         self.used = used; self.measuredAt = measuredAt; self.start = start; self.reset = reset
-        self.staleAt = staleAt; self.failed = failed; self.isCap = isCap
+        self.staleAt = staleAt; self.failed = failed; self.isCap = isCap; self.cycleIdentity = cycleIdentity
     }
 }
 
@@ -44,6 +48,8 @@ public struct LimitReading: Sendable, Hashable {
 public struct RiskState: Codable, Sendable, Hashable {
     /// Reset of the cycle this state belongs to; a different cycle starts from scratch.
     public var cycleReset: Date?
+    /// `LimitReading.cycleIdentity` of that cycle.
+    public var cycleIdentity: String?
     /// Measurement time of the last decision, so a replay of the same measurement cannot advance anything.
     public var decidedAt: Date?
     public var severity: Severity?
@@ -55,6 +61,8 @@ public struct RiskState: Codable, Sendable, Hashable {
     /// When the latest candidate's estimate expired; an observation after it starts a new run.
     public var candidateValidUntil: Date?
     public var lastCandidateImminent = false
+    /// First of the consecutive imminent candidates; the 2 min exception counts from here, not from the run's start.
+    public var imminentSince: Date?
     /// A warning was confirmed; Watch is held until two non-candidates at least 5 min apart.
     public var confirmed = false
     public var releaseSince: Date?
@@ -62,7 +70,7 @@ public struct RiskState: Codable, Sendable, Hashable {
     public init() {}
 
     mutating func endRun() {
-        candidateSince = nil; lastCandidateAt = nil; candidateValidUntil = nil; lastCandidateImminent = false
+        candidateSince = nil; lastCandidateAt = nil; candidateValidUntil = nil; lastCandidateImminent = false; imminentSince = nil
     }
 }
 
@@ -83,9 +91,11 @@ public enum RiskPolicy {
                               policy: ForecastPolicy = .current) -> RiskDecision {
         var state = previous ?? RiskState()
         let t = reading.measuredAt
-        // A different cycle: nothing carries over (no hold, no run).
+        // A different cycle, login, cap or unit: nothing carries over (no hold, no run).
         if let old = state.cycleReset, let reset = reading.reset, abs(old.timeIntervalSince(reset)) > 120 { state = RiskState() }
+        if previous != nil, state.cycleIdentity != reading.cycleIdentity { state = RiskState() }
         if reading.reset != nil { state.cycleReset = reading.reset }
+        state.cycleIdentity = reading.cycleIdentity
 
         func paused(_ reason: PauseReason) -> RiskDecision {
             state.endRun()
@@ -94,9 +104,12 @@ public enum RiskPolicy {
             state.severity = nil; state.reason = reason; state.cause = nil
             return RiskDecision(severity: nil, reason: reason, cause: nil, state: state)
         }
-        // A failure interrupts and pauses, even for the cached measurement already decided; that measurement served
-        // again as fresh is decided anew, from an empty run.
-        if reading.failed { state.decidedAt = nil; return paused(.failed) }
+        // A failure interrupts and pauses, even for the cached measurement already decided. That measurement served
+        // again as fresh is a replay: it cannot clear the failure or start a run; only a newer acquisition can (§5.2).
+        if reading.failed {
+            state.decidedAt = max(state.decidedAt ?? t, t)
+            return paused(.failed)
+        }
         if let decided = state.decidedAt, t <= decided {
             return RiskDecision(severity: state.severity, reason: state.reason, cause: state.cause, state: state)
         }
@@ -132,15 +145,20 @@ public enum RiskPolicy {
 
         if candidate {
             state.releaseSince = nil
+            // An estimate is expired at its `validUntil` itself (as at display), so it cannot carry the run there.
             let continues = state.candidateSince != nil
                 && (state.lastCandidateAt.map { t.timeIntervalSince($0) <= policy.maxRecentGap } ?? false)
-                && (state.candidateValidUntil.map { t <= $0 } ?? false)
-            let required: TimeInterval = continues && imminent && state.lastCandidateImminent ? 120 : 300
-            if !continues { state.candidateSince = t }
+                && (state.candidateValidUntil.map { t < $0 } ?? false)
+            if !continues { state.candidateSince = t; state.imminentSince = nil }
+            // The imminent exception needs both ends imminent: it counts from the first of the consecutive imminent ones.
+            if imminent { if !(continues && state.lastCandidateImminent) || state.imminentSince == nil { state.imminentSince = t } }
+            else { state.imminentSince = nil }
             state.lastCandidateAt = t
             state.candidateValidUntil = estimate?.validUntil
             state.lastCandidateImminent = imminent
-            if continues, let since = state.candidateSince, t.timeIntervalSince(since) >= required {
+            let ordinary = state.candidateSince.map { t.timeIntervalSince($0) >= 300 } ?? false
+            let quick = imminent && (state.imminentSince.map { t.timeIntervalSince($0) >= 120 } ?? false)
+            if continues, ordinary || quick {
                 state.confirmed = true
                 return finish(.likely)
             }
@@ -152,9 +170,11 @@ public enum RiskPolicy {
         var severity: Severity
         var cause: WatchCause?
         let reason = evidence?.reason
+        // Watch comes before the confidence split (§4.5 is read top down); low confidence only rules out red and
+        // "within" (§4.3 "Suppress predictive red").
         if reading.used >= 90 { severity = .watch; cause = .headroom }
-        else if credible, estimate?.crossing != nil { severity = .watch; cause = .earlyCrossing }
-        else if credible, let estimate, estimate.projectedPercent >= 98 { severity = .watch; cause = .closeAtReset }
+        else if estimate?.crossing != nil { severity = .watch; cause = .earlyCrossing }
+        else if let estimate, estimate.projectedPercent >= 98 { severity = .watch; cause = .closeAtReset }
         else if credible, estimate != nil { severity = .within }
         else { severity = .uncertain }
         // Recovery: red clears at once; a confirmed warning holds Watch until two non-candidates 5 min apart.
@@ -177,10 +197,15 @@ public enum RiskPolicy {
     public static func effective(_ decision: RiskDecision, reading: LimitReading, estimate: Projection?, now: Date)
         -> (severity: Severity?, reason: PauseReason?, cause: WatchCause?) {
         if reading.failed { return (nil, .failed, nil) }
+        // A measurement from the future (§4.1.2): beyond 2 min quarantined; within, predictions wait for the clock.
+        if reading.measuredAt.timeIntervalSince(now) > 120 { return (nil, .clockMismatch, nil) }
         if now >= reading.staleAt { return (nil, .stale, nil) }
         if let reset = reading.reset, now >= reset { return (nil, .awaitingReset, nil) }
         guard let severity = decision.severity else { return (nil, decision.reason, nil) }
         if severity == .reached { return (severity, nil, nil) }
+        if now < reading.measuredAt {
+            return reading.used >= 90 ? (.watch, nil, .headroom) : (.uncertain, nil, nil)
+        }
         if let estimate, now >= estimate.validUntil {
             return reading.used >= 90 ? (.watch, nil, .headroom) : (.uncertain, .expired, nil)
         }
