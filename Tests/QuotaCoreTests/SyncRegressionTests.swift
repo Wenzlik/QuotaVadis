@@ -478,6 +478,43 @@ private enum EvidenceFixture {
     #expect(healthy.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(60)) != nil)
 }
 
+/// An entry's lifetime is recomputed, never taken from the payload: a recent-only scenario (no central estimate,
+/// so no `validUntil`) expires 15 min after its measurement even under an hour-long stale deadline, and an estimate
+/// whose `validUntil` was stripped from the JSON is malformed, not valid forever (§4.1.4).
+@Test func evidenceExpiryIgnoresAMissingValidUntil() throws {
+    let measured = AssessmentFixtures.sessionMeasured
+    let s = EvidenceFixture.snapshot
+    let slow = [ProviderSyncStatus(instanceID: s.instanceID, provider: .claude, state: .fresh(s), lastAttemptAt: nil,
+                                   refreshInterval: 1_800)]
+    var recentOnly = try EvidenceFixture.edited { json in
+        var envelope = json["limitEvidence"] as! [String: Any]
+        var entry = (envelope["entries"] as! [[String: Any]])[0]
+        entry["validUntil"] = nil
+        entry["baselineRate"] = nil
+        entry["weight"] = 0.0
+        entry["credibleRise"] = true
+        entry["recentRate"] = 4.0     // 3 points at 4 per hour: no crossing before the reset
+        entry["staleAt"] = ISO8601DateFormatter().string(from: measured.addingTimeInterval(3_600))
+        envelope["entries"] = [entry]
+        json["limitEvidence"] = envelope
+    }
+    recentOnly.providerStatuses = slow
+    let entry = try #require(recentOnly.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(60)))
+    #expect(entry.estimate() == nil && entry.scenario() != nil)
+    #expect(recentOnly.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(1_200)) == nil)
+
+    var stripped = try EvidenceFixture.edited { json in
+        var envelope = json["limitEvidence"] as! [String: Any]
+        var entry = (envelope["entries"] as! [[String: Any]])[0]
+        entry["validUntil"] = nil
+        envelope["entries"] = [entry]
+        json["limitEvidence"] = envelope
+    }
+    stripped.providerStatuses = slow
+    #expect(stripped.limitEvidence?.entries.first?.validUntil == nil)
+    #expect(stripped.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(60)) == nil)
+}
+
 /// The phone's local forecast follows the same health check: a status past its own deadline has no prediction,
 /// though the snapshot's `fetchedAt` is recent.
 @Test func localForecastNeedsAHealthyCurrentStatus() throws {

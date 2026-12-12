@@ -196,11 +196,20 @@ public struct EvidenceEntry: Codable, Sendable, Hashable {
         guard numbers.allSatisfy({ $0.isFinite && $0 >= 0 }), usedPercent <= RateEstimator.maxPercent, weight <= 1,
               staleAt > measuredAt else { return false }
         if let derived = estimate() {
-            guard derived.projectedPercent.isFinite else { return false }
-            if let validUntil, abs(derived.validUntil.timeIntervalSince(validUntil)) > 1 { return false }
+            // An estimate always travels with its lifetime: a missing one is not "valid forever".
+            guard derived.projectedPercent.isFinite, let validUntil,
+                  abs(derived.validUntil.timeIntervalSince(validUntil)) <= 1 else { return false }
         }
         if let alone = scenario(), !alone.projectedPercent.isFinite { return false }
         return true
+    }
+
+    /// When a reader stops using the entry: its stale deadline, and the lifetime of every projection it carries,
+    /// recomputed rather than trusted. Without a central estimate (unknown start, recent-only scenario) the entry
+    /// lasts no longer than a recent estimate would (§4.1.4: `t + 15 min`).
+    func expiry(policy: ForecastPolicy = .current) -> Date {
+        min(staleAt, estimate(policy: policy)?.validUntil ?? measuredAt.addingTimeInterval(policy.recentLifetime),
+            scenario(policy: policy)?.validUntil ?? .distantFuture)
     }
 
     /// Reached and likely first, then watch, then the rest: what survives the size cap.
@@ -298,7 +307,7 @@ public extension DevicePayload {
     /// Usable evidence: a supported format and policy; the same instance, limit, measurement time (at the transport's
     /// whole seconds), reset, reading, unit and cap; the snapshot's own status without a failure and before its
     /// deadline; a measurement not from the future (beyond the 2 min skew it is a clock mismatch, within it predictions
-    /// wait, §4.1.2); well-formed numbers; and neither stale nor expired.
+    /// wait, §4.1.2); well-formed numbers; and neither stale nor expired (`EvidenceEntry.expiry`).
     func evidence(instanceID: String, sourceID: String, measuredAt: Date, reset: Date?, usedPercent: Double,
                   unit: String, cap: Double?, now: Date, policy: ForecastPolicy = .current) -> EvidenceEntry? {
         guard let envelope = limitEvidence, envelope.format == EvidenceEnvelope.currentFormat,
@@ -313,7 +322,7 @@ public extension DevicePayload {
               abs(entry.usedPercent - usedPercent) < 1e-9, (entry.unit ?? "percent") == unit, entry.cap == cap,
               (entry.roleCode == "budget") == (sourceID.hasPrefix("credit:")),
               entry.isWellFormed,
-              now < (entry.validUntil.map { min($0, entry.staleAt) } ?? entry.staleAt) else { return nil }
+              now < entry.expiry(policy: policy) else { return nil }
         return entry
     }
 }
