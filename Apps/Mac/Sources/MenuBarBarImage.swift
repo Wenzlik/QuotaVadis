@@ -54,11 +54,11 @@ enum MenuBarBarImage {
         let slot = circular ? height : height * (placement == .inside ? 0.85 : 0.6)
         let bars = slots.isEmpty ? [MenuBarSlot(percent: nil, mark: .plain)] : slots
         let icons = bars.map { showsIcons ? $0.icon : nil }
-        // Inside placement drops the "%" (just "72"); beside has room to spell it out. Missing data on a circular
-        // badge shows an en dash (inside or beside) so it never reads as 0 (a classic pill is just left empty).
+        // Inside placement drops the "%" (just "72"); beside has room to spell it out. Missing data shows an en dash
+        // (inside or beside, circular or classic) so an empty slot never reads as 0 (§3.3: no current reading, a dash).
         let texts = bars.map { bar -> String? in
             guard let placement else { return nil }
-            guard let percent = bar.percent else { return circular ? "–" : nil }
+            guard let percent = bar.percent else { return "–" }
             return placement == .inside ? "\(Int(percent.rounded()))" : "\(Int(percent.rounded()))%"
         }
         let besideWidths = texts.map { placement == .beside ? ($0.map { ($0 as NSString).size(withAttributes: [.font: besideFont]).width } ?? 0) : 0 }
