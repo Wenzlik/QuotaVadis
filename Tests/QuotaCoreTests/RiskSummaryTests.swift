@@ -639,6 +639,34 @@ struct RiskPolicyTests {
         #expect(display.counts.reached == 1)
     }
 
+    /// A capped budget takes its cycle start from the plan window resetting with it, through the production ingest:
+    /// $12 of $20 halfway through a 30-day cycle projects $24 and crosses the cap on day 25. Alone, it has no start.
+    @Test func cappedBudgetTakesItsCycleFromThePlanWindow() throws {
+        let t = F.grokMeasured
+        let cycleEnd = t.addingTimeInterval(15 * 86_400)
+        let onDemand = UsageCredits(id: "on-demand", title: "On-demand spend", used: 12, limit: 20, resetsAt: cycleEnd,
+                                    role: .cappedBudget)
+        let plan = UsageWindow(id: "plan", kind: .monthly, title: "Included total", usedPercent: 40, resetsAt: cycleEnd,
+                               windowSeconds: 30 * 86_400, durationOrigin: .reported)
+        func budget(_ windows: [UsageWindow]) throws -> LimitAssessment {
+            let snapshot = UsageSnapshot(provider: .cursor, account: nil, plan: "Team", windows: windows, credits: [onDemand],
+                                         fetchedAt: t, deviceName: "test")
+            let frame = AssessmentEngine.ingest([MeasurementInput(snapshot: snapshot, name: "Cursor", failed: false,
+                                                                  staleAt: t.addingTimeInterval(900))],
+                                                deviceID: "mac", history: UsageHistory(), previous: [:], calendar: F.calendar)
+            return try #require(frame.limits.first { $0.kind == .budget })
+        }
+        let withPlan = try budget([plan])
+        #expect(withPlan.reading.start == t.addingTimeInterval(-15 * 86_400))
+        let estimate = try #require(withPlan.evidence?.estimate)
+        #expect(abs(estimate.projectedAmount(cap: 20) - 24) < 1e-9)
+        #expect(abs(try #require(estimate.crossing).timeIntervalSince(t) - 10 * 86_400) < 1)
+        let alone = try budget([])
+        #expect(alone.reading.start == nil)
+        #expect(alone.evidence?.estimate == nil)
+        #expect(alone.evidence?.reason == .missingStart)
+    }
+
     @Test func placementTopBottomHidden() throws {
         let display = K.display([K.entry("a", used: 100, severity: .reached), K.entry("b", used: 30, severity: .within)])
         let bottom = try #require(display.summary(placement: .bottom))

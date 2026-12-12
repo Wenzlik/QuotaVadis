@@ -107,12 +107,13 @@ public enum AssessmentEngine {
                                               pace: window.pace(now: t, calendar: calendar), evidence: evidence, decision: decision))
             }
             for (line, percent) in UsageHistory.creditSeries(of: snapshot) where line.role == nil || line.role == .cappedBudget {
+                let cycle = Self.cycle(of: line, in: snapshot, calendar: calendar)
                 let id = LimitID(deviceID: deviceID, instanceID: snapshot.instanceID, sourceID: "credit:\(line.id)")
-                let reading = LimitReading(used: percent, measuredAt: t, start: nil, reset: line.resetsAt, staleAt: input.staleAt,
+                let reading = LimitReading(used: percent, measuredAt: t, start: cycle?.start, reset: line.resetsAt, staleAt: input.staleAt,
                                            failed: input.failed, isCap: true)
                 let key = UsageHistory.creditKey(instanceID: snapshot.instanceID, creditID: line.id)
                 let evidence = input.failed || t >= input.staleAt ? nil
-                    : RateInput(credits: line, measuredAt: t, start: nil, staleAt: input.staleAt).flatMap {
+                    : RateInput(credits: line, measuredAt: t, start: cycle?.start, origin: cycle?.origin ?? .unknown, staleAt: input.staleAt).flatMap {
                         RateEstimator.evidence(for: $0, history: history.samples[key] ?? [], policy: policy)
                     }
                 let decision = RiskPolicy.decide(reading, evidence: evidence, previous: previous[id], policy: policy)
@@ -123,6 +124,20 @@ public enum AssessmentEngine {
             }
         }
         return AssessmentFrame(limits: limits, states: states)
+    }
+
+    /// A budget's cycle start: the start of a window in the same snapshot that resets with it (within 1 s), e.g.
+    /// Cursor's on-demand cap and its plan month. Credit lines carry no length of their own; without such a window
+    /// the start stays unknown and the budget pauses as `missingStart`.
+    static func cycle(of line: UsageCredits, in snapshot: UsageSnapshot,
+                      calendar: Calendar) -> (start: Date, origin: DurationOrigin?)? {
+        guard let reset = line.resetsAt else { return nil }
+        for window in snapshot.windows {
+            guard let windowReset = window.resetsAt, abs(windowReset.timeIntervalSince(reset)) <= 1 else { continue }
+            let input = RateInput(window: window, measuredAt: snapshot.fetchedAt, calendar: calendar)
+            if let start = input.start { return (start, input.origin) }
+        }
+        return nil
     }
 }
 
