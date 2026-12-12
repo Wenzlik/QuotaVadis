@@ -668,6 +668,12 @@ public struct ProviderSection: View {
                 detail = entry.id
                 return .handled
             }
+            // Escape closes the explanation before the panel (§3.7); with none open it falls through to close the panel.
+            .onKeyPress(.escape) {
+                guard detail == entry.id else { return .ignored }
+                detail = nil
+                return .handled
+            }
             .id(entry.id)
             .popover(isPresented: open) {
                 EstimateDetail(entry: entry, showMeasurements: showMeasurements, makeMain: makeMain)
