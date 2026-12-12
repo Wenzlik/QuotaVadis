@@ -309,7 +309,8 @@ struct SettingsView: View {
 
     /// §3.3 "Menu Bar": the preview, then the source, then the look.
     private var appearance: some View {
-        let options = model.menuBarContext().options(keeping: [model.menuBarSource] + model.menuBarBarSources)
+        let context = model.menuBarContext()
+        let options = context.options(keeping: [model.menuBarSource] + model.menuBarBarSources)
         return pane {
             Section {
                 MenuBarPreview(model: model)
@@ -327,14 +328,14 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 if model.menuBarDisplayStyle == .icon {
-                    Picker("Number", selection: $model.menuBarSource) {
+                    Picker("Number", selection: Binding(get: { context.listed(model.menuBarSource) }, set: { model.menuBarSource = $0 })) {
                         ForEach(options, id: \.source) { Text($0.label).tag($0.source) }
                     }
                 } else {
                     let count = model.menuBarBarSources.count
                     ForEach(Array(model.menuBarBarSources.enumerated()), id: \.offset) { index, source in
                         HStack {
-                            Picker("Bar \(index + 1)", selection: Binding(get: { source }, set: { model.setBarSource($0, at: index) })) {
+                            Picker("Bar \(index + 1)", selection: Binding(get: { context.listed(source) }, set: { model.setBarSource($0, at: index) })) {
                                 ForEach(options, id: \.source) { Text($0.label).tag($0.source) }
                             }
                             Button { model.moveBar(at: index, by: -1) } label: { Image(systemName: "chevron.left") }

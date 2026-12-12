@@ -286,11 +286,18 @@ public struct MenuBarContext: Sendable {
         }.max { $0.limit.used < $1.limit.used }
     }
 
+    /// The option a saved choice selects: a window pin saved by a plain id now shared ("session") is the first
+    /// window's option, so a picker shows it selected and a new pick saves the distinct key. Anything else is itself.
+    public func listed(_ source: MenuBarSource) -> MenuBarSource {
+        guard case .window(let id, let windowID) = source, let key = reading(source)?.entry.limit.sourceKey,
+              key != windowID else { return source }
+        return .window(id, windowID: key)
+    }
+
     /// Picker choices: the two automatic ones, then per instance Follow main and every limit it reports now. A saved
-    /// choice missing from them (`keeping`) is listed too, so a picker never drops or rewrites it.
+    /// choice missing from them (`keeping`, as `listed`) is listed too, so a picker never drops or rewrites it.
     public func options(keeping saved: [MenuBarSource] = []) -> [(source: MenuBarSource, label: String)] {
         var out: [(source: MenuBarSource, label: String)] = [(.worst, "Highest usage"), (.mostAtRisk, "Most at risk")]
-        var listed: [LimitID: Int] = [:]
         for instance in instances {
             out.append((.followMain(instance.id), "\(instance.name) · Follow main bar"))
             for entry in entries where entry.id.instanceID == instance.id {
@@ -298,17 +305,11 @@ public struct MenuBarContext: Sendable {
                 let source: MenuBarSource = entry.limit.kind == .budget
                     ? .budget(instance.id, creditID: String(key.dropFirst(LimitSelection.budgetKey("").count)))
                     : .window(instance.id, windowID: key)
-                listed[entry.id] = out.count
                 out.append((source, entry.limit.kind == .budget ? "\(entry.limit.title) (budget)" : entry.limit.title))
             }
         }
-        for source in saved where !out.contains(where: { $0.source == source }) {
+        for source in saved.map(listed) where !out.contains(where: { $0.source == source }) {
             if let reading = reading(source) {
-                // A window pin saved by a plain id now shared ("session") is the first window: that option, not a twin.
-                if case .window = source, let index = listed[reading.entry.id], !saved.contains(out[index].source) {
-                    out[index].source = source
-                    continue
-                }
                 out.append((source, reading.entry.limit.title))
             } else {
                 let name = source.instanceID.map { id in instances.first { $0.id == id }?.name ?? id } ?? "Saved choice"

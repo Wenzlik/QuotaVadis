@@ -359,14 +359,29 @@ struct MenuBarSelectionTests {
                                              counted: true, windowKeys: ["five_hour", "seven_day"]).isEmpty)
     }
 
-    /// A pin saved as "session" before Codex windows shared it is the first window's option, not a twin of it; the
-    /// picks resolve to the first window's key, so pickers show the saved choice rather than Automatic.
+    /// A pin saved as "session" before Codex windows shared it selects the first window's option, not a twin of it;
+    /// the option keeps the distinct key, so a bar pinned from it later stays on that window. The picks resolve to the
+    /// first window's key, so pickers show the saved choice rather than Automatic.
     @Test func aPinSavedByASharedIDIsTheFirstWindowsOption() {
         let context = Self.context([(Self.codexPair, "Codex", 1_800)])
         let legacy = MenuBarSource.window("codex", windowID: "session")
-        let options = context.options(keeping: [legacy]).filter { $0.source.instanceID == "codex" }
-        #expect(options.map { $0.source } == [.followMain("codex"), legacy, .window("codex", windowID: "session#reset2of2")])
-        #expect(Set(options.map { $0.label }).count == options.count)
+        let first = MenuBarSource.window("codex", windowID: "session#reset1of2")
+        let expected: [MenuBarSource] = [.followMain("codex"), first, .window("codex", windowID: "session#reset2of2")]
+        #expect(context.listed(legacy) == first)
+        #expect(context.listed(first) == first)
+        // Old and new pins of the same window, in either order: one option each, no two labels alike.
+        for saved in [[legacy], [legacy, first], [first, legacy]] {
+            let options = context.options(keeping: saved).filter { $0.source.instanceID == "codex" }
+            #expect(options.map { $0.source } == expected)
+            #expect(Set(options.map { $0.label }).count == options.count)
+        }
+        // The option's key holds its window when the windows come in the other order; the plain id reads the first.
+        let reversed = UsageSnapshot(provider: .codex, account: "a", plan: "Plus", windows: Self.codexPair.windows.reversed(),
+                                     fetchedAt: Self.now, deviceName: "Mac")
+        let later = Self.context([(reversed, "Codex", 1_800)])
+        #expect(context.reading(first)?.entry.limit.used == 10)
+        #expect(later.reading(first)?.entry.limit.used == 10)
+        #expect(later.reading(legacy)?.entry.limit.used == 60)
         #expect(context.reading(legacy)?.entry.limit.sourceKey == "session#reset1of2")
         let keys = LimitSelection.windowKeys(Self.codexPair)
         #expect(LimitSelection.resolve("session", among: keys) == "session#reset1of2")
