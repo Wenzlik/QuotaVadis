@@ -163,8 +163,14 @@ public struct GlowBar: View {
             if let marker {
                 GeometryReader { geo in
                     let x = geo.size.width * min(1, max(0, marker / 100))
+                    // Two-tone, as in GoodLimits.ai: an outline of the opposite colour keeps the tick visible on the
+                    // empty track and on any fill, a pale warning fill in dark mode included (§3.2).
                     Capsule()
-                        .fill(.primary.opacity(0.75))
+                        .fill(GoodLimitsTheme.markerOutline)
+                        .frame(width: 3.5, height: height + 4)
+                        .position(x: x, y: height / 2)
+                    Capsule()
+                        .fill(GoodLimitsTheme.markerCore)
                         .frame(width: 1.5, height: height + 2)
                         .position(x: x, y: height / 2)
                     PaceTriangle()
