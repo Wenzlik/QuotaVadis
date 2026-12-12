@@ -1,5 +1,6 @@
 // Renders the redesigned popover's provider sections (Docs/redesign-astra-6.3.md §3.1, phase C2) from QuotaUI with
-// fixture data, 392 pt wide at scale 2, light and dark, into PNG files in the directory given as the first argument.
+// fixture data, 392 pt wide at scale 2, light and dark, into PNG files in the directory given as the first argument;
+// collapsed-light/-dark show the same two cards with Cursor collapsed to one line.
 // Also the iPhone's Limits tab (§3.4, phase D1), 393 pt wide at scale 3: the iOS app's views are not in the package,
 // so it lays out the same QuotaUI sections the app draws, from the Mac's payload through the companion assessment.
 // No network, no Keychain: the readings below go through the real history, estimator and risk policy in memory.
@@ -69,21 +70,30 @@ enum Preview {
     }
 
     /// The scroll content of the popover: Claude with Session as its automatic main bar, Cursor with Grok Bot picked as
-    /// main, Most at risk at the bottom (the default placement).
-    static func content(now: Date, dark: Bool) -> some View {
+    /// main, Most at risk at the bottom (the default placement). `collapsed` cards are one line (`CollapsedProviderRow`)
+    /// and still count in Most at risk.
+    static func content(now: Date, dark: Bool, collapsed: Set<ProviderID> = []) -> some View {
         let (snapshots, frame) = fixtures(now: now)
         let picks: [ProviderID: String] = [.cursor: "grok-bot"]
         let card = dark ? Color(red: 0.17, green: 0.17, blue: 0.18) : Color.white
         return VStack(alignment: .leading, spacing: 8) {
             ForEach(snapshots, id: \.instanceID) { snapshot in
-                ProviderSection(provider: snapshot.provider, title: snapshot.provider == .claude ? "Claude Code" : "Cursor",
-                                state: .fresh(snapshot),
-                                entries: frame.limits.filter { $0.id.instanceID == snapshot.instanceID }.map { DisplayFrame.Entry($0, at: now) },
-                                pick: .constant(picks[snapshot.provider]), detail: .constant(nil),
-                                isExpanded: false, now: now, showDetails: { _ in }, toggle: {})
-                    .padding(12)
-                    .background(card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.1)))
+                let title = snapshot.provider == .claude ? "Claude Code" : "Cursor"
+                let entries = frame.limits.filter { $0.id.instanceID == snapshot.instanceID }.map { DisplayFrame.Entry($0, at: now) }
+                Group {
+                    if collapsed.contains(snapshot.provider) {
+                        CollapsedProviderRow(provider: snapshot.provider, title: title, state: .fresh(snapshot), entries: entries,
+                                             pick: picks[snapshot.provider], now: now, showDetails: {}, expand: {})
+                    } else {
+                        ProviderSection(provider: snapshot.provider, title: title, state: .fresh(snapshot), entries: entries,
+                                        pick: .constant(picks[snapshot.provider]), detail: .constant(nil),
+                                        isExpanded: false, now: now, showDetails: { _ in },
+                                        collapse: collapsed.isEmpty ? nil : {}, toggle: {})
+                    }
+                }
+                .padding(collapsed.contains(snapshot.provider) ? 9 : 12)
+                .background(card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.1)))
             }
             RiskSummaryPanel(frame: frame.display(at: now), placement: .bottom) { _ in }
         }
@@ -143,6 +153,11 @@ enum Preview {
         let now = Date()
         try write(content(now: now, dark: false), name: "popover-light", dark: false, width: width, scale: 2, to: directory)
         try write(content(now: now, dark: true), name: "popover-dark", dark: true, width: width, scale: 2, to: directory)
+        // Two cards, Cursor collapsed to one line; its Grok Bot still counts in Most at risk.
+        try write(content(now: now, dark: false, collapsed: [.cursor]), name: "collapsed-light", dark: false, width: width, scale: 2,
+                  to: directory)
+        try write(content(now: now, dark: true, collapsed: [.cursor]), name: "collapsed-dark", dark: true, width: width, scale: 2,
+                  to: directory)
         try write(phone(now: now, dark: false), name: "ios-light", dark: false, width: phoneWidth, scale: 3, to: directory)
         try write(phone(now: now, dark: true), name: "ios-dark", dark: true, width: phoneWidth, scale: 3, to: directory)
     }
