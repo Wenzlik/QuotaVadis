@@ -16,6 +16,11 @@ public enum CollapsedCards {
         defaults.set(ids.sorted(), forKey: storageKey)
     }
 
+    /// Collapses an expanded card or expands a collapsed one; other accounts are untouched.
+    public static func toggle(_ id: String, in ids: inout Set<String>) {
+        if ids.remove(id) == nil { ids.insert(id) }
+    }
+
     /// The short status a collapsed card shows instead of its main limit: nil when there is a reading to show.
     public static func status(for state: ProviderState?, loading: Bool) -> String? {
         if state?.snapshot != nil { return nil }

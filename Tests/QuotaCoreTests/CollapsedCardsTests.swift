@@ -18,19 +18,25 @@ import Testing
         }
     }
 
-    @Test func toggleCollapsesAndExpands() {
-        var ids: Set<String> = []
-        ids.formSymmetricDifference(["claude:test"])
-        #expect(ids.contains("claude:test"))
-        ids.formSymmetricDifference(["claude:test"])
-        #expect(!ids.contains("claude:test"))
+    @Test func toggleCollapsesAndExpandsAndPersists() {
+        Self.withDefaults { defaults, suite in
+            var ids = CollapsedCards.load(from: defaults)
+            CollapsedCards.toggle("claude:test", in: &ids)
+            CollapsedCards.save(ids, to: defaults)
+            let collapsed = CollapsedCards.load(from: UserDefaults(suiteName: suite)!)
+            #expect(collapsed == ["claude:test"] as Set<String>)
+            ids = collapsed
+            CollapsedCards.toggle("claude:test", in: &ids)
+            CollapsedCards.save(ids, to: defaults)
+            #expect(CollapsedCards.load(from: UserDefaults(suiteName: suite)!).isEmpty)
+        }
     }
 
     @Test func storesInstanceIDsNotDisplayNamesAndRoundTrips() {
         Self.withDefaults { defaults, suite in
             CollapsedCards.save(["claude:gooddata-test", "codex"], to: defaults)
             let stored = defaults.stringArray(forKey: "collapsedProviderCards")
-            #expect(stored == ["claude:gooddata-test", "codex"] as [String])
+            #expect(stored == ["claude:gooddata-test", "codex"] as [String]?)
             #expect(stored?.contains("Claude · GoodData Test") == false)
             // A second handle on the same domain, as after a relaunch.
             let relaunched = UserDefaults(suiteName: suite)!
