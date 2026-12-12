@@ -20,10 +20,13 @@ enum ProviderChoice: String, AppEnum {
 struct AccountEntity: AppEntity {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Account")
     static let defaultQuery = AccountQuery()
-    /// The instance id.
+    /// "<device id>\u{1F}<instance id>": instance ids repeat across Macs, so the Mac is part of the choice.
     let id: String
     let name: String
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+
+    var deviceID: String { LimitEntity.part(id, 0) }
+    var instanceID: String { LimitEntity.part(id, 1) }
 }
 
 struct AccountQuery: EntityQuery {
@@ -35,7 +38,10 @@ struct AccountQuery: EntityQuery {
     }
 
     func suggestedEntities() async throws -> [AccountEntity] {
-        (SharedStore.read()?.snapshots ?? []).map { AccountEntity(id: $0.instanceID, name: $0.displayTitle) }
+        guard let payload = SharedStore.read() else { return [] }
+        return payload.snapshots.map {
+            AccountEntity(id: [payload.deviceID, $0.instanceID].joined(separator: String(LimitEntity.separator)), name: $0.displayTitle)
+        }
     }
 }
 
@@ -43,14 +49,20 @@ struct AccountQuery: EntityQuery {
 struct LimitEntity: AppEntity {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Limit")
     static let defaultQuery = LimitQuery()
-    /// "<instance id>\u{1F}<source key>".
+    /// "<device id>\u{1F}<instance id>\u{1F}<source key>".
     let id: String
     let name: String
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
 
     static let separator: Character = "\u{1F}"
-    var instanceID: String { String(id.split(separator: Self.separator, maxSplits: 1).first ?? "") }
-    var sourceKey: String { String(id.split(separator: Self.separator, maxSplits: 1).last ?? "") }
+    /// The `index`th field of an entity id; "" when it has fewer.
+    static func part(_ id: String, _ index: Int) -> String {
+        let parts = id.split(separator: separator, maxSplits: 2, omittingEmptySubsequences: false)
+        return index < parts.count ? String(parts[index]) : ""
+    }
+    var deviceID: String { Self.part(id, 0) }
+    var instanceID: String { Self.part(id, 1) }
+    var sourceKey: String { Self.part(id, 2) }
 }
 
 struct LimitQuery: EntityQuery {
@@ -62,7 +74,8 @@ struct LimitQuery: EntityQuery {
     func suggestedEntities() async throws -> [LimitEntity] {
         guard let payload = SharedStore.read() else { return [] }
         return AssessmentEngine.companion(payload, now: .now).limits.map {
-            LimitEntity(id: "\($0.id.instanceID)\(LimitEntity.separator)\($0.sourceKey)", name: $0.title)
+            LimitEntity(id: [payload.deviceID, $0.id.instanceID, $0.sourceKey].joined(separator: String(LimitEntity.separator)),
+                        name: $0.title)
         }
     }
 }
@@ -71,15 +84,15 @@ struct ProviderIntent: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Tool"
     static let description = IntentDescription("Which tool this widget tracks, and optionally which account and limit.")
     @Parameter(title: "Tool", default: .claude) var provider: ProviderChoice
-    /// Optional: without it the most urgent account of the tool.
+    /// Optional: without it the account chosen in the app's Settings, else the most urgent one of the tool.
     @Parameter(title: "Account") var account: AccountEntity?
     /// Optional: without it the main bar chosen in the app.
     @Parameter(title: "Limit") var limit: LimitEntity?
 
-    /// A limit names its account; otherwise the account alone, or nothing.
+    /// A limit names its account and Mac; otherwise the account alone, or nothing.
     var pin: WidgetPin {
-        if let limit { return WidgetPin(instanceID: limit.instanceID, sourceKey: limit.sourceKey) }
-        return WidgetPin(instanceID: account?.id)
+        if let limit { return WidgetPin(deviceID: limit.deviceID, instanceID: limit.instanceID, sourceKey: limit.sourceKey) }
+        return WidgetPin(deviceID: account?.deviceID, instanceID: account?.instanceID)
     }
 }
 
@@ -107,6 +120,8 @@ struct QuotaEntry: TimelineEntry {
     var pin = WidgetPin()
     /// The host's main bar picks, instance id → source key.
     var picks: [String: String] = [:]
+    /// The host Settings' account per tool, provider raw value → instance id.
+    var accounts: [String: String] = [:]
 
     init(date: Date, result: Result<DevicePayload, SharedStore.ReadFailure>, provider: ProviderID?) {
         self.date = date
@@ -131,7 +146,8 @@ struct QuotaEntry: TimelineEntry {
         switch result {
         case .failure(let failure): return .failure(.unavailable(failure))
         case .success(let payload):
-            return WidgetContent.tile(payload, provider: tool, pin: other == nil ? pin : WidgetPin(), picks: picks, size: size, now: date)
+            return WidgetContent.tile(payload, provider: tool, pin: other == nil ? pin : WidgetPin(), accounts: accounts,
+                                      picks: picks, size: size, now: date)
         }
     }
 
@@ -144,12 +160,13 @@ struct QuotaEntry: TimelineEntry {
     /// never rejuvenates a sample.
     static func entries(read: SharedStore.WidgetRead = SharedStore.widgetRead(), provider: ProviderID?,
                         pin: WidgetPin = WidgetPin(), now: Date = .now) -> [QuotaEntry] {
-        let picks = SharedStore.mainPicks
+        let picks = SharedStore.mainPicks, accounts = SharedStore.widgetAccounts
         return WidgetContent.entryDates(for: try? read.result.get(), now: now).map {
             var entry = QuotaEntry(date: $0, result: read.result, provider: provider)
             entry.lastKnown = read.lastKnown
             entry.pin = pin
             entry.picks = picks
+            entry.accounts = accounts
             return entry
         }
     }
@@ -163,6 +180,7 @@ struct QuotaEntry: TimelineEntry {
         entry.lastKnown = read.lastKnown
         entry.pin = pin
         entry.picks = SharedStore.mainPicks
+        entry.accounts = SharedStore.widgetAccounts
         return entry
     }
 

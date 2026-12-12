@@ -37,7 +37,9 @@ struct PaceWidgetView: View {
         let rows = entry.rows(family.size.paceComparisons).rows.filter { $0.main != nil }
         if entry.state.isReady, !rows.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                if let lastKnown = entry.lastKnown { LastKnownNote(failure: lastKnown) }
+                if let lastKnown = entry.lastKnown, let payload = entry.payload {
+                    LastKnownNote(failure: lastKnown, payload: payload, now: entry.date)
+                }
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 { Divider().opacity(0.3) }
                     if let main = row.main {

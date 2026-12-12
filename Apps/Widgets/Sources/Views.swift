@@ -40,14 +40,28 @@ struct WidgetEmptyState: View {
     }
 }
 
-/// Above numbers that come from the last payload decoded, because the file is missing or unreadable. The numbers keep
-/// their own measurement times and age to stale like any others.
+/// Above numbers that come from the last payload decoded, because the file is missing or unreadable: "Last known ·
+/// Measured 06:23" on a tile, "Last known · Updated 06:23" above several accounts. The numbers keep their own
+/// measurement times and age to stale like any others; why the file failed is spoken.
 struct LastKnownNote: View {
     let failure: SharedStore.ReadFailure
+    /// "Measured 06:23", "Stale · measured 06:23", "Updated 06:23".
+    let dated: String
+
+    init(failure: SharedStore.ReadFailure, dated: String) {
+        self.failure = failure; self.dated = dated
+    }
+
+    /// Several accounts: when the payload was written.
+    init(failure: SharedStore.ReadFailure, payload: DevicePayload, now: Date) {
+        self.init(failure: failure, dated: "Updated \(payload.updatedAt.resetClockLabel(now: now))")
+    }
 
     var body: some View {
-        Label { Text(verbatim: "Last known · \(failure.headline)") } icon: { Image(systemName: "clock.arrow.circlepath") }
-            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+        Label { Text(verbatim: "Last known · \(dated)") } icon: { Image(systemName: "clock.arrow.circlepath") }
+            .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: "Last known. \(dated). \(failure.headline)"))
     }
 }
 
@@ -169,9 +183,10 @@ struct WidgetLimitView: View {
             .widgetAccentable()
     }
 
-    /// The warning in its tone with its shape, so tinted and monochrome rendering keep the state.
+    /// The warning in its tone with its shape, so tinted and monochrome rendering keep the state. A predicted time
+    /// says where it comes from: "Likely full around 01:06 · blended estimate".
     @ViewBuilder private func statusLine(_ p: LimitPresentation) -> some View {
-        if let text = forecast ? p.status : p.measuredStatus {
+        if let text = forecast ? p.status.map({ [$0, p.statusSource].compactMap { $0 }.joined(separator: " · ") }) : p.measuredStatus {
             Label {
                 Text(verbatim: text)
             } icon: {
@@ -207,9 +222,10 @@ struct UrgentSiblingLine: View {
 /// Credit lines of a tile without a limit to draw: a balance or an uncapped meter, never a blank tile.
 struct WidgetCreditLines: View {
     let credits: [UsageCredits]
+    var count = 2
 
     var body: some View {
-        ForEach(credits.prefix(2)) { line in
+        ForEach(credits.prefix(count)) { line in
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: line.title).font(.caption2)
                 Spacer(minLength: 4)
@@ -256,7 +272,7 @@ struct ToolTileView: View {
                 }
             }
             if let lastKnown = entry.lastKnown {
-                LastKnownNote(failure: lastKnown)
+                LastKnownNote(failure: lastKnown, dated: measured)
             } else if size == .small || !named {
                 Text(verbatim: measured).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -376,7 +392,10 @@ struct ProviderWidgetView: View {
                      ?? (p.status ?? p.reset ?? ""))
                     .font(.caption.monospacedDigit()).lineLimit(1)
             } else {
-                WidgetCreditLines(credits: tile.credits)
+                // A balance carries no state of its own: its measurement time says how old it is.
+                WidgetCreditLines(credits: tile.credits, count: 1)
+                Text(verbatim: entry.payload?.measuredLabel(tile.snapshot, now: entry.date) ?? "")
+                    .font(.caption).lineLimit(1).minimumScaleFactor(0.8)
             }
         }
         .privacySensitive()
@@ -389,6 +408,11 @@ struct ProviderWidgetView: View {
         let text: String
         if let p, let percent = WidgetContent.glancePercent(p) {
             text = [p.title + " " + percent, p.compactReset?.components(separatedBy: " · ").first].compactMap { $0 }.joined(separator: " · ")
+        } else if p == nil, let credit = tile.credits.first {
+            // A balance: its amount while current; once stale its age, not an old number.
+            let fresh = entry.payload.map { $0.status(for: tile.snapshot).freshness(now: entry.date) == .fresh } ?? false
+            text = [tile.name, fresh ? credit.valueLabel() : entry.payload?.measuredLabel(tile.snapshot, now: entry.date)]
+                .compactMap { $0 }.joined(separator: " · ")
         } else {
             text = [p?.title ?? tile.name, p?.status].compactMap { $0 }.joined(separator: " · ")
         }
@@ -425,7 +449,7 @@ struct OverviewWidgetView: View {
             let result = entry.rows(family.size.overviewRows)
             VStack(alignment: .leading, spacing: large ? 7 : 4) {
                 if large { header(payload) }
-                if let lastKnown = entry.lastKnown { LastKnownNote(failure: lastKnown) }
+                if let lastKnown = entry.lastKnown { LastKnownNote(failure: lastKnown, payload: payload, now: entry.date) }
                 ForEach(result.rows) { row in
                     Link(destination: WidgetRoute.url(for: row.main?.id)) { rowView(row) }
                 }
