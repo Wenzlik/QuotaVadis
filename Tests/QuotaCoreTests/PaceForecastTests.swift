@@ -47,6 +47,39 @@ struct PaceForecastTests {
         #expect(window.pace(now: reset, calendar: cal) == nil)
     }
 
+    @Test func paceExplanation() {
+        let marker = "The marker on the bar shows the even pace."
+        #expect(UsagePace(elapsedFraction: 0.884, expectedPercent: 88.4, deltaPercent: 8.6).explanation
+                == "9% over pace: you've used 97%, an even pace would be 88% by now (window elapsed 88%). \(marker)")
+        #expect(UsagePace(elapsedFraction: 0.6, expectedPercent: 60, deltaPercent: -48).explanation
+                == "48% under pace: you've used 12%, an even pace would be 60% by now (window elapsed 60%). \(marker)")
+        #expect(UsagePace(elapsedFraction: 0.6, expectedPercent: 60, deltaPercent: 2).explanation
+                == "On pace: you've used 62%, an even pace would be 60% by now (window elapsed 60%); within 3 points counts as on pace. \(marker)")
+    }
+
+    @Test func paceExplanationEdges() {
+        // Each number is rounded on its own: 51.4 -> 51, 47.6 -> 48, even though the label rounds 3.8 to 4.
+        let mixed = UsagePace(elapsedFraction: 0.476, expectedPercent: 47.6, deltaPercent: 3.8)
+        #expect(mixed.label == "4% over pace")
+        #expect(mixed.explanation.hasPrefix("4% over pace: you've used 51%, an even pace would be 48% by now (window elapsed 48%)."))
+        // Window just started.
+        #expect(UsagePace(elapsedFraction: 0, expectedPercent: 0, deltaPercent: 5).explanation
+                .hasPrefix("5% over pace: you've used 5%, an even pace would be 0% by now (window elapsed 0%)."))
+        // Window almost over.
+        #expect(UsagePace(elapsedFraction: 0.996, expectedPercent: 99.6, deltaPercent: -9.6).explanation
+                .hasPrefix("10% under pace: you've used 90%, an even pace would be 100% by now (window elapsed 100%)."))
+        // The 3-point boundary: below is on pace, at it the label and the text carry the number.
+        #expect(UsagePace(elapsedFraction: 0.5, expectedPercent: 50, deltaPercent: 2.99).explanation
+                .hasPrefix("On pace: you've used 53%, an even pace would be 50% by now"))
+        #expect(UsagePace(elapsedFraction: 0.5, expectedPercent: 50, deltaPercent: 3).explanation
+                .hasPrefix("3% over pace: you've used 53%, an even pace would be 50% by now"))
+        #expect(UsagePace(elapsedFraction: 0.5, expectedPercent: 50, deltaPercent: -3).explanation
+                .hasPrefix("3% under pace: you've used 47%, an even pace would be 50% by now"))
+        // Out-of-range inputs are clamped to 0...100 for the even pace and elapsed share.
+        #expect(UsagePace(elapsedFraction: 1.006, expectedPercent: 100.6, deltaPercent: -10.6).explanation
+                .hasPrefix("11% under pace: you've used 90%, an even pace would be 100% by now (window elapsed 100%)."))
+    }
+
     @Test func forecastRecentRate() throws {
         let reset = Date(timeIntervalSince1970: 1_735_689_600 + 7_200) // +2h
         let now = reset.addingTimeInterval(-7_200)
