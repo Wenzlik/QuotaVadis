@@ -43,4 +43,19 @@ struct E3Fix3Tests {
         old.record(payloads: [payload(snap(12, at: 120, reset: 3_600))], now: at(120))
         #expect(old.samples(instanceID: key, windowID: "session").map(\.percent) == [12])
     }
+
+    // #3: after the clock is set back, an older reading of 40% is not "Reached" because a future one was.
+    @Test func olderReadingAfterClockRollbackIsDecidedOnItsOwn() {
+        func reading(_ used: Double, at offset: TimeInterval) -> LimitReading {
+            LimitReading(used: used, measuredAt: at(offset), start: at(-3_600), reset: at(4 * 3_600), staleAt: at(offset + 900))
+        }
+        let ahead = RiskPolicy.decide(reading(100, at: 3_600), evidence: nil, previous: nil)
+        #expect(ahead.severity == .reached)
+        let back = RiskPolicy.decide(reading(40, at: 0), evidence: nil, previous: ahead.state)
+        #expect(back.severity != .reached)
+        #expect(back.state.decidedAt == at(0))
+        // The same older reading again is a replay of it, and the next reading continues normally.
+        #expect(RiskPolicy.decide(reading(40, at: 0), evidence: nil, previous: back.state).severity == back.severity)
+        #expect(RiskPolicy.decide(reading(45, at: 300), evidence: nil, previous: back.state).state.decidedAt == at(300))
+    }
 }

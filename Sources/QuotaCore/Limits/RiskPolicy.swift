@@ -100,6 +100,13 @@ public enum RiskPolicy {
         if previous != nil, state.cycleIdentity != reading.cycleIdentity { state = RiskState() }
         if reading.reset != nil { state.cycleReset = reading.reset }
         state.cycleIdentity = reading.cycleIdentity
+        // An older measurement that reads differently is no replay: the clock was set back after a reading from a clock
+        // running ahead. It is decided on its own from scratch (it cannot confirm anything), never given the decision
+        // of another value, and the readings after it continue from it.
+        if let decided = state.decidedAt, t < decided, let used = state.decidedUsed, used != reading.used {
+            state = RiskState()
+            state.cycleReset = reading.reset; state.cycleIdentity = reading.cycleIdentity
+        }
 
         func paused(_ reason: PauseReason) -> RiskDecision {
             state.endRun()
