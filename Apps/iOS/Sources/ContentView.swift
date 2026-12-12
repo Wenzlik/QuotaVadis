@@ -1,6 +1,7 @@
 import SwiftUI
 import QuotaCore
 import QuotaUI
+import UIKit
 import WidgetKit
 
 struct ContentView: View {
@@ -507,10 +508,15 @@ struct IOSSettingsView: View {
                     .disabled(!store.notificationsEnabled)
                     Toggle("Also when a window resets", isOn: $store.notifyOnReset).disabled(!store.notificationsEnabled)
                     Toggle("Paid extra usage grows", isOn: $store.notifyExtraUsage).disabled(!store.notificationsEnabled)
+                    Toggle("Likely full within 2 hours", isOn: $store.notifyForecast).disabled(!store.notificationsEnabled)
+                    if store.notificationsDenied, let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        Link("Notifications are off in Settings. Open Settings", destination: url)
+                    }
                     Button("Send test notifications") { store.sendTestNotifications() }
                 } header: { Text("Notifications") } footer: {
-                    Text("Evaluated on this phone whenever new numbers arrive from the Mac, including in the background. Extra-usage alerts catch paying while limits remain (e.g. Fable on a Standard seat) and spending after a window hit 100%.")
+                    Text("Evaluated on this phone whenever new numbers arrive from the Mac, including in the background. One alert per limit and cycle; a reset follows only once a new cycle is reported. Extra-usage alerts count paid spend only. Predictions are off unless you turn them on and use only estimates your Mac has confirmed. If the Mac notifies as well, you can get both.")
                 }
+                .task { await store.checkNotificationPermission() }
 
                 Section("About") {
                     LabeledContent("Version", value: version)

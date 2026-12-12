@@ -61,6 +61,10 @@ final class DeviceStore {
     var warnAtPercent: Int { didSet { UserDefaults.standard.set(warnAtPercent, forKey: "warnAtPercent"); alerts.warnAtPercent = warnAtPercent } }
     var notifyOnReset: Bool { didSet { UserDefaults.standard.set(notifyOnReset, forKey: "notifyOnReset"); alerts.notifyOnReset = notifyOnReset } }
     var notifyExtraUsage: Bool { didSet { UserDefaults.standard.set(notifyExtraUsage, forKey: "notifyExtraUsage"); alerts.notifyExtraUsage = notifyExtraUsage } }
+    /// Likely-full and reached notifications (§3.6): off until the user turns them on.
+    var notifyForecast: Bool { didSet { UserDefaults.standard.set(notifyForecast, forKey: "notifyForecast"); alerts.notifyForecast = notifyForecast } }
+    /// iOS refused notification permission; Settings offers the app's notification settings.
+    var notificationsDenied = false
     private var alerts: QuotaAlertEngine
 
     /// Remembered device choice; without one the most recently updated Mac. Switching hands the new Mac to the widgets
@@ -81,9 +85,11 @@ final class DeviceStore {
             QuotaAlert(kind: .threshold, key: "test/threshold", title: "Claude Code: Session at 85%", body: "15% left · resets \(soon.resetLabel(now: now))"),
             QuotaAlert(kind: .reset, key: "test/reset", title: "Codex: Weekly reset", body: "Back to 100% available."),
             QuotaAlert(kind: .extraUsageUnexpected, key: "test/extra-unexpected", title: "Claude Code: paying extra usage while limits remain",
-                       body: "Extra usage grew by $0.42 to $3.17 although no window is exhausted. A model outside your seat (e.g. Fable on a Standard seat) is billed separately."),
+                       body: "Extra usage grew by $0.42 to $3.17 although no window is exhausted."),
             QuotaAlert(kind: .extraUsageAtLimit, key: "test/extra-limit", title: "Claude Code: paying extra usage, reset in 30 min",
                        body: "Session is exhausted; further use is billed. Extra usage is at $3.59. Resets \(soon.resetLabel(now: now))."),
+            QuotaAlert(kind: .likely, key: "test/likely", title: "Claude Code · Session: likely full",
+                       body: "97% used. The estimate puts full usage at \(now.addingTimeInterval(20 * 60).formatted(date: .omitted, time: .shortened)). Resets \(soon.resetLabel(now: now))."),
         ]
         Task {
             let center = UNUserNotificationCenter.current()
@@ -99,20 +105,23 @@ final class DeviceStore {
     }
 
     /// Only for the Mac the user chose (or the newest, without a choice): never for one shown in place of a missing
-    /// choice. A Mac evaluated for the first time is seeded silently.
+    /// choice. A Mac evaluated for the first time is seeded silently. Evaluated with the switch off too, so turning it
+    /// on never replays what happened meanwhile. Predictions come only from the Mac's confirmed decisions.
     private func evaluateAlerts() async {
-        guard notificationsEnabled, let device = selection.confirmed else { return }
+        guard let device = selection.confirmed else { return }
         var titles: [String: String] = [:]
         for s in device.snapshots { titles[s.instanceID] = s.displayTitle }
+        let now = Date.now
+        let frame = AssessmentEngine.companion(device, now: now)
         var due: [QuotaAlert] = []
         if CompanionSelection.seedsAlerts(lastAlertedDeviceID: alertedDeviceID, device: device) {
-            alerts.seed(snapshots: device.alertableSnapshots)
+            alerts.seed(snapshots: device.alertableSnapshots, frame: frame, now: now)
             alertedDeviceID = device.deviceID
         } else {
-            due = alerts.evaluate(snapshots: device.alertableSnapshots, titles: titles)
+            due = alerts.evaluate(snapshots: device.alertableSnapshots, titles: titles, frame: frame, now: now)
         }
-        UserDefaults.standard.set(alerts.warned.sorted(), forKey: "warnedKeys")
-        UserDefaults.standard.set(alerts.creditBaseline, forKey: "creditBaseline")
+        alerts.save(to: .standard)
+        guard notificationsEnabled else { return }
         let center = UNUserNotificationCenter.current()
         for alert in due {
             let content = UNMutableNotificationContent()
@@ -120,12 +129,28 @@ final class DeviceStore {
             content.body = alert.body
             content.sound = alert.kind == .reset ? nil : .default
             content.threadIdentifier = alert.key.split(separator: "/").first.map(String.init) ?? "quota"
+            content.categoryIdentifier = Self.alertCategory
+            content.userInfo = ["key": alert.key]
             try? await center.add(UNNotificationRequest(identifier: alert.id + "/" + UUID().uuidString, content: content, trigger: nil))
         }
     }
 
     /// The widgets follow the confirmed Mac. A confirmed empty read clears them; a failed read or a missing choice
     /// leaves the last handoff, which ages to stale on its own rather than showing another Mac.
+    nonisolated static let alertCategory = "quota"
+    nonisolated static let snoozeAction = "snooze"
+
+    /// The alert's "Snooze 1 hour": mutes that limit across categories, kept across a relaunch.
+    func snooze(key: String) {
+        alerts.snooze(key: key)
+        alerts.save(to: .standard)
+    }
+
+    /// Whether iOS lets the app notify; Settings links to the app's notification settings when it does not.
+    func checkNotificationPermission() async {
+        notificationsDenied = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    }
+
     private func updateWidgets() {
         if let device = selection.confirmed {
             SharedStore.mainPicks = picks.picks(for: device)
@@ -145,11 +170,13 @@ final class DeviceStore {
         warnAtPercent = d.object(forKey: "warnAtPercent") as? Int ?? 80
         notifyOnReset = d.object(forKey: "notifyOnReset") as? Bool ?? true
         notifyExtraUsage = d.object(forKey: "notifyExtraUsage") as? Bool ?? true
-        alerts = QuotaAlertEngine(warnAtPercent: d.object(forKey: "warnAtPercent") as? Int ?? 80,
-                                  notifyOnReset: d.object(forKey: "notifyOnReset") as? Bool ?? true,
-                                  notifyExtraUsage: d.object(forKey: "notifyExtraUsage") as? Bool ?? true,
-                                  warned: Set(d.stringArray(forKey: "warnedKeys") ?? []),
-                                  creditBaseline: d.dictionary(forKey: "creditBaseline") as? [String: Double] ?? [:])
+        notifyForecast = d.bool(forKey: "notifyForecast")
+        var engine = QuotaAlertEngine(warnAtPercent: d.object(forKey: "warnAtPercent") as? Int ?? 80,
+                                      notifyOnReset: d.object(forKey: "notifyOnReset") as? Bool ?? true,
+                                      notifyExtraUsage: d.object(forKey: "notifyExtraUsage") as? Bool ?? true,
+                                      notifyForecast: d.bool(forKey: "notifyForecast"))
+        engine.restore(from: d)
+        alerts = engine
         selectedDeviceID = UserDefaults.standard.string(forKey: "selectedDeviceID")
         // The old Observatory toggle becomes the theme picker's choice; the widgets get a copy in the App Group.
         SharedStore.appTheme = AppTheme.migrate(d)
