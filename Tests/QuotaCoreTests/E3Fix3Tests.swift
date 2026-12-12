@@ -26,4 +26,21 @@ struct E3Fix3Tests {
         #expect(!late.contains { $0.kind == .extraUsageAtLimit })
         #expect(!engine.warned.contains("claude/session"))
     }
+
+    // #2: a Mac a day ahead neither enters the phone's history nor blocks its correct readings after the fix.
+    @Test func phoneHistoryIgnoresAMacClockAhead() {
+        var history = UsageHistory()
+        let key = UsageHistory.instanceID(deviceID: "A", instanceID: "claude")
+        func payload(_ s: UsageSnapshot) -> DevicePayload { DevicePayload(deviceID: "A", deviceName: "A", snapshots: [s], costs: []) }
+        history.record(payloads: [payload(snap(40, at: 86_400, reset: 3_600))], now: at(0))
+        #expect(history.samples(instanceID: key, windowID: "session").isEmpty)
+        history.record(payloads: [payload(snap(10, at: 60, reset: 3_600))], now: at(60))
+        #expect(history.samples(instanceID: key, windowID: "session").map(\.percent) == [10])
+
+        // A future point an earlier build kept is dropped once a correct reading arrives.
+        var old = UsageHistory()
+        old.recordMeasurement(UsageHistory.scoped(snap(40, at: 86_400, reset: 3_600), in: payload(snap(40, at: 86_400, reset: 3_600))))
+        old.record(payloads: [payload(snap(12, at: 120, reset: 3_600))], now: at(120))
+        #expect(old.samples(instanceID: key, windowID: "session").map(\.percent) == [12])
+    }
 }

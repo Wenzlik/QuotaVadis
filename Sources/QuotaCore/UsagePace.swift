@@ -687,12 +687,23 @@ public struct UsageHistory: Codable, Sendable, Hashable {
 
     /// iOS: records every received snapshot at its measurement time (`fetchedAt`, not arrival), so a payload read
     /// twice or an older one arriving late adds nothing. Windows no longer reported are pruned as on the Mac.
-    public mutating func record(payloads: [DevicePayload], revised: Bool = false) {
+    /// A measurement more than 2 min ahead of this clock is a clock mismatch (§4.1.2): not recorded, and points a Mac
+    /// running ahead left earlier are dropped, so they cannot hold back its correct readings once its clock is fixed.
+    public mutating func record(payloads: [DevicePayload], revised: Bool = false, now: Date = .now) {
         var validKeys: Set<String> = []
+        let limit = now.addingTimeInterval(120)
         for payload in payloads {
             for snapshot in payload.snapshots {
                 let scoped = Self.scoped(snapshot, in: payload)
-                validKeys.formUnion(Self.seriesKeys(for: scoped))
+                let keys = Self.seriesKeys(for: scoped)
+                validKeys.formUnion(keys)
+                if let last = measuredAt?[scoped.instanceID], last > limit {
+                    measuredAt?[scoped.instanceID] = nil; lastReading?[scoped.instanceID] = nil; lastCredits?[scoped.instanceID] = nil
+                }
+                for key in keys where samples[key]?.last.map({ $0.at > limit }) == true {
+                    samples[key]?.removeAll { $0.at > limit }
+                }
+                guard scoped.fetchedAt <= limit else { continue }
                 recordMeasurement(scoped, revised: revised)
             }
         }
