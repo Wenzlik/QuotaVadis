@@ -232,7 +232,7 @@ public struct QuotaAlertEngine: Sendable {
             guard snoozed[key] == nil, growthCooldown[key] == nil else { continue }
             let delta = credit.used - previous
             let amount = { (v: Double) in credit.describe(v) }
-            let exhausted = snapshot.windows.filter(\.prominent).filter { $0.usedPercent >= 99.5 }
+            let exhausted = snapshot.windows.filter(\.prominent).filter { $0.usedPercent >= 100 }
             if exhausted.isEmpty {
                 alerts.append(QuotaAlert(kind: .extraUsageUnexpected, key: key,
                                          title: "\(title): paying extra usage while limits remain",

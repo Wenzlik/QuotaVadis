@@ -46,4 +46,17 @@ struct FinalReviewFixTests {
         s.sourceAvailability = ["session": .invalid]
         #expect(AssessmentEngine.missingSources([s]).isEmpty)
     }
+
+    /// 11: 99.6% is not exhausted: the threshold says 99% and "<1% left", and paid growth does not claim an exhausted window.
+    @Test func nearlyFullIsNotExhausted() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        let alert = engine.evaluate(snapshots: [snap(99.6, at: 0)], now: at(0)).first
+        #expect(alert?.title == "Claude Code: Session at 99%")
+        #expect(alert?.body.hasPrefix("<1% left") == true)
+        let paid = { (used: Double) in [UsageCredits(id: "extra", title: "Extra usage", used: used, limit: nil, role: .paidMeter)] }
+        var growth = QuotaAlertEngine(warnAtPercent: 101, notifyOnReset: false)
+        _ = growth.evaluate(snapshots: [snap(99.6, at: 0, credits: paid(1))], now: at(0))
+        let grew = growth.evaluate(snapshots: [snap(99.6, at: 60, credits: paid(2))], now: at(60))
+        #expect(grew.map(\.kind) == [.extraUsageUnexpected])
+    }
 }
