@@ -92,8 +92,11 @@ public extension RateInput {
     /// mapper's `durationOrigin`, or for older payloads from how the length was found (reported seconds, the
     /// documented 5 h / 7 d contracts, a calendar month back, nothing for model windows).
     init(window: UsageWindow, measuredAt: Date, staleAt: Date? = nil, calendar: Calendar = .current) {
-        let origin: DurationOrigin = window.durationOrigin ?? {
-            if let seconds = window.windowSeconds, seconds > 0 { return .reported }
+        // A reported length of zero or less (an older Mac's Codex payload) is invalid: the kind's fallback is not the
+        // provider's (§4.1.2 "nonpositive length").
+        let invalidLength = window.windowSeconds.map { $0 <= 0 } ?? false
+        let origin: DurationOrigin = window.durationOrigin.map { $0 == .reported && invalidLength ? .unknown : $0 } ?? {
+            if let seconds = window.windowSeconds { if seconds > 0 { return .reported }; return .unknown }
             switch window.kind {
             case .session, .weekly: return .providerContract
             case .monthly: return .calendarEstimate

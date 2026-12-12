@@ -87,4 +87,18 @@ struct E3Fix3Tests {
         #expect(engine.evaluate(snapshots: [snap(10, at: 600, credits: extra(21), account: "new")], now: at(600)).map(\.kind)
                 == [.extraUsageUnexpected])
     }
+
+    // #7: Codex reporting a zero window length has an unknown start: no pace, no estimate from the 5 h fallback.
+    @Test func codexZeroWindowLengthIsUnknown() throws {
+        let json = #"{"rate_limit":{"primary_window":{"used_percent":40,"reset_at":1788806972,"limit_window_seconds":0}}}"#
+        let response = try JSONDecoder().decode(CodexUsageResponse.self, from: Data(json.utf8))
+        let window = try #require(CodexUsageFetcher.snapshot(from: response, account: nil, fallbackPlan: nil).windows.first)
+        #expect(window.durationOrigin == .unknown)
+        var legacy = window; legacy.durationOrigin = .reported     // as an older Mac sent it
+        let t = Date(timeIntervalSince1970: 1_788_800_000)
+        #expect(RateInput(window: legacy, measuredAt: t).origin == .unknown)
+        #expect(RateInput(window: window, measuredAt: t).origin == .unknown)
+        var older = window; older.durationOrigin = nil            // before origins were sent
+        #expect(RateInput(window: older, measuredAt: t).origin == .unknown)
+    }
 }

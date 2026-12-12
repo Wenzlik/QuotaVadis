@@ -74,11 +74,12 @@ public struct CodexUsageFetcher: UsageFetcher {
             let baseTitle = kind == .session ? "Session" : kind == .weekly ? "Weekly" : "Monthly"
             let id = [prefix, kind.rawValue].compactMap { $0 }.joined(separator: "-")
             let title = prefix.map { "\($0) \(baseTitle.lowercased())" } ?? baseTitle
-            // A missing length keeps the 5 h fallback for layout, but is recorded as unknown, not as a session contract.
+            // A missing or nonpositive length keeps the 5 h fallback for layout, but is recorded as unknown, not as a
+            // session contract (§4.1.2 "nonpositive length").
             windows.append(UsageWindow(id: id, kind: kindOverride ?? kind, title: title, usedPercent: Double(w.usedPercent),
                                        resetsAt: Date(timeIntervalSince1970: TimeInterval(w.resetAt)), prominent: kindOverride == nil,
                                        windowSeconds: TimeInterval(seconds), role: .serviceLimit,
-                                       durationOrigin: w.limitWindowSeconds == nil ? .unknown : .reported))
+                                       durationOrigin: (w.limitWindowSeconds ?? 0) > 0 ? .reported : .unknown))
         }
         add(prefix: nil, r.rateLimit?.primaryWindow)
         add(prefix: nil, r.rateLimit?.secondaryWindow)
