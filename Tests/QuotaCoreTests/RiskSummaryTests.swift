@@ -606,7 +606,8 @@ struct RiskPolicyTests {
         ]
         let display = K.display(limits)
         let c = display.counts
-        #expect([c.reached, c.likely, c.watch, c.within, c.uncertain, c.unavailable] == [1, 1, 1, 1, 1, 1])
+        let tally: [Int] = [c.reached, c.likely, c.watch, c.within, c.uncertain, c.unavailable]
+        #expect(tally == [1, 1, 1, 1, 1, 1])
         #expect(display.statusLabel == "1 reached · 1 at risk · 1 watching · 2 unknown")
         #expect(display.urgentCount == 2)
         #expect(!display.allClear)
