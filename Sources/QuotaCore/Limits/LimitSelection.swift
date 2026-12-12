@@ -31,13 +31,18 @@ public enum LimitSelection {
 
     /// Each window's title, in snapshot order. Windows sharing an id (Codex primary and secondary without a length, both
     /// "Session") are told apart as their keys are: by reset ("Session (resets 14:20)"), else by rank ("Session 2").
+    /// Resets an hour apart across the autumn clock change read alike ("02:30" twice): those go by rank too.
     /// No " · " inside, so the limit stays the last part of "<account> · <limit>".
-    public static func windowTitles(_ snapshot: UsageSnapshot) -> [String] {
-        zip(snapshot.windows, windowKeys(snapshot)).map { window, key in
+    public static func windowTitles(_ snapshot: UsageSnapshot, calendar: Calendar = .current) -> [String] {
+        let keys = windowKeys(snapshot)
+        let byReset = zip(snapshot.windows, keys).map { window, key -> String? in
+            guard key.contains("#reset"), let reset = window.resetsAt else { return nil }
+            return "\(window.title) (resets \(reset.resetClockLabel(now: snapshot.fetchedAt, calendar: calendar)))"
+        }
+        return zip(snapshot.windows, zip(keys, byReset)).map { window, pair in
+            let (key, title) = pair
             guard let position = Self.rank(key) else { return window.title }
-            if key.contains("#reset"), let reset = window.resetsAt {
-                return "\(window.title) (resets \(reset.resetClockLabel(now: snapshot.fetchedAt)))"
-            }
+            if let title, byReset.filter({ $0 == title }).count == 1 { return title }
             return "\(window.title) \(position)"
         }
     }

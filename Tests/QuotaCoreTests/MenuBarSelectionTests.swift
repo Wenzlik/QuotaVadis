@@ -391,6 +391,17 @@ struct MenuBarSelectionTests {
         var ambiguous = snapshot
         ambiguous.windows = ambiguous.windows.map { var w = $0; w.resetsAt = nil; return w }
         #expect(LimitSelection.windowTitles(ambiguous) == ["Session 1", "Session 2"] as [String])
+        // Resets an hour apart across the autumn clock change (02:30 CEST, then 02:30 CET): by rank.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Prague")!
+        var autumn = snapshot
+        autumn.fetchedAt = Date(timeIntervalSince1970: 1_792_886_400) // 2026-10-25 00:00 UTC
+        autumn.windows[0].resetsAt = Date(timeIntervalSince1970: 1_792_888_200) // 00:30 UTC, 02:30 CEST
+        autumn.windows[1].resetsAt = Date(timeIntervalSince1970: 1_792_891_800) // 01:30 UTC, 02:30 CET
+        let wallClock = autumn.windows.map { $0.resetsAt!.resetClockLabel(now: autumn.fetchedAt, calendar: calendar) }
+        #expect(wallClock[0] == wallClock[1])
+        #expect(LimitSelection.windowKeys(autumn) == ["session#reset1of2", "session#reset2of2"] as [String])
+        #expect(LimitSelection.windowTitles(autumn, calendar: calendar) == ["Session 1", "Session 2"] as [String])
         // A plain id keeps its title.
         #expect(LimitSelection.windowTitles(Self.claude) == ["Session", "Weekly"] as [String])
         #expect(LimitSelection.rank("session#reset2of2") == 2)
