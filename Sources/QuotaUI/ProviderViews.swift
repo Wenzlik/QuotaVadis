@@ -512,6 +512,8 @@ public struct ProviderSection: View {
     /// The limits the status item shows now, outlined in place (§3.3).
     let menuBarSources: Set<LimitID>
     let statusInterval: TimeInterval?
+    /// The health the publishing Mac reported (iPhone); nil derives it from `state`, as on the Mac.
+    let syncStatus: ProviderSyncStatus?
     let action: ProviderRowAction?
     /// Opens the dashboard, at a limit's source key or at the top.
     let showDetails: ((String?) -> Void)?
@@ -522,12 +524,12 @@ public struct ProviderSection: View {
 
     public init(provider: ProviderID, title: String, state: ProviderState, entries: [DisplayFrame.Entry], pick: Binding<String?>,
                 detail: Binding<LimitID?>, isExpanded: Bool, now: Date, showsAge: Bool = false, menuBarSources: Set<LimitID> = [],
-                statusInterval: TimeInterval? = nil, action: ProviderRowAction? = nil, showDetails: ((String?) -> Void)? = nil,
-                toggle: @escaping () -> Void) {
+                statusInterval: TimeInterval? = nil, syncStatus: ProviderSyncStatus? = nil, action: ProviderRowAction? = nil,
+                showDetails: ((String?) -> Void)? = nil, toggle: @escaping () -> Void) {
         self.provider = provider; self.title = title; self.state = state; self.entries = entries
         _pick = pick; _detail = detail
         self.isExpanded = isExpanded; self.now = now; self.showsAge = showsAge; self.menuBarSources = menuBarSources
-        self.statusInterval = statusInterval; self.action = action; self.showDetails = showDetails; self.toggle = toggle
+        self.statusInterval = statusInterval; self.syncStatus = syncStatus; self.action = action; self.showDetails = showDetails; self.toggle = toggle
     }
 
     public var body: some View {
@@ -629,13 +631,13 @@ public struct ProviderSection: View {
 
     @ViewBuilder private var status: some View {
         // Only speak up when something is wrong: a current reading stays quiet.
-        let sync = ProviderSyncStatus(instanceID: state.snapshot?.instanceID ?? provider.rawValue, provider: provider, state: state,
-                                      lastAttemptAt: nil, refreshInterval: statusInterval)
+        let sync = syncStatus ?? ProviderSyncStatus(instanceID: state.snapshot?.instanceID ?? provider.rawValue, provider: provider,
+                                                    state: state, lastAttemptAt: nil, refreshInterval: statusInterval)
         if sync.freshness(now: now) != .fresh, state.snapshot != nil || sync.errorCode != .unavailable {
             MeasurementStatusView(status: sync)
         }
-        if case .failed(let error, _) = state, action == nil {
-            Text(ProviderFailureCode(error).nextStep).font(.caption)
+        if let failure = failure(sync), action == nil {
+            Text(failure.nextStep).font(.caption)
                 .foregroundStyle(warningColor(.watch, theme: theme, increasedContrast: contrast == .increased))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -644,6 +646,13 @@ public struct ProviderSection: View {
                 .buttonStyle(.borderedProminent).controlSize(.small)
                 .tint(action.isWarning ? .orange : provider.accent)
         }
+    }
+
+    /// A failed read's code: from the Mac's report when given, else from the state (`.unavailable` is no failure there).
+    private func failure(_ sync: ProviderSyncStatus) -> ProviderFailureCode? {
+        if syncStatus != nil { return sync.errorCode }
+        if case .failed(let error, _) = state { return ProviderFailureCode(error) }
+        return nil
     }
 
     /// "Showing Included total · Grok Bot unavailable. Main choice saved." and other optional sources without a reading.
