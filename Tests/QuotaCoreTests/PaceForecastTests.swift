@@ -521,51 +521,60 @@ struct AssessmentFixtureArithmeticTests {
     }
 }
 
-/// Phase A1 · intended behaviour, NOT enforced yet. Each test states a proposed rule (Docs/redesign-astra-6.3.md §4)
-/// against today's API and fails on today's code by design. Phase B (RateEstimator, RiskPolicy) enables these, or
-/// replaces them with equivalents on the new API, in the same PR that implements the rule.
-@Suite(.disabled("Intended phase B behaviour; documented in Docs/redesign-astra-6.3.md §4 and not implemented yet"))
+/// Proposed rules of Docs/redesign-astra-6.3.md §4, enforced on the new API since phase B2 (`RateEstimator`). The
+/// legacy `UsageForecaster` keeps its behaviour (see `CurrentForecastCharacterizationTests`) until the release gate.
+/// Tolerances follow the ship gate: a minute and 0.1 point; the session time is held to 10 s so the blended 01:06:00
+/// is told apart from today's recent-only 01:05:06.6.
 struct IntendedForecastTests {
     private typealias F = AssessmentFixtures
 
     @Test func burstBlendsIntoAtMostOneHourThenWindowAverage() throws {
-        let f = try #require(F.grokBurst.forecast())
-        #expect(abs(f.projectedPercent - F.Intended.Grok.blendedAtReset) < 0.1)
-        #expect(f.runsOutAt == nil)
-        #expect(f.risk < .atRisk)                                 // low confidence: no predictive red
+        let e = try #require(F.grokBurst.evidence())
+        let estimate = try #require(e.estimate)
+        #expect(abs(estimate.projectedPercent - F.Intended.Grok.blendedAtReset) < 0.01)
+        #expect(estimate.crossing == nil)
+        #expect(e.confidence == .low)                              // divergent recent rate, long horizon
+        #expect(abs(e.recentWeight - 0.6) < 1e-9)
+        // Today's forecast extrapolates the burst to the reset instead.
+        let legacy = try #require(F.grokBurst.forecast())
+        #expect(abs(legacy.projectedPercent - estimate.projectedPercent) > 0.1)
     }
 
     @Test func singleJumpUsesBaselineOnly() throws {
-        let f = try #require(F.grokOneJump.forecast())
-        #expect(abs(f.projectedPercent - F.Intended.Grok.baselineAtReset) < 0.1)
-        #expect(f.risk < .atRisk)
+        let e = try #require(F.grokOneJump.evidence())
+        #expect(e.recentWeight == 0)
+        #expect(e.risingIntervals == 1)
+        #expect(e.jumpCapsSeverity)
+        #expect(abs(try #require(e.estimate).projectedPercent - F.Intended.Grok.baselineAtReset) < 0.01)
     }
 
     @Test func tenMinuteRiseCannotChangeTheCentralRate() throws {
         let now = F.grokMeasured
         let rise = [UsageSample(at: now.addingTimeInterval(-600), percent: 30), UsageSample(at: now, percent: 31)]
-        let f = try #require(UsageForecaster.forecast(window: F.grokWindow(), samples: rise, now: now, calendar: F.calendar))
-        #expect(f.basis == .windowAverage)
+        let e = try #require(RateEstimator.evidence(window: F.grokWindow(), samples: rise, measuredAt: now, calendar: F.calendar))
+        #expect(e.recentWeight == 0)
+        #expect(abs(try #require(e.estimate).projectedPercent - F.Intended.Grok.baselineAtReset) < 0.01)
     }
 
     @Test func sessionCrossesAtBlendedTime() throws {
-        let f = try #require(F.sessionRise.forecast())
-        let out = try #require(f.runsOutAt)
-        #expect(abs(out.timeIntervalSince(F.Intended.Session.likelyFull)) < 60)
+        let e = try #require(F.sessionRise.evidence())
+        let out = try #require(e.estimate?.crossing)
+        #expect(abs(out.timeIntervalSince(F.Intended.Session.likelyFull)) < 10)
+        #expect(e.confidence == .strong)
+        // Today: 01:05:06.6, outside the tolerance.
+        let legacy = try #require(F.sessionRise.forecast()?.runsOutAt)
+        #expect(abs(legacy.timeIntervalSince(F.Intended.Session.likelyFull)) > 10)
     }
 
     @Test func paceSpeaksPointsAndEven() throws {
         let pace = try #require(F.sessionRise.window.pace(now: F.sessionMeasured, calendar: F.calendar))
-        #expect(pace.label == "9 pts above even")
+        #expect(pace.evenLabel == "9 pts above even")
         let grok = try #require(F.grokBurst.window.pace(now: F.grokMeasured, calendar: F.calendar))
-        #expect(grok.label == "Near even")
+        #expect(grok.evenLabel == "Near even")
+        let quiet = F.grokWindow(used: 2)
+        #expect(try #require(quiet.pace(now: F.grokMeasured, calendar: F.calendar)).evenLabel == "31 pts below even")
     }
 
-    @Test func staleHundredIsLastMeasuredNotLive() {
-        let reset = F.sessionReset
-        let full = UsageWindow(id: "s", kind: .session, title: "Session", usedPercent: 100, resetsAt: reset)
-        let measured = reset.addingTimeInterval(-3 * 3_600)
-        #expect(UsageForecaster.forecast(window: full, samples: [], now: measured.addingTimeInterval(7_200),
-                                         measuredAt: measured, staleAfter: 900, calendar: F.calendar) == nil)
-    }
+    @Test(.disabled("Phase B3: needs the risk policy's expiry; enabled there"))
+    func staleHundredIsLastMeasuredNotLive() {}
 }

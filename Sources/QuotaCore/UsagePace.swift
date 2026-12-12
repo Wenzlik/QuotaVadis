@@ -61,6 +61,13 @@ public struct UsagePace: Sendable, Hashable {
         }
     }
 
+    /// The proposed wording (§4.2): "Near even" inside the 3-point deadband, otherwise "N pts above/below even" —
+    /// percentage points, not a percent. Not shown by the views until phase C.
+    public var evenLabel: String {
+        guard status != .onPace else { return "Near even" }
+        return "\(Int(abs(deltaPercent).rounded())) pts \(deltaPercent < 0 ? "below" : "above") even"
+    }
+
     /// Tooltip for `label`: "9% over pace: you've used 97%, an even pace would be 88% by now (window elapsed 88%). …".
     /// Each number is the real value rounded on its own (used% as the bar shows it, the even pace where the marker
     /// sits), so used minus even pace may differ by a point from the label's rounded delta.
@@ -74,6 +81,43 @@ public struct UsagePace: Sendable, Hashable {
         case .onPace: return "On pace: \(facts); within 3 points counts as on pace. \(marker)"
         case .under, .over: return "\(label): \(facts). \(marker)"
         }
+    }
+}
+
+public extension RateInput {
+    /// A window as measured at `measuredAt`. The start comes from the window's length; its provenance from the
+    /// mapper's `durationOrigin`, or for older payloads from how the length was found (reported seconds, the
+    /// documented 5 h / 7 d contracts, a calendar month back, nothing for model windows).
+    init(window: UsageWindow, measuredAt: Date, staleAt: Date? = nil, calendar: Calendar = .current) {
+        let origin: DurationOrigin = window.durationOrigin ?? {
+            if let seconds = window.windowSeconds, seconds > 0 { return .reported }
+            switch window.kind {
+            case .session, .weekly: return .providerContract
+            case .monthly: return .calendarEstimate
+            case .model, .credits: return .unknown
+            }
+        }()
+        self.init(used: window.usedPercent, measuredAt: measuredAt, start: window.windowStart(calendar: calendar),
+                  reset: window.resetsAt, origin: origin, staleAt: staleAt)
+    }
+
+    /// A capped amount (§4.7): percent of cap, with one native increment (a cent, or one credit) as the resolution.
+    /// Credit lines carry no length, so the cycle start is the caller's.
+    init?(credits: UsageCredits, measuredAt: Date, start: Date?, origin: DurationOrigin? = nil, staleAt: Date? = nil) {
+        guard let percent = credits.usedPercent, let cap = credits.limit else { return nil }
+        let increment = credits.isCredits ? 1 : 0.01
+        self.init(used: percent, measuredAt: measuredAt, start: start, reset: credits.resetsAt, origin: origin,
+                  resolution: increment / cap * 100, staleAt: staleAt)
+    }
+}
+
+public extension RateEstimator {
+    /// The proposed estimator for one window and the samples a host kept for it (phase B2: in memory only, beside
+    /// `UsageForecaster`).
+    static func evidence(window: UsageWindow, samples: [UsageSample], measuredAt: Date, staleAt: Date? = nil,
+                         calendar: Calendar = .current, policy: ForecastPolicy = .current) -> Evidence? {
+        evidence(for: RateInput(window: window, measuredAt: measuredAt, staleAt: staleAt, calendar: calendar),
+                 history: samples, policy: policy)
     }
 }
 

@@ -4,8 +4,8 @@ import Foundation
 /// Synthetic readings for the Astra 6.3 redesign (Docs/redesign-astra-6.3.md §4.6). Fixed clocks in GMT, five-minute
 /// samples with linear rises across the last hour. No live data: these reproduce the two documented times only.
 ///
-/// `Intended` holds the values the proposed estimator (§4.2–4.5) must produce. Phase A only checks that the fixtures
-/// reproduce the documented arithmetic; nothing in the product is held to them until phase B implements the policy.
+/// `Intended` holds the values the proposed estimator (§4.2–4.5) must produce. `RateEstimatorTests` and
+/// `IntendedForecastTests` hold `RateEstimator` to them (phase B2), `IntendedRiskTests` the risk policy (phase B3).
 enum AssessmentFixtures {
     static let calendar: Calendar = {
         var c = Calendar(identifier: .gregorian)
@@ -29,6 +29,12 @@ enum AssessmentFixtures {
             var earlier = window
             earlier.usedPercent = kept.last?.percent ?? window.usedPercent
             return Timeline(window: earlier, measuredAt: date, samples: kept)
+        }
+
+        /// The proposed estimator (phase B2) on the same readings.
+        func evidence(staleAt: Date? = nil) -> Evidence? {
+            RateEstimator.evidence(window: window, samples: samples, measuredAt: measuredAt, staleAt: staleAt,
+                                   calendar: AssessmentFixtures.calendar)
         }
 
         func forecast(now: Date? = nil) -> UsageForecast? {
