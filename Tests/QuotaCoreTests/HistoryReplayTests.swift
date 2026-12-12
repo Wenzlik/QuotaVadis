@@ -18,15 +18,22 @@ struct HistoryReplayTests {
         var provider: ProviderID = .claude
         /// Cursor's plan dollars listed beside the window as its included mirror, reading the same.
         var mirrored = false
+        /// The samples are a capped budget of this many dollars (the limit replayed), beside its plan window at half
+        /// the percent. 0.6.4 had no forecast for budgets, so today's policy never warns on one.
+        var budgetCap: Double? = nil
 
         /// The first measured reading at or past the cap; nil when the cycle ended below it.
         var crossedAt: Date? { samples.first { $0.percent >= 100 }?.at }
 
         func snapshot(_ sample: UsageSample) -> UsageSnapshot {
             var window = self.window
-            window.usedPercent = sample.percent
-            let credits = mirrored ? [UsageCredits(id: window.id, title: "Included usage", used: sample.percent, limit: 100,
+            window.usedPercent = budgetCap == nil ? sample.percent : sample.percent / 2
+            var credits = mirrored ? [UsageCredits(id: window.id, title: "Included usage", used: sample.percent, limit: 100,
                                                    resetsAt: window.resetsAt, role: .includedMirror)] : []
+            if let cap = budgetCap {
+                credits.append(UsageCredits(id: "od", title: "On-demand", used: sample.percent * cap / 100, limit: cap,
+                                            resetsAt: window.resetsAt, role: .cappedBudget))
+            }
             return UsageSnapshot(provider: provider, account: "a", plan: nil, windows: [window], credits: credits,
                                  fetchedAt: sample.at, deviceName: "Mac")
         }
@@ -44,6 +51,8 @@ struct HistoryReplayTests {
         var proposed: Severity?
         /// Likely-full notifications the opt-in forecast category raised here.
         var likelyAlerts: Int
+        /// The proposed central estimate at reset, in percent; nil without one.
+        var estimate: Double?
         var frame: AssessmentFrame
     }
 
@@ -61,12 +70,13 @@ struct HistoryReplayTests {
                                          staleAt: sample.at.addingTimeInterval(staleAfter))
             let frame = AssessmentEngine.ingest([input], deviceID: "mac", history: history, previous: states, calendar: F.calendar)
             states = frame.states
-            let limit = frame.limits[0]
+            let limit = frame.limits.first { trace.budgetCap == nil || $0.kind == .budget } ?? frame.limits[0]
             let raised = alerts.evaluate(snapshots: [snapshot], frame: frame, now: sample.at)
-            steps.append(Step(at: sample.at, used: sample.percent, today: today?.risk == .atRisk,
+            steps.append(Step(at: sample.at, used: sample.percent, today: trace.budgetCap == nil && today?.risk == .atRisk,
                               baseline: sample.percent < 100 && limit.evidence?.baselineCrossing != nil,
                               proposed: DisplayFrame.Entry(limit, at: sample.at).severity,
-                              likelyAlerts: raised.filter { $0.kind == .likely }.count, frame: frame))
+                              likelyAlerts: raised.filter { $0.kind == .likely }.count,
+                              estimate: limit.evidence?.estimate?.projectedPercent, frame: frame))
         }
         return steps
     }
@@ -88,6 +98,39 @@ struct HistoryReplayTests {
             }
         }
         return score
+    }
+
+    /// The rest of point 2 for the proposed policy: lead from the first confirmed warning to the measured full,
+    /// entries into Likely (flapping), estimate coverage while below the cap, and the last estimate's error against
+    /// where a cycle that stayed below the cap ended.
+    struct Metrics {
+        var score = Score()
+        var leads: [TimeInterval] = []
+        /// Per trace, in order.
+        var likelyEntries: [Int] = []
+        var covered = 0
+        var measured = 0
+        var endErrors: [Double] = []
+        var coverage: Double { measured == 0 ? 0 : Double(covered) / Double(measured) }
+    }
+
+    static func metrics(_ runs: [(Trace, [Step])]) -> Metrics {
+        var m = Metrics()
+        m.score = score(runs) { $0.proposed == .likely }
+        for (trace, steps) in runs {
+            if let crossed = trace.crossedAt, let first = steps.first(where: { $0.proposed == .likely })?.at, first < crossed {
+                m.leads.append(crossed.timeIntervalSince(first))
+            }
+            let previous: [Severity?] = [nil] + steps.map { $0.proposed }
+            m.likelyEntries.append(zip(previous, steps).filter { $1.proposed == .likely && $0 != .likely }.count)
+            let open = steps.filter { $0.used < 100 }
+            m.measured += open.count
+            m.covered += open.filter { $0.estimate != nil }.count
+            if trace.crossedAt == nil, let last = steps.last, let projected = steps.dropLast().last(where: { $0.estimate != nil })?.estimate {
+                m.endErrors.append(abs(projected - last.used))
+            }
+        }
+        return m
     }
 
     // MARK: Traces
@@ -126,12 +169,27 @@ struct HistoryReplayTests {
     static let sessionHeavy = Trace(name: "Claude Code", window: session("Session"),
                                     samples: (0...40).map { UsageSample(at: sessionStart.addingTimeInterval(Double($0) * 300), percent: 2.5 * Double($0)) })
 
+    /// The heavy session read every 10 min instead of 5.
+    static let sessionHeavyEvery10 = Trace(name: "Claude Code", window: session("Session"),
+                                           samples: (0...20).map { UsageSample(at: sessionStart.addingTimeInterval(Double($0) * 600), percent: 5 * Double($0)) })
+
+    /// A $20 capped budget on a reported weekly plan, read hourly: $0.08 an hour from the start, 67.1% ten minutes
+    /// before the reset (67.2% projected).
+    private static let budgetStart = F.date(2026, 12, 7, 0, 0)
+    static let budgetSteady = Trace(name: "Cursor",
+                                    window: UsageWindow(id: "plan", kind: .weekly, title: "Included", usedPercent: 0,
+                                                        resetsAt: budgetStart.addingTimeInterval(604_800), windowSeconds: 604_800,
+                                                        durationOrigin: .reported),
+                                    samples: (0...167).map { UsageSample(at: budgetStart.addingTimeInterval(Double($0) * 3_600), percent: 0.4 * Double($0)) }
+                                        + [UsageSample(at: budgetStart.addingTimeInterval(604_200), percent: 0.4 * (167 + 50.0 / 60))],
+                                    provider: .cursor, budgetCap: 20)
+
     static let syntheticSet = [weeklyBurst, weeklyOneJump, sessionCrossing, sessionSteady, sessionHeavy]
 
     // MARK: Policies compared
 
     @Test func everyOutcomeIsMeasured() throws {
-        for trace in Self.syntheticSet + [Self.mirroredPlan] {
+        for trace in Self.syntheticSet + [Self.mirroredPlan, Self.sessionHeavyEvery10, Self.budgetSteady] {
             let last = try #require(trace.samples.last)
             let reset = try #require(trace.window.resetsAt)
             if trace.crossedAt == nil { #expect(reset.timeIntervalSince(last.at) <= 1_800, "\(trace.name) ends unmeasured") }
@@ -165,6 +223,46 @@ struct HistoryReplayTests {
             #expect(confirmed.map { $0 < crossed } ?? false, "\(trace.name) confirmed only after the crossing")
             #expect(notified == 1)
         }
+    }
+
+    /// Point 2, scored apart: sessions, multi-day plans and capped amounts each keep zero false alarms and misses,
+    /// enter Likely at most once per cycle, carry an estimate on nearly every reading and end where it said.
+    @Test func separatedSetsKeepLeadCoverageAndEndError() {
+        let sessions = Self.metrics([Self.sessionCrossing, Self.sessionSteady, Self.sessionHeavy].map { ($0, Self.replay($0)) })
+        #expect(sessions.score == Score())
+        #expect(sessions.leads.count == 2 && sessions.leads.allSatisfy { $0 >= 300 })
+        #expect(sessions.likelyEntries == [1, 0, 1] as [Int])
+        #expect(sessions.coverage >= 0.9)
+        // 60% projected all along, 59% measured five minutes before the reset.
+        #expect(sessions.endErrors.count == 1 && sessions.endErrors.allSatisfy { $0 <= 1.5 })
+
+        let plans = Self.metrics([Self.weeklyBurst, Self.weeklyOneJump, Self.mirroredPlan].map { ($0, Self.replay($0)) })
+        #expect(plans.score == Score())
+        #expect(plans.likelyEntries == [0, 0, 0] as [Int])
+        #expect(plans.coverage >= 0.8)
+        #expect(plans.endErrors.count == 3)
+
+        let capped = Self.metrics([(Self.budgetSteady, Self.replay(Self.budgetSteady, staleAfter: 7_200))])
+        #expect(capped.score == Score())
+        #expect(capped.likelyEntries == [0] as [Int])
+        #expect(capped.coverage >= 0.9)
+        #expect(capped.endErrors.count == 1 && capped.endErrors.allSatisfy { $0 <= 1 })
+    }
+
+    /// Point 2, sampling cadence: the same heavy session read every 5 or every 10 min is confirmed once, hours
+    /// ahead, and the warning moves by no more than one interval.
+    @Test func samplingCadenceMovesTheWarningByAtMostOneInterval() throws {
+        let every5 = Self.replay(Self.sessionHeavy)
+        let every10 = Self.replay(Self.sessionHeavyEvery10, staleAfter: 1_200)
+        let m5 = Self.metrics([(Self.sessionHeavy, every5)])
+        let m10 = Self.metrics([(Self.sessionHeavyEvery10, every10)])
+        #expect(m5.score == Score() && m10.score == Score())
+        #expect(m5.likelyEntries == [1] as [Int] && m10.likelyEntries == [1] as [Int])
+        let lead5 = try #require(m5.leads.first)
+        let lead10 = try #require(m10.leads.first)
+        #expect(lead5 >= 3_600 && lead10 >= 3_600)
+        #expect(abs(lead5 - lead10) <= 600)
+        #expect(every10.reduce(0) { $0 + $1.likelyAlerts } == 1)
     }
 
     /// Gate 3: both §4.6 timelines, replayed, match to the minute and to 0.1 point.
