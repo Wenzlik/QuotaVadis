@@ -332,7 +332,15 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     /// Newest accepted measurement time per instance, so a replay is recognised even for a snapshot without windows
     /// (credits only). Optional: files written before it existed decode without it.
     private var measuredAt: [String: Date]?
+    /// The newest accepted reading per instance, every window in order (`id=percent`). A replay is recognised by the
+    /// whole reading, so two windows sharing an id (Codex primary and secondary without a length are both
+    /// "session") cannot pass as a new reading. Optional: older files decode without it.
+    private var lastReading: [String: [String]]?
     public init() {}
+
+    private static func reading(_ snapshot: UsageSnapshot) -> [String] {
+        snapshot.windows.map { "\($0.id)=\($0.usedPercent)" }
+    }
 
     public static func key(instanceID: String, windowID: String) -> String {
         "\(instanceID)/\(windowID)"
@@ -377,6 +385,7 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         measuredAt = measuredAt?.filter { entry in
             entry.value >= cutoff || samples.keys.contains { $0.hasPrefix(entry.key + "/") }
         }
+        lastReading = lastReading?.filter { measuredAt?[$0.key] != nil }
     }
 
     /// Records one measurement at its own time (`fetchedAt`), never at the time it was handed over. A replay — a cached
@@ -392,13 +401,15 @@ public struct UsageHistory: Codable, Sendable, Hashable {
             // Saved files keep whole seconds (ISO 8601), so a replay read back from disk can look up to 1 s newer.
             // Within that second it is a replay only if it also reads the same; a new reading is kept.
             let sameSecond = snapshot.fetchedAt.timeIntervalSince1970.rounded(.down) == newest.timeIntervalSince1970.rounded(.down)
-            let sameReading = snapshot.windows.allSatisfy { window in
-                samples[Self.key(instanceID: snapshot.instanceID, windowID: window.id)]?.last?.percent == window.usedPercent
-            }
+            let sameReading = lastReading?[snapshot.instanceID].map { $0 == Self.reading(snapshot) }
+                ?? snapshot.windows.allSatisfy { window in      // files written before `lastReading`
+                    samples[Self.key(instanceID: snapshot.instanceID, windowID: window.id)]?.last?.percent == window.usedPercent
+                }
             if sameSecond, sameReading { return false }
         }
         record(snapshot, at: snapshot.fetchedAt)
         measuredAt = (measuredAt ?? [:]).merging([snapshot.instanceID: snapshot.fetchedAt]) { max($0, $1) }
+        lastReading = (lastReading ?? [:]).merging([snapshot.instanceID: Self.reading(snapshot)]) { $1 }
         return true
     }
 

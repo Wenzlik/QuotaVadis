@@ -255,3 +255,34 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     #expect(result["claude"] == nil)
     #expect(result["codex"]?.snapshot != nil)
 }
+
+/// Codex primary and secondary windows without a length both map to id "session". A replay of that payload (here
+/// read back from disk, so it looks up to 1 s newer) must be recognised by the whole reading in order; comparing
+/// each window with the key's last sample (20%) let the 10% window pass, re-recorded both and reset the series.
+@Test func replayWithDuplicateWindowIDsIsRecognised() throws {
+    let json = #"{"rate_limit":{"primary_window":{"used_percent":10,"reset_at":1788806972},"secondary_window":{"used_percent":20,"reset_at":1788806972}}}"#
+    var snapshot = CodexUsageFetcher.snapshot(from: try JSONDecoder().decode(CodexUsageResponse.self, from: Data(json.utf8)),
+                                              account: nil, fallbackPlan: nil)
+    #expect(snapshot.windows.map(\.id) == ["session", "session"])
+    snapshot.fetchedAt = Date(timeIntervalSince1970: 1_788_800_000.4)
+    var history = UsageHistory()
+    let accepted = history.recordMeasurement(snapshot)
+    #expect(accepted)
+    let before = history.samples(instanceID: "codex", windowID: "session")
+
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try history.save(to: url)
+    var loaded = UsageHistory.load(from: url)
+    let replayed = loaded.recordMeasurement(snapshot)
+    #expect(!replayed)
+    #expect(loaded.samples(instanceID: "codex", windowID: "session").map(\.percent) == before.map(\.percent))
+
+    // In memory too, and a genuinely new reading in the same second is still taken.
+    let again = history.recordMeasurement(snapshot)
+    #expect(!again)
+    var changed = snapshot
+    changed.windows[1].usedPercent = 21
+    let taken = history.recordMeasurement(changed)
+    #expect(taken)
+}
