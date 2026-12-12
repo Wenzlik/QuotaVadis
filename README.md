@@ -36,7 +36,8 @@ You do not need the DMG again after the first install.
   or "N pts above/below even". The tick on the bar marks even use. Pace alone never turns anything red.
 - **Estimate** projects usage at reset ("~55% at reset"). It uses the window average and blends in the last hour
   only when there are enough rising readings, and only for the next hour. Each estimate names its basis
-  (Window avg, Blended) and its confidence; low confidence never warns.
+  (Window avg, Blended) and its confidence; a low-confidence estimate can ask you to watch a limit, never mark it
+  likely full.
 - **Recent burst**: when the last hour alone would fill the limit much earlier, the card says so as a labelled
   "If the last 60 min continue…" scenario, not as a warning.
 - Red means reached, or likely full early after the estimate was confirmed on repeated current readings. A stale
@@ -54,8 +55,8 @@ Sync to iCloud is optional (Settings ▸ Sync & Widgets). It sends usage limits,
 account email, organization and plan, Mac name, and project names and paths to your private iCloud database,
 plus derived recent activity rates and limit estimates so the iPhone and widgets show the same estimate as the
 Mac. Turn off "Share estimates with other devices" to keep that rate evidence on the Mac; the iPhone then shows
-measured values with its own local estimate and no predictive warnings. Login credentials, raw logs and raw
-usage history are never synced. Main bar choices are not synced.
+measured values with its own local estimate, which can show Watch but never Likely full or a prediction alert.
+Login credentials, raw logs and raw usage history are never synced. Main bar choices are not synced.
 
 ## Where the data comes from
 
