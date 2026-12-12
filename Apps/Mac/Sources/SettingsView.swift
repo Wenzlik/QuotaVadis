@@ -228,12 +228,39 @@ struct SettingsView: View {
 
     /// §3.3 "Limits & appearance": theme, where the summary goes, density and each account's main bar. Every change
     /// applies at once; the card menus bind to the same values.
-    private var limits: some View {
-        let pickable = model.visibleInstances.compactMap { instance -> (instance: AppModel.Instance, choices: [(key: String, title: String)])? in
-            guard let snapshot = model.states[instance.id]?.snapshot else { return nil }
-            let choices = LimitSelection.mainChoices(in: snapshot)
-            return choices.count > 1 ? (instance, choices) : nil
+    private typealias MainBarPick = (instance: AppModel.Instance, choices: [(key: String, title: String)])
+
+    /// Accounts with more than one limit to choose the main bar from.
+    private var mainBarPicks: [MainBarPick] {
+        var picks: [MainBarPick] = []
+        for instance in model.visibleInstances {
+            guard let snapshot = model.states[instance.id]?.snapshot else { continue }
+            let choices: [(key: String, title: String)] = LimitSelection.mainChoices(in: snapshot)
+            if choices.count > 1 { picks.append((instance: instance, choices: choices)) }
         }
+        return picks
+    }
+
+    private func mainBarsSection(_ pickable: [MainBarPick]) -> some View {
+        Section {
+            ForEach(pickable, id: \.instance) { (item: MainBarPick) in
+                Picker(model.title(for: item.instance), selection: model.primaryWindowBinding(item.instance.id)) {
+                    Text("Automatic").tag(String?.none)
+                    ForEach(item.choices, id: \.key) { (choice: (key: String, title: String)) in
+                        Text(choice.title).tag(Optional(choice.key))
+                    }
+                }
+            }
+        } header: {
+            Text("Main bars")
+        } footer: {
+            Text("Which limit gets the big bar on each card; the others move to the small cards below. Automatic shows the session, else the first limit. Also in the card’s right-click menu.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var limits: some View {
+        let pickable = mainBarPicks
         return pane {
             Section {
                 Picker("Theme", selection: $model.appTheme) {
@@ -269,19 +296,7 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !pickable.isEmpty {
-                Section {
-                    ForEach(pickable, id: \.instance) { item in
-                        Picker(model.title(for: item.instance), selection: model.primaryWindowBinding(item.instance.id)) {
-                            Text("Automatic").tag(String?.none)
-                            ForEach(item.choices, id: \.key) { Text($0.title).tag(Optional($0.key)) }
-                        }
-                    }
-                } header: {
-                    Text("Main bars")
-                } footer: {
-                    Text("Which limit gets the big bar on each card; the others move to the small cards below. Automatic shows the session, else the first limit. Also in the card’s right-click menu.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                mainBarsSection(pickable)
             }
         }
     }
