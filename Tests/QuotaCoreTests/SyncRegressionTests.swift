@@ -447,6 +447,30 @@ private struct Payload064: Decodable {
     #expect(abs(scenario.projectedPercent - (try #require(mac.evidence?.scenario)).projectedPercent) < 1e-9)
 }
 
+/// A Likely entry without the confirmed central crossing behind it is rejected alone: the phone keeps the reading
+/// and its labelled local estimate, never predictive red taken on trust.
+@Test func likelyEvidenceWithoutItsEstimateFallsBack() throws {
+    let s = EvidenceFixture.snapshot
+    let now = AssessmentFixtures.sessionMeasured
+    let edits: [[String]] = [["baselineRate", "validUntil"], ["confirmedAt"]]
+    for removed in edits {
+        let phone = try EvidenceFixture.edited { json in
+            var envelope = json["limitEvidence"] as! [String: Any]
+            var entry = (envelope["entries"] as! [[String: Any]])[0]
+            #expect(entry["stateCode"] as? String == "likely")
+            for key in removed { entry[key] = nil }
+            envelope["entries"] = [entry]
+            json["limitEvidence"] = envelope
+        }
+        #expect(phone.evidence(for: s.windows[0], in: s, now: now) == nil, "kept without \(removed)")
+        let frame = AssessmentEngine.companion(phone, now: now, calendar: AssessmentFixtures.calendar)
+        let limit = try #require(frame.limits.first)
+        #expect(limit.evidence?.isLocal == true)
+        #expect(limit.decision.severity != .likely)
+        #expect(frame.display(at: now).urgentCount == 0)
+    }
+}
+
 /// Evidence is used only for the very reading it describes, and only while current.
 @Test func staleOrMismatchedEvidenceIsRejected() throws {
     let phone = try DevicePayload.decode(EvidenceFixture.payload.encoded())
