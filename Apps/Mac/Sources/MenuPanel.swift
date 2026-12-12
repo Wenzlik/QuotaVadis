@@ -223,7 +223,7 @@ struct MenuPanel: View {
                 .contextMenu {
                     Button("View details") { openDashboard(instance.id, at: nil) }
                     if entries.count > 1 {
-                        Picker("Show as main bar", selection: pickBinding(instance.id)) {
+                        Picker("Show as main bar", selection: model.primaryWindowBinding(instance.id)) {
                             Text("Automatic").tag(String?.none)
                             ForEach(entries) { Text($0.limit.title.components(separatedBy: " · ").last ?? $0.limit.title)
                                 .tag(Optional($0.limit.sourceKey)) }
