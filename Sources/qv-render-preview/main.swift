@@ -1,6 +1,7 @@
 // Renders the redesigned popover's provider sections (Docs/redesign-astra-6.3.md §3.1, phase C2) from QuotaUI with
 // fixture data, 392 pt wide at scale 2, light and dark, into PNG files in the directory given as the first argument;
-// collapsed-light/-dark show the same two cards with Cursor collapsed to one line.
+// collapsed-light/-dark show the same two cards with Cursor collapsed to one line, plus a collapsed second Claude
+// account with a long name and no reset time.
 // Also the iPhone's Limits tab (§3.4, phase D1), 393 pt wide at scale 3: the iOS app's views are not in the package,
 // so it lays out the same QuotaUI sections the app draws, from the Mac's payload through the companion assessment.
 // No network, no Keychain: the readings below go through the real history, estimator and risk policy in memory.
@@ -94,6 +95,23 @@ enum Preview {
                 .padding(collapsed.contains(snapshot.provider) ? 9 : 12)
                 .background(card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.1)))
+            }
+            if !collapsed.isEmpty {
+                // A second Claude account with a long name and no reset time: the name truncates, never the reading.
+                let other = UsageSnapshot(
+                    provider: .claude, account: "gooddata-test", plan: "Team",
+                    windows: [UsageWindow(id: "five_hour", kind: .session, title: "Session", usedPercent: 42,
+                                          resetsAt: nil, windowSeconds: 5 * 3_600)],
+                    fetchedAt: now, deviceName: "Preview")
+                let otherFrame = AssessmentEngine.ingest(
+                    [MeasurementInput(snapshot: other, name: "Claude · GoodData Test", failed: false, staleAt: now.addingTimeInterval(1_800))],
+                    deviceID: "preview", history: UsageHistory(), previous: [:])
+                let otherEntries = otherFrame.limits.map { DisplayFrame.Entry($0, at: now) }
+                CollapsedProviderRow(provider: .claude, title: "Claude · GoodData Test", state: .fresh(other), entries: otherEntries,
+                                     pick: nil, now: now, showDetails: {}, expand: {})
+                    .padding(9)
+                    .background(card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.1)))
             }
             RiskSummaryPanel(frame: frame.display(at: now), placement: .bottom) { _ in }
         }
