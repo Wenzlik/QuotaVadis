@@ -139,3 +139,16 @@ private func snapshot(_ provider: ProviderID = .codex, at date: Date = measuredA
     let payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snap], costs: [], providerStatuses: [s])
     #expect(payload.alertableSnapshots.count == 1)
 }
+
+/// The deadline instant itself is stale, for the status and the forecast alike (§4.1.3: `n >= staleAt`).
+@Test func deadlineInstantIsStaleForStatusAndForecast() throws {
+    let s = status(.fresh(snapshot()), interval: 300)
+    let deadline = try #require(s.staleAt)
+    #expect(s.freshness(now: deadline.addingTimeInterval(-0.001)) == .fresh)
+    #expect(s.freshness(now: deadline) == .stale)
+    let window = snapshot().windows[0]
+    #expect(UsageForecaster.forecast(window: window, samples: [], now: deadline.addingTimeInterval(-0.001), measuredAt: measuredAt,
+                                     staleAfter: s.staleAfter) != nil)
+    #expect(UsageForecaster.forecast(window: window, samples: [], now: deadline, measuredAt: measuredAt,
+                                     staleAfter: s.staleAfter) == nil)
+}

@@ -64,7 +64,7 @@ public struct ProviderSyncStatus: Codable, Sendable, Hashable, Identifiable {
         if errorCode == .unavailable, lastSuccessAt == nil { return .unavailable }
         if errorCode != nil { return lastSuccessAt == nil ? .error : .stale }
         guard let staleAt else { return .unavailable }
-        return now > staleAt ? .stale : .fresh
+        return now >= staleAt ? .stale : .fresh   // at the deadline itself: stale (§4.1.3)
     }
 
     public func label(now: Date = .now) -> String {

@@ -255,7 +255,8 @@ public enum UsageForecaster {
         if used >= 100 {
             return UsageForecast(projectedPercent: used, runsOutAt: nil, resetsAt: reset, ratePerHour: 0, basis: .recent, risk: .exhausted)
         }
-        if let measuredAt, now.timeIntervalSince(measuredAt) > staleAfter { return nil }
+        // Same boundary as `ProviderSyncStatus.freshness`: at the deadline itself the reading is stale.
+        if let measuredAt, now.timeIntervalSince(measuredAt) >= staleAfter { return nil }
         // Everything below is "as of the measurement": the window average and the current sample belong to
         // `measuredAt`, not to the clock (a few refresh intervals at most, given the guard above).
         let asOf = min(measuredAt ?? now, now)
