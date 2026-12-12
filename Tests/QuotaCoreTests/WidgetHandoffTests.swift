@@ -142,7 +142,7 @@ private func tempFile(_ name: String = "payload.json") -> URL {
     let payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snapshot], costs: [])
     let dates = WidgetContent.entryDates(for: payload, now: now)
 
-    let staleAt = snapshot.fetchedAt.addingTimeInterval(ProviderSyncStatus.minimumStaleAfter + 1)
+    let staleAt = snapshot.fetchedAt.addingTimeInterval(ProviderSyncStatus.minimumStaleAfter)
     #expect(dates == [now, staleAt, now.addingTimeInterval(20 * 60)])
     #expect(dates.allSatisfy { $0 < now.addingTimeInterval(WidgetContent.reloadInterval) })
     #expect(payload.status(for: snapshot).freshness(now: dates[1]) == .stale)

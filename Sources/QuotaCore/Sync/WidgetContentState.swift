@@ -59,10 +59,11 @@ public enum WidgetContent {
 
     /// Entry dates for one timeline: now, plus every moment before the next reload at which a measurement turns
     /// stale or a window resets, so the tile changes by itself. Re-reading an unchanged file never rejuvenates a sample.
+    /// The stale entry sits at the deadline itself, the first instant the status reads stale (`now >= staleAt`).
     public static func entryDates(for payload: DevicePayload?, now: Date) -> [Date] {
         let nextReload = now.addingTimeInterval(reloadInterval)
         let boundaries = (payload?.snapshots ?? []).flatMap { snapshot in
-            [snapshot.fetchedAt.addingTimeInterval((payload?.status(for: snapshot).staleAfter ?? ProviderSyncStatus.minimumStaleAfter) + 1)]
+            [snapshot.fetchedAt.addingTimeInterval((payload?.status(for: snapshot).staleAfter ?? ProviderSyncStatus.minimumStaleAfter))]
                 + snapshot.windows.compactMap(\.resetsAt)
         }.filter { $0 > now && $0 < nextReload }
         return [now] + Set(boundaries).sorted()

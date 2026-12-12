@@ -97,7 +97,8 @@ private func snapshot(_ provider: ProviderID = .codex, at date: Date = measuredA
     #expect(phone.staleAt == measuredAt.addingTimeInterval(1_860))
     #expect(phone.staleAt == payload.status(for: snap).staleAt)
     let entries = WidgetContent.entryDates(for: decoded, now: measuredAt.addingTimeInterval(20 * 60))
-    #expect(entries.contains(measuredAt.addingTimeInterval(1_861)))
+    #expect(entries.contains(measuredAt.addingTimeInterval(1_860)))
+    #expect(decoded.status(for: snap).freshness(now: measuredAt.addingTimeInterval(1_860)) == .stale)
 }
 
 /// Skew: a measurement up to a few minutes "from the future" (a Mac clock ahead) reads as fresh with age zero; its
