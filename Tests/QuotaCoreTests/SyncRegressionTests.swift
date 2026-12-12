@@ -478,6 +478,20 @@ private enum EvidenceFixture {
     #expect(healthy.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(60)) != nil)
 }
 
+/// The phone's local forecast follows the same health check: a status past its own deadline has no prediction,
+/// though the snapshot's `fetchedAt` is recent.
+@Test func localForecastNeedsAHealthyCurrentStatus() throws {
+    let measured = AssessmentFixtures.sessionMeasured
+    let s = EvidenceFixture.snapshot
+    var early = s
+    early.fetchedAt = measured.addingTimeInterval(-890)
+    var lapsed = EvidenceFixture.base
+    lapsed.providerStatuses = [ProviderSyncStatus(instanceID: s.instanceID, provider: .claude, state: .fresh(early), lastAttemptAt: nil)]
+    let history = UsageHistory()
+    #expect(history.forecast(for: s.windows[0], snapshot: s, in: lapsed, now: measured.addingTimeInterval(60)) == nil)
+    #expect(history.forecast(for: s.windows[0], snapshot: s, in: EvidenceFixture.base, now: measured.addingTimeInterval(60)) != nil)
+}
+
 /// A measurement ahead of the reader's clock: beyond the 2 min skew a clock mismatch, within it predictions wait
 /// (§4.1.2). Either way no evidence until the clock catches up.
 @Test func futureMeasurementHasNoEvidenceYet() throws {
