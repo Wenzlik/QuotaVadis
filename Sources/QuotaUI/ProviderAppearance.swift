@@ -44,8 +44,17 @@ public struct ProviderMark: View {
     let size: CGFloat
     public init(provider: ProviderID, size: CGFloat = 24) { self.provider = provider; self.size = size }
 
+    /// The brand icons live in the apps' asset catalogs; a host without them (qv-render-preview) gets the symbol tile.
+    static func bundled(_ name: String) -> Bool {
+        #if os(macOS)
+        NSImage(named: name) != nil
+        #else
+        UIImage(named: name) != nil
+        #endif
+    }
+
     public var body: some View {
-        if let name = provider.vendorImageName {
+        if let name = provider.vendorImageName, Self.bundled(name) {
             Image(name)
                 .resizable()
                 .interpolation(.high)
