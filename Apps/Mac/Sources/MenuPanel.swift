@@ -268,16 +268,26 @@ struct MenuPanel: View {
         // The limits the status item shows are outlined in place (§3.3): nothing moves.
         let menuBarSources = Set(model.menuBarReadings(now: now).compactMap { $0?.entry.id })
         return ForEach(instances) { instance in
-            if model.states[instance.id] == nil, model.isRefreshing {
+            let collapsed = model.collapsedCards.contains(instance.id)
+            let loading = model.states[instance.id] == nil && model.isRefreshing
+            if loading && !collapsed {
                 // First read after setup: a spinner, not "sign in and refresh" for the second the fetch takes.
                 loadingCard(instance)
             } else {
                 let entries = frame.limits.filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: now) }
                 // Compact list: an expanded row restores the full card (§3.1); collapsing it returns to the row.
-                let compact = model.panelDensity == .compact && !model.expanded.contains(instance.id)
+                // A collapsed card is one line whatever the density or expansion; expanding it restores either.
+                let compact = !collapsed && model.panelDensity == .compact && !model.expanded.contains(instance.id)
                     ? model.states[instance.id]?.snapshot : nil
                 Group {
-                    if let compact {
+                    if collapsed {
+                        CollapsedProviderRow(provider: instance.provider, title: model.title(for: instance),
+                                             state: model.states[instance.id], entries: entries,
+                                             pick: model.primaryWindowIDs[instance.id], now: now, isLoading: loading,
+                                             showDetails: { openDashboard(instance.id, at: nil) }) {
+                            toggleCollapsed(instance.id)
+                        }
+                    } else if let compact {
                         compactRow(instance, snapshot: compact, entries: entries, menuBarSources: menuBarSources)
                     } else {
                         ProviderSection(provider: instance.provider, title: model.title(for: instance),
@@ -287,17 +297,19 @@ struct MenuPanel: View {
                                         menuBarSources: menuBarSources,
                                         statusInterval: model.measurementInterval(for: instance.id),
                                         action: action(for: instance),
-                                        showDetails: { openDashboard(instance.id, at: $0) }) {
+                                        showDetails: { openDashboard(instance.id, at: $0) },
+                                        collapse: { toggleCollapsed(instance.id) }) {
                             withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
                                 if model.expanded.contains(instance.id) { model.expanded.remove(instance.id) } else { model.expanded.insert(instance.id) }
                             }
                         }
                     }
                 }
-                .padding(compact == nil ? 12 : 9)
+                .padding(collapsed || compact != nil ? 9 : 12)
                 .themedCard(instance.provider.accent, tinted: false)
                 .contextMenu {
                     Button("View details") { openDashboard(instance.id, at: nil) }
+                    Button(collapsed ? "Expand" : "Collapse") { toggleCollapsed(instance.id) }
                     if entries.count > 1 {
                         Picker("Show as main bar", selection: reportedPick(instance.id, entries: entries)) {
                             Text("Automatic").tag(String?.none)
@@ -308,6 +320,11 @@ struct MenuPanel: View {
                 }
             }
         }
+    }
+
+    /// One line or the card as before (`CollapsedCards`): a view of the list, saved per account.
+    private func toggleCollapsed(_ instanceID: String) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { model.collapsedCards.formSymmetricDifference([instanceID]) }
     }
 
     /// Density "Compact list" (§3.1, Decisions 2): per account its main bar, plus every reached or likely limit, which
@@ -325,6 +342,10 @@ struct MenuPanel: View {
                 Text(model.title(for: instance)).font(.callout.weight(.semibold)).lineLimit(1)
                 Spacer(minLength: 6)
                 if others > 0 { Text("+\(others) more").font(.caption).foregroundStyle(.secondary) }
+                Button { toggleCollapsed(instance.id) } label: { Image(systemName: "chevron.up") }
+                    .buttonStyle(.borderless)
+                    .help("Collapse")
+                    .accessibilityLabel("Collapse \(model.title(for: instance))")
                 Button {
                     withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { _ = model.expanded.insert(instance.id) }
                 } label: { Image(systemName: "chevron.down") }
@@ -408,6 +429,8 @@ struct MenuPanel: View {
             attentionOnly = false
             query = ""
         }
+        // A collapsed card shows no limits: the jump opens it, as it opens a compact row.
+        if model.collapsedCards.contains(id.instanceID) { model.collapsedCards.remove(id.instanceID) }
         if let snapshot = model.states[id.instanceID]?.snapshot, !model.expanded.contains(id.instanceID) {
             let entries = frame.limits.filter { $0.id.instanceID == id.instanceID }.map { DisplayFrame.Entry($0, at: .now) }
             let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[id.instanceID], expanded: false)

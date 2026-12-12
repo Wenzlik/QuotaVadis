@@ -260,6 +260,25 @@ struct SettingsView: View {
         }
     }
 
+    /// Per account, one line in the panel or the card as the density draws it; the card's chevron and right-click menu
+    /// change the same choice.
+    private var collapsedCardsSection: some View {
+        Section {
+            ForEach(model.visibleInstances) { instance in
+                Toggle(model.title(for: instance), isOn: Binding(
+                    get: { model.collapsedCards.contains(instance.id) },
+                    set: { collapse in
+                        if collapse { _ = model.collapsedCards.insert(instance.id) } else { _ = model.collapsedCards.remove(instance.id) }
+                    }))
+            }
+        } header: {
+            Text("Collapsed cards")
+        } footer: {
+            Text("A collapsed card is one line in the panel: the account’s main limit, its percentage and reset. It still counts in Most at risk, notifications, the menu bar and widgets. Also from the card’s chevron or right-click menu.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     private var limits: some View {
         let pickable = mainBarPicks
         return pane {
@@ -295,6 +314,9 @@ struct SettingsView: View {
             } footer: {
                 Text("Most at risk sums up the limit closest to running out, with the “1 reached · 1 at risk” count. Hidden removes the summary only: warnings on the cards and notifications stay. The compact list shows each account’s main bar; open an account for the rest.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if !model.visibleInstances.isEmpty {
+                collapsedCardsSection
             }
             if !pickable.isEmpty {
                 mainBarsSection(pickable)
