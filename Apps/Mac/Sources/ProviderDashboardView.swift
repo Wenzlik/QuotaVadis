@@ -82,9 +82,11 @@ struct ProviderDashboardView: View {
 
     private func limits(_ instance: AppModel.Instance, state: ProviderState) -> some View {
         section("Limits", systemImage: "gauge.with.dots.needle.50percent", accent: instance.provider.accent, tinted: false) {
-            TimelineView(.periodic(from: .now, by: 60)) { context in
-                let entries = model.assessmentFrame(now: context.date).limits
-                    .filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: context.date) }
+            // A stable schedule (see MenuBarLabel.minute); its first date is the minute's start, so the clock is read here.
+            TimelineView(.everyMinute) { _ in
+                let now = Date()
+                let entries = model.assessmentFrame(now: now).limits
+                    .filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: now) }
                 VStack(alignment: .leading, spacing: 12) {
                     if entries.isEmpty {
                         Text("No limits read yet.").foregroundStyle(.secondary)
@@ -99,7 +101,7 @@ struct ProviderDashboardView: View {
                             LimitCard(entry: entry, style: .main, explain: { detail = entry.id })
                                 .popover(isPresented: open) { EstimateDetail(entry: entry) }
                             DisclosureGroup("Measurements", isExpanded: shows) {
-                                LimitHistoryChart(entry: entry, samples: samples(of: entry), now: context.date,
+                                LimitHistoryChart(entry: entry, samples: samples(of: entry), now: now,
                                                   accent: instance.provider.accent)
                                     .padding(.top, 4)
                             }
