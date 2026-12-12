@@ -223,7 +223,7 @@ struct MenuPanel: View {
                 .contextMenu {
                     Button("View details") { openDashboard(instance.id, at: nil) }
                     if entries.count > 1 {
-                        Picker("Show as main bar", selection: model.primaryWindowBinding(instance.id)) {
+                        Picker("Show as main bar", selection: reportedPick(instance.id, entries: entries)) {
                             Text("Automatic").tag(String?.none)
                             ForEach(entries) { Text($0.limit.title.components(separatedBy: " · ").last ?? $0.limit.title)
                                 .tag(Optional($0.limit.sourceKey)) }
@@ -237,6 +237,15 @@ struct MenuPanel: View {
     /// The saved main pick, as it is stored: a pick this reading lacks stays saved until the user picks again.
     private func pickBinding(_ instanceID: String) -> Binding<String?> {
         Binding(get: { model.primaryWindowIDs[instanceID] }, set: { model.primaryWindowIDs[instanceID] = $0 })
+    }
+
+    /// The saved pick as the context menu shows it: the pick while one of `entries` (a window or a capped budget) is
+    /// it, Automatic otherwise. Like the visible Main menu, a pick this reading lacks is never written back.
+    private func reportedPick(_ instanceID: String, entries: [DisplayFrame.Entry]) -> Binding<String?> {
+        Binding(get: {
+            let pick = model.primaryWindowIDs[instanceID]
+            return entries.contains { $0.limit.sourceKey == pick } ? pick : nil
+        }, set: { model.primaryWindowIDs[instanceID] = $0 })
     }
 
     private func openDashboard(_ instanceID: String, at sourceKey: String?) {
