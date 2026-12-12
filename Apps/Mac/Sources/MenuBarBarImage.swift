@@ -118,6 +118,7 @@ enum MenuBarBarImage {
             path.close()
             watchColor.setFill()
             path.fill()
+            outline(path)
         case .likely:
             path.move(to: NSPoint(x: rect.midX, y: rect.maxY))
             path.line(to: NSPoint(x: rect.maxX, y: rect.minY))
@@ -125,6 +126,7 @@ enum MenuBarBarImage {
             path.close()
             likelyColor.setFill()
             path.fill()
+            outline(path)
         case .reached:
             let inset = rect.width * 0.29
             let points: [(CGFloat, CGFloat)] = [(inset, 0), (rect.width - inset, 0), (rect.width, inset), (rect.width, rect.height - inset),
@@ -136,6 +138,7 @@ enum MenuBarBarImage {
             path.close()
             reachedColor.setFill()
             path.fill()
+            outline(path)
         case .lastRead:
             let face = NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5))
             face.lineWidth = 1
@@ -149,11 +152,23 @@ enum MenuBarBarImage {
         }
     }
 
+    /// Charcoal edge: the marks sit on the bare menu bar, and a yellow shape alone fades on a light wallpaper
+    /// (~1.5:1). Against the edge every mark reads on light and dark bars alike.
+    private static func outline(_ path: NSBezierPath) {
+        path.lineWidth = 1
+        path.lineJoinStyle = .round
+        charcoal.setStroke()
+        path.stroke()
+    }
+
     private static let watchColor = NSColor(red: 0.98, green: 0.75, blue: 0.25, alpha: 1)
     private static let likelyColor = NSColor(red: 1.0, green: 0.55, blue: 0.2, alpha: 1)
     private static let reachedColor = NSColor(red: 0.96, green: 0.36, blue: 0.34, alpha: 1)
     /// Neutral length: never a usage colour (a red 31% read as trouble while on pace, §2.1).
     private static let circularFill = NSColor.white.withAlphaComponent(0.9)
+    /// Classic's neutral fill: a mid grey in both appearances, so the white, dark-edged digits read over it and over
+    /// the bare track (`labelColor` turned the fill white in dark mode, under white digits).
+    private static let classicFill = NSColor.systemGray
 
     /// Draws `icon` at `scale` within its reserved slot (so badge/text spacing doesn't shift), centred. A
     /// template (alpha-mask) icon is tinted by painting `tint` over the shape it left behind — when `bold`, it is
@@ -221,13 +236,13 @@ enum MenuBarBarImage {
                 NSGraphicsContext.saveGraphicsState()
                 fillPath.addClip()
                 NSBezierPath(rect: NSRect(x: fillRect.minX, y: fillRect.minY, width: fillRect.width, height: fillHeight)).addClip()
-                NSColor.labelColor.withAlphaComponent(0.85).setFill()
+                classicFill.setFill()
                 NSBezierPath(rect: fillRect).fill()
                 NSGraphicsContext.restoreGraphicsState()
             }
         }
         guard let insideText else { return }
-        // White with a dark stroke so the number stays legible over both the coloured fill and the bare track.
+        // White with a dark stroke so the number stays legible over both the grey fill and the bare track.
         let attrs: [NSAttributedString.Key: Any] = [
             .font: classicInsideFont, .foregroundColor: NSColor.white,
             .strokeColor: NSColor.black.withAlphaComponent(0.65), .strokeWidth: -3.0,
