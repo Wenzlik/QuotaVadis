@@ -521,6 +521,7 @@ public struct ProviderSection: View {
     @FocusState private var focused: LimitID?
     @Environment(\.appTheme) private var theme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(provider: ProviderID, title: String, state: ProviderState, entries: [DisplayFrame.Entry], pick: Binding<String?>,
                 detail: Binding<LimitID?>, isExpanded: Bool, now: Date, showsAge: Bool = false, menuBarSources: Set<LimitID> = [],
@@ -547,7 +548,7 @@ public struct ProviderSection: View {
                     Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if !layout.cards.isEmpty {
-                    SecondaryGrid {
+                    SecondaryGrid(singleColumn: typeSize >= .stacksLimitCards) {
                         ForEach(layout.cards) { limit($0, style: .card, isMain: false) }
                     }
                 }
@@ -727,19 +728,20 @@ public extension SourceAvailability {
     }
 }
 
-/// Secondary cards two-up (two 168 pt cells in the 392 pt panel), one column when a cell would get under 156 pt (§3.1);
-/// an odd final card takes the whole row and the cards of a row share its height. A `Layout`, not a lazy grid: the
+/// Secondary cards two-up (two 168 pt cells in the 392 pt panel), one column when a cell would get under 156 pt (§3.1)
+/// or at large Dynamic Type (§3.4); an odd final card takes the whole row and the cards of a row share its height. A `Layout`, not a lazy grid: the
 /// menu panel sizes itself from intrinsic content height (fixedSize), which a lazy container does not report.
 public struct SecondaryGrid: Layout {
     var spacing: CGFloat = 8
     var minimumCell: CGFloat = 156
     /// Width when nothing is proposed: the 392 pt panel less its outer and card insets.
     static let idealWidth: CGFloat = 344
+    var singleColumn = false
 
-    public init() {}
+    public init(singleColumn: Bool = false) { self.singleColumn = singleColumn }
 
     private func rows(_ subviews: Subviews, width: CGFloat) -> [(range: Range<Int>, height: CGFloat)] {
-        let columns = width >= 2 * minimumCell + spacing ? 2 : 1
+        let columns = !singleColumn && width >= 2 * minimumCell + spacing ? 2 : 1
         return stride(from: 0, to: subviews.count, by: columns).map { start in
             let range = start..<min(start + columns, subviews.count)
             let cell = cellWidth(range.count, width: width)

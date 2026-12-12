@@ -20,6 +20,11 @@ extension View {
     }
 }
 
+extension DynamicTypeSize {
+    /// From this size on (§3.4) secondary cards stack in one column and limit text wraps instead of truncating.
+    public static let stacksLimitCards: DynamicTypeSize = .xxLarge
+}
+
 public struct LimitCard: View {
     public enum Style: Sendable { case main, card }
 
@@ -34,6 +39,7 @@ public struct LimitCard: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(entry: DisplayFrame.Entry, style: Style = .main, now: Date? = nil, explain: (() -> Void)? = nil) {
         self.entry = entry; self.style = style; self.now = now; self.explain = explain
@@ -74,7 +80,7 @@ public struct LimitCard: View {
     private func mainBar(_ p: LimitPresentation) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(p.title).font(Self.font(13)).lineLimit(1)
+                Text(p.title).font(Self.font(13)).lineLimit(wraps ? nil : 1)
                 Spacer(minLength: 6)
                 Text(p.percentText)
                     .font(Self.font(18, weight: .semibold, monospaced: true))
@@ -88,7 +94,7 @@ public struct LimitCard: View {
                 Spacer(minLength: 6)
                 if let countdown = p.resetCountdown { Text(countdown).monospacedDigit() }
             }
-            .font(Self.font(12)).foregroundStyle(.secondary).lineLimit(1)
+            .font(Self.font(12)).foregroundStyle(.secondary).lineLimit(wraps ? nil : 1)
             if let pace = p.pace { row(pace, help: p.paceHelp) }
             if let status = p.status { statusBlock(p, status: status, size: 13) }
             if let estimate = p.estimate { row(estimate, info: true) }
@@ -101,7 +107,7 @@ public struct LimitCard: View {
     private func card(_ p: LimitPresentation) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
-                Text(p.title).font(Self.font(11)).lineLimit(2)
+                Text(p.title).font(Self.font(11)).lineLimit(wraps ? nil : 2)
                 Spacer(minLength: 4)
                 Text(p.percentText)
                     .font(Self.font(13, weight: .semibold, monospaced: true))
@@ -121,11 +127,14 @@ public struct LimitCard: View {
                 if let scenario = p.scenario { scenarioLine(scenario, size: 11) }
             }
             .font(Self.font(11)).foregroundStyle(.secondary)
-            .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            .lineLimit(wraps ? nil : 3).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     // MARK: Parts
+
+    /// Large Dynamic Type: text wraps rather than truncating (§3.4).
+    private var wraps: Bool { typeSize >= .stacksLimitCards }
 
     private func bar(_ p: LimitPresentation, height: CGFloat) -> some View {
         GlowBar(percent: p.usedPercent, height: height, marker: p.marker, fill: fill(p.tone))
@@ -180,6 +189,8 @@ public struct LimitCard: View {
                 Text(note).font(Self.font(max(11, size - 1))).limitToneStyle(p.tone == .muted ? .muted : p.tone)
             }
         }
+        // A warning is never cut off, whatever line limit the card gives its other text (§3.1).
+        .lineLimit(nil)
         .fixedSize(horizontal: false, vertical: true)
     }
 

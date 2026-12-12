@@ -15,6 +15,7 @@ struct ProviderDetailView: View {
     @Binding var pick: String?
     /// The limit whose estimate explanation is open as a sheet.
     @State private var explained: LimitID?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScrollView {
@@ -29,7 +30,7 @@ struct ProviderDetailView: View {
                     }
                     if let main = layout.main { limit(main, style: .main) }
                     if !layout.cards.isEmpty {
-                        SecondaryGrid { ForEach(layout.cards) { limit($0, style: .card) } }
+                        SecondaryGrid(singleColumn: typeSize >= .stacksLimitCards) { ForEach(layout.cards) { limit($0, style: .card) } }
                     }
                     if entries.isEmpty { Text("No limits reported").font(.footnote).foregroundStyle(.secondary) }
                 }
