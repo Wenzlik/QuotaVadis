@@ -58,17 +58,19 @@ struct MenuBarLabel: View {
     @Environment(\.openWindow) private var openWindow
     /// Per launch: the label is the one view that exists from startup, so it presents the welcome window once.
     @State private var presentedWelcome = false
+    /// Re-resolved every minute like the panel, so a reset, a reading going stale or an estimate expiring between two
+    /// refreshes reaches the number, its mark and VoiceOver. Not a TimelineView: MenuBarExtra re-evaluates the label on
+    /// every button update, a `.periodic(from: .now, …)` schedule is then new each time, resets and invalidates the label
+    /// again, and the app hangs at launch with the main thread at 100 % (0.7.0-dev). See `MenuBarLabelClockGuardTests`.
+    @State private var now = Date()
 
     var body: some View {
-        // Re-resolved every minute like the panel, so a reset, a reading going stale or an estimate expiring between
-        // two refreshes reaches the number, its mark and VoiceOver.
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            let readings = model.menuBarReadings(now: context.date)
-            let text = model.menuBarAccessibilityLabel(readings, now: context.date)
-            MenuBarLabelContent(model: model, slots: readings.map { model.menuBarSlot($0) })
-                .accessibilityLabel(text)
-                .help(text)
-        }
+        let readings = model.menuBarReadings(now: now)
+        let text = model.menuBarAccessibilityLabel(readings, now: now)
+        MenuBarLabelContent(model: model, slots: readings.map { model.menuBarSlot($0) })
+            .accessibilityLabel(text)
+            .help(text)
+            .task { await tickEveryMinute() }
             .task {
                 guard !model.hasOnboarded, !presentedWelcome else { return }
                 presentedWelcome = true
@@ -79,6 +81,15 @@ struct MenuBarLabel: View {
             .onChange(of: WidgetLinks.shared.pending, initial: true) { _, _ in followPending() }
             // A link that came before the first reading waits for it rather than saying "Selection unavailable".
             .onChange(of: model.lastRefresh) { _, _ in followPending() }
+    }
+
+    /// Sleeps to the next whole minute and moves `now`; ends when the label goes away (sleep throws on cancellation).
+    private func tickEveryMinute() async {
+        while true {
+            let toNextMinute = 60 - Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
+            do { try await Task.sleep(for: .seconds(toNextMinute)) } catch { return }
+            now = Date()
+        }
     }
 
     /// A widget tap (§3.5): its limit in the dashboard, scrolled to and opened; the panel for the overview; and when the
