@@ -545,14 +545,14 @@ public struct ProviderSection: View {
                         ForEach(layout.cards) { limit($0, style: .card, isMain: false) }
                     }
                 }
-                let shown = Set(([layout.main].compactMap { $0 } + layout.cards).filter { $0.limit.kind == .budget }.map(\.limit.sourceKey))
-                // Money already spent stays visible; an included plan is its window, never a second spend line.
-                let spend = snapshot.credits.filter {
-                    $0.used > 0 && $0.role != .includedMirror && !shown.contains(LimitSelection.budgetKey($0.id))
-                }
+                // Money already spent stays visible as its own line (§3.2), also beside its budget's card, which shows
+                // only the percentage: "$95.00 / $100.00". An included plan is its window, never a second spend line.
+                let spend = snapshot.credits.filter { $0.used > 0 && $0.role != .includedMirror }
                 // A budget waiting behind "+N more" already shows as its spend line: not counted twice.
+                let shown = Set(([layout.main].compactMap { $0 } + layout.cards).map(\.limit.sourceKey))
                 let budgets = Set(entries.filter { $0.limit.kind == .budget }.map(\.limit.sourceKey))
-                let more = max(0, layout.more - spend.filter { budgets.contains(LimitSelection.budgetKey($0.id)) }.count)
+                let hidden = spend.filter { budgets.contains(LimitSelection.budgetKey($0.id)) && !shown.contains(LimitSelection.budgetKey($0.id)) }
+                let more = max(0, layout.more - hidden.count)
                 ForEach(spend) { CreditsLine(credits: $0) }
                 if more > 0 || isExpanded || showDetails != nil {
                     HStack {

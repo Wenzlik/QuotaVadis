@@ -101,8 +101,9 @@ struct ProviderDashboardView: View {
                 if let notice = snapshot.modelLimitNotice {
                     Label(notice, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
                 }
-                // Lines that are not limits: paid meters, balances, the included plan in money.
-                ForEach(snapshot.credits.filter { $0.limit == nil || ($0.role != nil && $0.role != .cappedBudget) }) { CreditsLine(credits: $0) }
+                // Every amount in money: paid meters, balances, the included plan, and each capped budget's spend and cap,
+                // which its card above shows only as a percentage.
+                ForEach(snapshot.credits) { CreditsLine(credits: $0) }
             }
             if case .failed(let error, _) = state {
                 Label(ProviderFailureCode(error).nextStep, systemImage: "exclamationmark.circle").font(.callout)
