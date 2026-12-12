@@ -66,14 +66,23 @@ private func cursorFixture() throws -> CursorUsageSummary {
 /// included dollars no longer raises the paid extra-usage alert.
 @Test func includedMirrorNeverEntersGrowthAlerts() throws {
     let r = try cursorFixture()
-    let before = CursorUsageFetcher.snapshot(from: r, bot: nil, account: nil)
-    var after = before
-    after.credits[0].used += 1
-    #expect(after.credits[0].role == .includedMirror)
-    var engine = QuotaAlertEngine(warnAtPercent: 90, notifyOnReset: false)
-    _ = engine.evaluate(snapshots: [before])
-    let alerts = engine.evaluate(snapshots: [after])
-    #expect(alerts.isEmpty)
+    let fixture = CursorUsageFetcher.snapshot(from: r, bot: nil, account: nil)
+    #expect(fixture.credits[0].role == .includedMirror)
+    // A later measurement (a repeated fetchedAt is skipped) where the line grew by $1, with the line in `role`.
+    func growthAlerts(_ role: LimitRole) -> [QuotaAlert] {
+        var before = fixture
+        before.credits[0].role = role
+        var after = before
+        after.fetchedAt = before.fetchedAt.addingTimeInterval(300)
+        after.credits[0].used += 1
+        var engine = QuotaAlertEngine(warnAtPercent: 90, notifyOnReset: false)
+        _ = engine.evaluate(snapshots: [before], now: before.fetchedAt)
+        return engine.evaluate(snapshots: [after], now: after.fetchedAt)
+            .filter { $0.kind == .extraUsageUnexpected || $0.kind == .extraUsageAtLimit }
+    }
+    #expect(growthAlerts(.includedMirror).isEmpty)
+    // The same growth on paid spend alerts: the role gate, not the setup, keeps the mirror out.
+    #expect(growthAlerts(.paidMeter).count == 1)
 }
 
 @Test func unlimitedAndBalanceOnlyCodexStillValidate() throws {
