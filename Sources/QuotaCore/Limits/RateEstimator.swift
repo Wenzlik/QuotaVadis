@@ -1,7 +1,7 @@
 import Foundation
 
 /// Quality of the evidence behind an estimate (§4.3). Not a probability.
-public enum Confidence: Int, Sendable, Hashable, Comparable, Codable {
+public enum Confidence: Int, Sendable, Hashable, Comparable, Codable, CaseIterable {
     case low, moderate, strong
     public static func < (lhs: Confidence, rhs: Confidence) -> Bool { lhs.rawValue < rhs.rawValue }
 }

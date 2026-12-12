@@ -229,3 +229,225 @@ private func snapshot(_ provider: ProviderID = .codex, at date: Date = measuredA
     #expect(!acceptedReplay)
     #expect(history.samples(instanceID: "codex", windowID: "session").map(\.percent) == [10, 20])
 }
+
+// MARK: - B4 · optional rate evidence in the payload (Docs/redesign-astra-6.3.md §5.3)
+
+/// What a build before phase B4 decodes: the synthesized shape without `limitEvidence`.
+private struct LegacyDevicePayload: Decodable {
+    var schemaVersion: Int
+    var deviceID: String
+    var deviceName: String
+    var snapshots: [UsageSnapshot]
+    var costs: [CostReport]
+    var providerStatuses: [ProviderSyncStatus]?
+    var updatedAt: Date
+}
+
+private enum EvidenceFixture {
+    typealias F = AssessmentFixtures
+    static let snapshot = UsageSnapshot(provider: .claude, account: nil, plan: nil, windows: [F.sessionRise.window],
+                                        fetchedAt: F.sessionMeasured, deviceName: "Mac")
+    /// The Mac's frame at 01:03 after the one at 00:58: Likely, full at 01:06.
+    static var frame: AssessmentFrame {
+        let before = AssessmentTestKit.frame(F.sessionRise.reading(at: F.sessionEarlier), provider: .claude, name: "Claude Code")
+        return AssessmentTestKit.frame(F.sessionRise, provider: .claude, name: "Claude Code", previous: before.states)
+    }
+    static var payload: DevicePayload {
+        DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snapshot], costs: [], updatedAt: F.sessionMeasured.addingTimeInterval(5),
+                      limitEvidence: EvidenceEnvelope.publishable(frame: frame, shareEvidence: true, syncEnabled: true))
+    }
+
+    /// The encoded payload as a JSON object, edited by `change`, decoded again.
+    static func edited(_ change: (inout [String: Any]) -> Void) throws -> DevicePayload {
+        var json = try JSONSerialization.jsonObject(with: payload.encoded()) as! [String: Any]
+        change(&json)
+        return try DevicePayload.decode(JSONSerialization.data(withJSONObject: json))
+    }
+}
+
+@Test func goldenOldPayloadDecodesAndReencodesUnchanged() throws {
+    let old = #"{"schemaVersion":1,"deviceID":"mac","deviceName":"Mac","snapshots":[{"provider":"codex","instanceID":"codex","windows":[{"id":"session","kind":"session","title":"Session","usedPercent":40,"resetsAt":"2026-09-07T18:13:20Z","prominent":true}],"credits":[],"resetCreditExpiries":[],"fetchedAt":"2026-09-07T16:13:20Z","deviceName":"Mac"}],"costs":[],"updatedAt":"2026-09-07T16:13:25Z"}"#
+    let decoded = try DevicePayload.decode(Data(old.utf8))
+    #expect(decoded.limitEvidence == nil)
+    #expect(decoded.snapshots.map(\.windows.count) == [1])
+    let reencoded = try #require(String(data: decoded.encoded(), encoding: .utf8))
+    #expect(!reencoded.contains("limitEvidence"))
+    #expect(try DevicePayload.decode(decoded.encoded()) == decoded)
+}
+
+/// New payload: the section round-trips, an older build still reads every record, and no samples travel.
+@Test func goldenNewPayloadKeepsOlderReadersWhole() throws {
+    let payload = EvidenceFixture.payload
+    let envelope = try #require(payload.limitEvidence)
+    #expect(envelope.format == 1 && envelope.policyVersion == ForecastPolicy.current.version)
+    #expect(envelope.entries.map(\.sourceID) == ["session"])
+    let data = try payload.encoded()
+    let decoded = try DevicePayload.decode(data)
+    #expect(decoded.limitEvidence?.entries.count == 1)
+    #expect(decoded.snapshots == payload.snapshots)
+    let legacy = try DevicePayload.decoder.decode(LegacyDevicePayload.self, from: data)
+    #expect(legacy.snapshots == payload.snapshots)
+    #expect(legacy.deviceID == "mac" && legacy.updatedAt == payload.updatedAt)
+    let text = try #require(String(data: data, encoding: .utf8))
+    #expect(!text.contains("\"samples\"") && !text.contains("\"percent\""))
+}
+
+/// A malformed entry is dropped alone; a malformed section is dropped without losing the payload.
+@Test func malformedOptionalEvidenceStaysLocal() throws {
+    let oneBad = try EvidenceFixture.edited { json in
+        var envelope = json["limitEvidence"] as! [String: Any]
+        var entries = envelope["entries"] as! [Any]
+        entries.insert(["instanceID": 5, "weight": "heavy"] as [String: Any], at: 0)
+        envelope["entries"] = entries
+        json["limitEvidence"] = envelope
+    }
+    #expect(oneBad.limitEvidence?.entries.map(\.sourceID) == ["session"])
+    let garbage = try EvidenceFixture.edited { $0["limitEvidence"] = "garbage" }
+    #expect(garbage.limitEvidence == nil)
+    #expect(garbage.snapshots == [EvidenceFixture.snapshot])
+    // Non-finite or inconsistent numbers never reach a reader.
+    let inconsistent = try EvidenceFixture.edited { json in
+        var envelope = json["limitEvidence"] as! [String: Any]
+        var entry = (envelope["entries"] as! [[String: Any]])[0]
+        entry["baselineRate"] = 1.0
+        envelope["entries"] = [entry]
+        json["limitEvidence"] = envelope
+    }
+    let s = EvidenceFixture.snapshot
+    #expect(inconsistent.evidence(for: s.windows[0], in: s, now: AssessmentFixtures.sessionMeasured) == nil)
+}
+
+/// The section stays under 32 KiB: urgent entries first, the rest counted as omitted, base readings untouched.
+@Test func evidenceSizeCapKeepsUrgentEntries() throws {
+    let base = try #require(EvidenceFixture.payload.limitEvidence?.entries.first)
+    var entries = (0..<400).map { i -> EvidenceEntry in
+        var entry = base
+        entry.sourceID = "model-\(i)"
+        entry.stateCode = "within"
+        return entry
+    }
+    entries[399].stateCode = "likely"
+    let envelope = EvidenceEnvelope(entries: entries)
+    #expect(envelope.encodedSize <= EvidenceEnvelope.maxEncodedBytes)
+    #expect(envelope.omitted > 0)
+    #expect(envelope.entries.count + envelope.omitted == 400)
+    #expect(envelope.entries.first?.sourceID == "model-399")
+    let payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [EvidenceFixture.snapshot], costs: [], limitEvidence: envelope)
+    #expect(try DevicePayload.decode(payload.encoded()).snapshots == [EvidenceFixture.snapshot])
+}
+
+/// A newer section format, or another policy version, is ignored: the reader falls back to its local estimate.
+@Test func unsupportedEvidenceVersionFallsBack() throws {
+    let s = EvidenceFixture.snapshot
+    let now = AssessmentFixtures.sessionMeasured
+    let newerFormat = try EvidenceFixture.edited { json in
+        var envelope = json["limitEvidence"] as! [String: Any]
+        envelope["format"] = 2
+        envelope["entries"] = [["a": "shape this build does not know"]]
+        json["limitEvidence"] = envelope
+    }
+    #expect(newerFormat.limitEvidence?.entries == [])
+    #expect(newerFormat.evidence(for: s.windows[0], in: s, now: now) == nil)
+    let newerPolicy = try EvidenceFixture.edited { json in
+        var envelope = json["limitEvidence"] as! [String: Any]
+        envelope["policyVersion"] = 2
+        json["limitEvidence"] = envelope
+    }
+    #expect(newerPolicy.limitEvidence?.entries.count == 1)
+    #expect(newerPolicy.evidence(for: s.windows[0], in: s, now: now) == nil)
+}
+
+/// The phone recomputes exactly the Mac's estimate and scenario from the transferred numbers.
+@Test func evidenceReplaysTheMacsEstimate() throws {
+    let mac = try #require(EvidenceFixture.frame.limits.first)
+    let macEstimate = try #require(mac.evidence?.estimate)
+    let phone = try DevicePayload.decode(EvidenceFixture.payload.encoded())
+    let s = phone.snapshots[0]
+    let entry = try #require(phone.evidence(for: s.windows[0], in: s, now: AssessmentFixtures.sessionMeasured))
+    let estimate = try #require(entry.estimate())
+    #expect(abs(estimate.projectedPercent - macEstimate.projectedPercent) < 1e-9)
+    #expect(abs(try #require(estimate.crossing).timeIntervalSince(try #require(macEstimate.crossing))) < 0.001)
+    #expect(entry.severity == mac.decision.severity && entry.severity == .likely)
+    #expect(entry.confidence == .strong)
+    #expect(entry.confirmedAt == AssessmentFixtures.sessionEarlier)
+    let scenario = try #require(entry.scenario())
+    #expect(abs(scenario.projectedPercent - (try #require(mac.evidence?.scenario)).projectedPercent) < 1e-9)
+}
+
+/// Evidence is used only for the very reading it describes, and only while current.
+@Test func staleOrMismatchedEvidenceIsRejected() throws {
+    let phone = try DevicePayload.decode(EvidenceFixture.payload.encoded())
+    let s = phone.snapshots[0]
+    let measured = AssessmentFixtures.sessionMeasured
+    #expect(phone.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(120)) != nil)
+    // Past the estimate's own expiry (the 01:06 crossing) and past the stale deadline.
+    #expect(phone.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(181)) == nil)
+    #expect(phone.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(900)) == nil)
+    var other = s
+    other.windows[0].usedPercent = 96
+    #expect(phone.evidence(for: other.windows[0], in: other, now: measured) == nil)
+    var later = s
+    later.fetchedAt = measured.addingTimeInterval(300)
+    #expect(phone.evidence(for: later.windows[0], in: later, now: measured.addingTimeInterval(300)) == nil)
+    var moved = s
+    moved.windows[0].resetsAt = AssessmentFixtures.sessionReset.addingTimeInterval(600)
+    #expect(phone.evidence(for: moved.windows[0], in: moved, now: measured) == nil)
+}
+
+/// Nothing is attached with sync or the evidence switch off; the disclosure changes only with the switch.
+@Test func disabledSyncOrSwitchSendsNoEvidence() {
+    let frame = EvidenceFixture.frame
+    #expect(EvidenceEnvelope.publishable(frame: frame, shareEvidence: true, syncEnabled: false) == nil)
+    #expect(EvidenceEnvelope.publishable(frame: frame, shareEvidence: false, syncEnabled: true) == nil)
+    #expect(EvidenceEnvelope.publishable(frame: nil, shareEvidence: true, syncEnabled: true) == nil)
+    #expect(EvidenceEnvelope.publishable(frame: frame, shareEvidence: true, syncEnabled: true) != nil)
+    let off = SyncPrivacy.summary(includingRateEvidence: false)
+    let on = SyncPrivacy.summary(includingRateEvidence: true)
+    #expect(off.hasPrefix("Optional iCloud sync sends usage limits, reset times, cost estimates,"))
+    #expect(!off.contains("rates"))
+    #expect(on.contains("derived recent activity rates and limit estimates"))
+    #expect(on.contains("raw usage history are not synced"))
+}
+
+/// A failed removal is retried by the next queued one, and a publish queued after it (evidence or not) never
+/// overtakes it.
+@Test @MainActor func removalRetriesStayInOrder() async {
+    let queue = SerialOperationQueue()
+    let log = OrderLog()
+    let failed = queue.enqueue { await log.append("remove: failed") }
+    let retry = queue.enqueue { await log.append("remove: retried") }
+    let publish = queue.enqueue { await log.append("publish with evidence") }
+    await failed.value; await retry.value; await publish.value
+    #expect(await log.values == ["remove: failed", "remove: retried", "publish with evidence"])
+}
+
+private actor OrderLog {
+    var values: [String] = []
+    func append(_ value: String) { values.append(value) }
+}
+
+/// An empty section is a successful "nothing to share", not a failure: it decodes, and every limit falls back.
+@Test func emptyEvidenceIsASuccessfulNothing() throws {
+    let s = EvidenceFixture.snapshot
+    let payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [s], costs: [],
+                                limitEvidence: EvidenceEnvelope(entries: []))
+    let decoded = try DevicePayload.decode(payload.encoded())
+    #expect(decoded.limitEvidence?.entries == [])
+    #expect(decoded.limitEvidence?.omitted == 0)
+    #expect(decoded.evidence(for: s.windows[0], in: s, now: AssessmentFixtures.sessionMeasured) == nil)
+}
+
+/// The widget hand-off keeps the section, and a malformed one never costs the widget its payload.
+@Test func widgetHandoffCarriesEvidence() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    SharedStore.write(try EvidenceFixture.payload.encoded(), to: url)
+    let read = try SharedStore.readResult(at: url).get()
+    #expect(read.limitEvidence?.entries.count == 1)
+    var json = try #require(try JSONSerialization.jsonObject(with: EvidenceFixture.payload.encoded()) as? [String: Any])
+    json["limitEvidence"] = ["format": "one"]
+    try JSONSerialization.data(withJSONObject: json).write(to: url)
+    let tolerant = try SharedStore.readResult(at: url).get()
+    #expect(tolerant.limitEvidence == nil)
+    #expect(tolerant.snapshots == [EvidenceFixture.snapshot])
+}

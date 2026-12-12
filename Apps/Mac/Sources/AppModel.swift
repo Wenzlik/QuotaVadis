@@ -1030,7 +1030,12 @@ final class AppModel {
                 syncStatus = try await withTimeout(seconds: 20) { await self.cloud.accountStatus() }
                 guard generation == syncGeneration, syncEnabled else { return }
                 guard syncStatus == .available else { throw ProviderError.network("iCloud not available: \(syncStatus)") }
-                let payload = currentPayload
+                var draft = currentPayload
+                // Compact rate evidence only with its own switch on (and its disclosure shown); never raw samples.
+                draft.limitEvidence = EvidenceEnvelope.publishable(frame: measurements.frame,
+                                                                   shareEvidence: EvidenceFeature.isEnabled(),
+                                                                   syncEnabled: syncEnabled)
+                let payload = draft
                 try await withTimeout(seconds: 60) { try await self.cloud.publish(payload) }
                 guard generation == syncGeneration, syncEnabled else { return }
                 lastSyncPush = .now

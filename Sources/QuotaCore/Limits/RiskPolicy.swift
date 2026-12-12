@@ -1,7 +1,7 @@
 import Foundation
 
 /// Ordinal state of one limit (Docs/redesign-astra-6.3.md §4.5). Orders interventions; not a likelihood.
-public enum Severity: Int, Sendable, Hashable, Comparable, Codable {
+public enum Severity: Int, Sendable, Hashable, Comparable, Codable, CaseIterable {
     /// Current, but low confidence or no estimate, and no higher rule applies.
     case uncertain
     /// The central estimate fits, moderate or strong evidence.

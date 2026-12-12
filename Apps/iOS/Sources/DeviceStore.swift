@@ -199,6 +199,12 @@ extension DeviceStore {
         history.forecast(for: window, snapshot: snapshot, in: device, now: now)
     }
 
+    /// The Mac's own evidence for a window when it matches this exact reading and is still current (phase B4); nil
+    /// means the phone's local estimate applies. Not drawn before phase D.
+    func evidence(_ window: UsageWindow, of snapshot: UsageSnapshot, in device: DevicePayload, now: Date) -> EvidenceEntry? {
+        device.evidence(for: window, in: snapshot, now: now)
+    }
+
     /// The overview's "Most at risk" card and the Limits tab badge, for the selected Mac.
     func riskSummary(now: Date = .now) -> RiskSummary? {
         guard let device = selectedDevice else { return nil }

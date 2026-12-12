@@ -13,10 +13,14 @@ public struct DevicePayload: Codable, Sendable, Hashable, Identifiable {
     public var providerStatuses: [ProviderSyncStatus]?
     /// Time of transfer, not the time of measurement.
     public var updatedAt: Date
+    /// Optional compact evidence behind the Mac's estimates (§5.3), versioned on its own. Additive on schema 1: older
+    /// readers ignore the key, and a section this build cannot read decodes as nil without touching the snapshots.
+    public var limitEvidence: EvidenceEnvelope?
 
     public var id: String { deviceID }
 
-    public init(deviceID: String, deviceName: String, snapshots: [UsageSnapshot], costs: [CostReport], providerStatuses: [ProviderSyncStatus]? = nil, updatedAt: Date = .now) {
+    public init(deviceID: String, deviceName: String, snapshots: [UsageSnapshot], costs: [CostReport], providerStatuses: [ProviderSyncStatus]? = nil, updatedAt: Date = .now,
+                limitEvidence: EvidenceEnvelope? = nil) {
         self.schemaVersion = Self.schemaVersion
         self.deviceID = deviceID
         self.deviceName = deviceName
@@ -24,6 +28,24 @@ public struct DevicePayload: Codable, Sendable, Hashable, Identifiable {
         self.costs = costs
         self.providerStatuses = providerStatuses
         self.updatedAt = updatedAt
+        self.limitEvidence = limitEvidence
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion, deviceID, deviceName, snapshots, costs, providerStatuses, updatedAt, limitEvidence
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        deviceID = try c.decode(String.self, forKey: .deviceID)
+        deviceName = try c.decode(String.self, forKey: .deviceName)
+        snapshots = try c.decode([UsageSnapshot].self, forKey: .snapshots)
+        costs = try c.decode([CostReport].self, forKey: .costs)
+        providerStatuses = try c.decodeIfPresent([ProviderSyncStatus].self, forKey: .providerStatuses)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        // Failure stays local to the optional section: the base payload is never lost to it.
+        limitEvidence = try? c.decodeIfPresent(EvidenceEnvelope.self, forKey: .limitEvidence)
     }
 
     public func snapshot(for provider: ProviderID) -> UsageSnapshot? { snapshots.first { $0.provider == provider } }
@@ -60,5 +82,202 @@ public enum DeviceIdentity {
 }
 
 public enum SyncPrivacy {
-    public static let summary = "Optional iCloud sync sends usage limits, reset times, cost estimates, account email, organization and plan, Mac name, and project names and full paths to your private iCloud database. Login credentials and raw logs are not synced."
+    /// The disclosure for what this Mac sends, following the rate-evidence switch.
+    public static var summary: String { summary(includingRateEvidence: EvidenceFeature.isEnabled()) }
+
+    public static func summary(includingRateEvidence: Bool) -> String {
+        guard includingRateEvidence else {
+            return "Optional iCloud sync sends usage limits, reset times, cost estimates, account email, organization and plan, Mac name, and project names and full paths to your private iCloud database. Login credentials and raw logs are not synced."
+        }
+        return "Optional iCloud sync sends usage limits, reset times, derived recent activity rates and limit estimates, cost estimates, account email, organization and plan, Mac name, and project names and full paths to your private iCloud database. Login credentials, raw logs and raw usage history are not synced."
+    }
+}
+
+// MARK: - Rate evidence (phase B4)
+
+/// Local switch: attach compact rate evidence to the published payload (§5.3, decision 4). Off by default; the
+/// release gate turns it on. With it off nothing new is sent and the disclosure is unchanged.
+public enum EvidenceFeature {
+    public static let shareKey = "syncRateEvidence"
+
+    public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: shareKey)
+    }
+}
+
+/// Derived numbers behind one limit's estimate, never samples. Enough for a reader to recompute the Mac's two
+/// projections exactly (`estimate()`, `scenario()`) once it matched the entry to the snapshot it belongs to.
+public struct EvidenceEntry: Codable, Sendable, Hashable {
+    public var instanceID: String
+    /// `LimitID.sourceID`: a window's history key suffix ("session", "session#2") or "credit:<id>".
+    public var sourceID: String
+    public var measuredAt: Date
+    public var reset: Date?
+    public var usedPercent: Double
+    public var staleAt: Date
+    public var validUntil: Date?
+    public var start: Date?
+    /// "window" or "budget".
+    public var roleCode: String
+    /// "blended", "windowAverage" or "none".
+    public var basisCode: String
+    /// `Confidence` case name; nil without a basis.
+    public var confidenceCode: String?
+    public var sampleCount: Int
+    public var recentSeconds: Int
+    public var baselineRate: Double?
+    public var recentRate: Double?
+    public var weight: Double
+    /// The recent rise is credible (a scenario exists).
+    public var credibleRise: Bool
+    /// Start of the confirmed run, when a warning is confirmed.
+    public var confirmedAt: Date?
+    /// `Severity` case name, or "paused".
+    public var stateCode: String
+    /// `PauseReason` / `WatchCause` raw values, for the reason line and a held Watch.
+    public var reasonCode: String?
+    public var causeCode: String?
+
+    public init(_ limit: LimitAssessment) {
+        let evidence = limit.evidence
+        instanceID = limit.id.instanceID
+        sourceID = limit.id.sourceID
+        measuredAt = limit.reading.measuredAt
+        reset = limit.reading.reset
+        usedPercent = limit.reading.used
+        staleAt = limit.reading.staleAt
+        validUntil = evidence?.estimate?.validUntil
+        start = limit.reading.start
+        roleCode = limit.kind == .budget ? "budget" : "window"
+        basisCode = evidence?.estimate == nil ? "none" : ((evidence?.recentWeight ?? 0) > 0 ? "blended" : "windowAverage")
+        confidenceCode = evidence?.confidence.map { "\($0)" }
+        sampleCount = evidence?.sampleCount ?? 0
+        recentSeconds = Int((evidence?.recentSpan ?? 0).rounded())
+        baselineRate = evidence?.baselinePerHour
+        recentRate = evidence?.recentPerHour
+        weight = evidence?.recentWeight ?? 0
+        credibleRise = evidence?.scenario != nil
+        confirmedAt = limit.decision.state.confirmed ? limit.decision.state.candidateSince : nil
+        stateCode = limit.decision.severity.map { "\($0)" } ?? "paused"
+        reasonCode = limit.decision.reason?.rawValue
+        causeCode = limit.decision.cause?.rawValue
+    }
+
+    public var severity: Severity? { Severity.allCases.first { "\($0)" == stateCode } }
+    public var confidence: Confidence? { Confidence.allCases.first { "\($0)" == confidenceCode } }
+
+    /// The Mac's central estimate, recomputed from the numbers (same arithmetic as `RateEstimator`).
+    public func estimate(policy: ForecastPolicy = .current) -> Projection? {
+        guard let b = baselineRate, let reset, reset > measuredAt else { return nil }
+        let v = weight > 0 ? (1 - weight) * b + weight * (recentRate ?? 0) : b
+        let central = ProjectionMath.central(used: usedPercent, measuredAt: measuredAt, reset: reset, blended: v, baseline: b, policy: policy)
+        let lifetime = weight > 0 ? measuredAt.addingTimeInterval(policy.recentLifetime) : .distantFuture
+        return Projection(projectedPercent: central.projected, crossing: central.crossing,
+                          validUntil: min(staleAt, reset, central.crossing ?? .distantFuture, lifetime))
+    }
+
+    /// The recent-only scenario, recomputed.
+    public func scenario(policy: ForecastPolicy = .current) -> Projection? {
+        guard credibleRise, let r = recentRate, r > 0, let reset, reset > measuredAt else { return nil }
+        let alone = ProjectionMath.scenario(used: usedPercent, measuredAt: measuredAt, reset: reset, rate: r, policy: policy)
+        return Projection(projectedPercent: alone.projected, crossing: alone.crossing,
+                          validUntil: min(staleAt, reset, alone.crossing ?? .distantFuture, measuredAt.addingTimeInterval(policy.recentLifetime)))
+    }
+
+    /// Finite, in range and consistent with itself: a reader uses nothing else.
+    var isWellFormed: Bool {
+        let numbers = [usedPercent, weight] + [baselineRate, recentRate].compactMap { $0 }
+        guard numbers.allSatisfy({ $0.isFinite && $0 >= 0 }), weight <= 1, staleAt > measuredAt else { return false }
+        if let validUntil, let derived = estimate(), abs(derived.validUntil.timeIntervalSince(validUntil)) > 1 { return false }
+        return true
+    }
+
+    /// Reached and likely first, then watch, then the rest: what survives the size cap.
+    var priority: Int {
+        switch severity {
+        case .reached?, .likely?: 0
+        case .watch?: 1
+        default: 2
+        }
+    }
+}
+
+/// The optional evidence section of a payload. Decoding is tolerant: a malformed entry is dropped alone, an unknown
+/// format yields no entries, and either leaves the base payload untouched.
+public struct EvidenceEnvelope: Codable, Sendable, Hashable {
+    public static let currentFormat = 1
+    /// Proposed cap on the encoded section (§5.3); overflow is omitted, never the base readings.
+    public static let maxEncodedBytes = 32 * 1_024
+
+    public var format: Int
+    public var policyVersion: Int
+    public var entries: [EvidenceEntry]
+    /// Entries left out by the size cap; their limits use the reader's local estimate.
+    public var omitted: Int
+
+    /// Entries ranked by urgency and cut to `maxBytes` encoded.
+    public init(entries: [EvidenceEntry], policyVersion: Int = ForecastPolicy.current.version, maxBytes: Int = EvidenceEnvelope.maxEncodedBytes) {
+        format = Self.currentFormat
+        self.policyVersion = policyVersion
+        self.entries = []
+        omitted = 0
+        let ranked = entries.enumerated().sorted { ($0.element.priority, $0.offset) < ($1.element.priority, $1.offset) }.map(\.element)
+        // ponytail: re-encodes once per entry (quadratic); fine for tens of limits, batch by size estimate if it grows.
+        for entry in ranked {
+            self.entries.append(entry)
+            if encodedSize > maxBytes { self.entries.removeLast(); omitted += 1 }
+        }
+        while encodedSize > maxBytes, !self.entries.isEmpty { self.entries.removeLast(); omitted += 1 }
+    }
+
+    /// Bytes as the payload encoder writes this section.
+    public var encodedSize: Int { (try? DevicePayload.encoder.encode(self).count) ?? .max }
+
+    /// What a Mac attaches: nothing unless sync is on, the evidence switch is on and there is a frame.
+    public static func publishable(frame: AssessmentFrame?, shareEvidence: Bool, syncEnabled: Bool) -> EvidenceEnvelope? {
+        guard syncEnabled, shareEvidence, let frame else { return nil }
+        return EvidenceEnvelope(entries: frame.limits.map { EvidenceEntry($0) })
+    }
+
+    enum CodingKeys: String, CodingKey { case format, policyVersion, entries, omitted }
+
+    private struct Skip: Decodable { init(from decoder: Decoder) throws {} }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        format = try c.decode(Int.self, forKey: .format)
+        policyVersion = try c.decode(Int.self, forKey: .policyVersion)
+        omitted = (try? c.decodeIfPresent(Int.self, forKey: .omitted)) ?? 0
+        entries = []
+        guard format == Self.currentFormat else { return }       // a newer section: ignored, local fallback
+        var list = try c.nestedUnkeyedContainer(forKey: .entries)
+        while !list.isAtEnd {
+            if let entry = try? list.decode(EvidenceEntry.self) { entries.append(entry) }
+            else { _ = try list.decode(Skip.self) }
+        }
+    }
+}
+
+public extension DevicePayload {
+    /// The Mac's evidence for one window of one of its snapshots, when it can be used at `now`: a supported format
+    /// and policy, the same instance, limit, measurement time (at the transport's whole seconds), reset and reading,
+    /// well-formed numbers, and neither stale nor expired. nil means: use the local estimate.
+    func evidence(for window: UsageWindow, in snapshot: UsageSnapshot, now: Date, policy: ForecastPolicy = .current) -> EvidenceEntry? {
+        let key = UsageHistory.key(for: window, in: snapshot)
+        let sourceID = String(key.dropFirst(snapshot.instanceID.count + 1))
+        return evidence(instanceID: snapshot.instanceID, sourceID: sourceID, measuredAt: snapshot.fetchedAt,
+                        reset: window.resetsAt, usedPercent: window.usedPercent, now: now, policy: policy)
+    }
+
+    func evidence(instanceID: String, sourceID: String, measuredAt: Date, reset: Date?, usedPercent: Double, now: Date,
+                  policy: ForecastPolicy = .current) -> EvidenceEntry? {
+        guard let envelope = limitEvidence, envelope.format == EvidenceEnvelope.currentFormat,
+              envelope.policyVersion == policy.version else { return nil }
+        func second(_ date: Date?) -> Double? { date.map { $0.timeIntervalSince1970.rounded(.down) } }
+        guard let entry = envelope.entries.first(where: { $0.instanceID == instanceID && $0.sourceID == sourceID }),
+              second(entry.measuredAt) == second(measuredAt), second(entry.reset) == second(reset),
+              abs(entry.usedPercent - usedPercent) < 1e-9, entry.isWellFormed,
+              now < (entry.validUntil.map { min($0, entry.staleAt) } ?? entry.staleAt) else { return nil }
+        return entry
+    }
 }
