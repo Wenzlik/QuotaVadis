@@ -109,8 +109,11 @@ public struct CursorUsageFetcher: UsageFetcher {
         }
         // `bot == nil` means the separate bot read failed (or did not decode): the plan stays valid, the bot is unknown.
         // A consumer decides with its own history whether a missing bot matters (one that never had a bot can ignore it).
-        if let bot, bot.hasNonZeroIncludedLimit == true, let pct = bot.usagePercent {
-            if !(pct.isFinite && pct >= 0) { availability["grok-bot"] = .invalid }
+        if let bot, bot.hasNonZeroIncludedLimit == true, let pct = bot.usagePercent, !(pct.isFinite && pct >= 0) {
+            // Out of range is no reading (as in Antigravity): no window, so the card, Most at risk and the partial
+            // count all see the bot as unreadable, not as a hidden 0%.
+            availability["grok-bot"] = .invalid
+        } else if let bot, bot.hasNonZeroIncludedLimit == true, let pct = bot.usagePercent {
             // Grok Bot sits in the main list once it has been used; an untouched 0% stays in the detail.
             let reset = ISO8601DateFormatter.parseAny(bot.nextResetTimestampUtc)
             let start = ISO8601DateFormatter.parseAny(bot.currentPeriodStart)

@@ -165,6 +165,15 @@ private let en = Locale(identifier: "en_US")
     #expect(!none.windows.contains { $0.id == "grok-bot" })
 }
 
+/// E3-fix2 #2: an out-of-range bot reading is no window, only an unreadable source (as in Antigravity).
+@Test func cursorInvalidGrokBotIsNoWindow() throws {
+    let r = try JSONDecoder().decode(CursorUsageSummary.self, from: fixture("cursor_usage"))
+    let s = CursorUsageFetcher.snapshot(from: r, bot: CursorBotUsage(nextResetTimestampUtc: nil, usagePercent: -0.1, hasNonZeroIncludedLimit: true), account: nil)
+    #expect(!s.windows.contains { $0.id == "grok-bot" })
+    #expect(s.sourceAvailability?["grok-bot"] == .invalid)
+    #expect(AssessmentEngine.missingSources([s]) == ["cursor/grok-bot"])
+}
+
 @Test func cursorGrokBotPeriodKind() throws {
     let r = try JSONDecoder().decode(CursorUsageSummary.self, from: fixture("cursor_usage"))
     func kind(_ json: String) throws -> UsageWindow.Kind? {
