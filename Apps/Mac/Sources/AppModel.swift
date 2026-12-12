@@ -628,7 +628,13 @@ final class AppModel {
     /// The panel's and dashboard's assessment at `now`: the revised frame while the phase-B switches are on, otherwise
     /// today's forecast and pace through the same presentation, so the popover works without revised history.
     func assessmentFrame(now: Date = .now) -> AssessmentFrame {
-        if let frame = measurements.frame { return frame }
+        if var frame = measurements.frame {
+            // Taken at the last refresh: an instance turned off or removed since then leaves the panel at once.
+            let shown = Set(visibleInstances.map(\.id))
+            frame.limits.removeAll { !shown.contains($0.id.instanceID) }
+            frame.unreadInstances.removeAll { !shown.contains($0) }
+            return frame
+        }
         let inputs = assessmentInputs()
         return AssessmentEngine.legacy(inputs.measured, unread: inputs.unread, deviceID: DeviceIdentity.id) { input, window in
             forecast(instanceID: input.snapshot.instanceID, window: window, now: now)
