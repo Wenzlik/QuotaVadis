@@ -52,6 +52,9 @@ public struct RiskState: Codable, Sendable, Hashable {
     public var cycleIdentity: String?
     /// Measurement time of the last decision, so a replay of the same measurement cannot advance anything.
     public var decidedAt: Date?
+    /// The reading decided at `decidedAt`: a different reading at that same instant is a correction, decided anew
+    /// (history replaces that instant's point too). nil from states saved before it: every same-instant reading is a replay.
+    public var decidedUsed: Double?
     public var severity: Severity?
     public var reason: PauseReason?
     public var cause: WatchCause?
@@ -85,8 +88,9 @@ public struct RiskDecision: Sendable, Hashable {
 
 /// §4.5: entry rules, confirmation, recovery and expiry. Pure; the caller persists `RiskDecision.state`.
 public enum RiskPolicy {
-    /// Decides a measurement. A failed or stale reading never carries a prediction; a measurement not newer than
-    /// the last one decided returns that decision unchanged.
+    /// Decides a measurement. A failed or stale reading never carries a prediction; a measurement older than the last
+    /// one decided, or the same one again, returns that decision unchanged. A corrected reading at the same instant is
+    /// decided anew; it adds no time, so it cannot confirm or release anything the earlier reading could not.
     public static func decide(_ reading: LimitReading, evidence: Evidence?, previous: RiskState?,
                               policy: ForecastPolicy = .current) -> RiskDecision {
         var state = previous ?? RiskState()
@@ -107,13 +111,14 @@ public enum RiskPolicy {
         // A failure interrupts and pauses, even for the cached measurement already decided. That measurement served
         // again as fresh is a replay: it cannot clear the failure or start a run; only a newer acquisition can (§5.2).
         if reading.failed {
-            state.decidedAt = max(state.decidedAt ?? t, t)
+            if t >= (state.decidedAt ?? t) { state.decidedAt = t; state.decidedUsed = reading.used }
             return paused(.failed)
         }
-        if let decided = state.decidedAt, t <= decided {
+        if let decided = state.decidedAt, t < decided || (t == decided && (state.decidedUsed.map { $0 == reading.used } ?? true)) {
             return RiskDecision(severity: state.severity, reason: state.reason, cause: state.cause, state: state)
         }
         state.decidedAt = t
+        state.decidedUsed = reading.used
         guard reading.used.isFinite, reading.used >= 0 else { return paused(.incompatible) }
         if t >= reading.staleAt { return paused(.stale) }
         if let reset = reading.reset, reset <= t { return paused(.awaitingReset) }
@@ -158,7 +163,9 @@ public enum RiskPolicy {
             state.lastCandidateImminent = imminent
             let ordinary = state.candidateSince.map { t.timeIntervalSince($0) >= 300 } ?? false
             let quick = imminent && (state.imminentSince.map { t.timeIntervalSince($0) >= 120 } ?? false)
-            if continues, ordinary || quick {
+            // A run already confirmed stays likely while it continues, whichever rule confirmed it (§4.5 hysteresis).
+            let held = state.severity == .likely
+            if continues, ordinary || quick || held {
                 state.confirmed = true
                 return finish(.likely)
             }

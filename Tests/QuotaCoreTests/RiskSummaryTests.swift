@@ -471,6 +471,35 @@ struct RiskPolicyTests {
         #expect(n.severity == .watch)
     }
 
+    /// A likely confirmed by the imminent exception stays likely while its run continues, even when the next
+    /// candidate is only moderate and the full five minutes have not passed (§4.5 hysteresis).
+    @Test func confirmedRunStaysLikelyWhileItContinues() {
+        func soon(_ offset: TimeInterval) -> Evidence {
+            K.evidence(crossing: t.addingTimeInterval(offset + 300), validUntil: t.addingTimeInterval(offset + 300))
+        }
+        let a = RiskPolicy.decide(reading(96, at: 0), evidence: soon(0), previous: nil)
+        let b = RiskPolicy.decide(reading(97.5, at: 120), evidence: soon(120), previous: a.state)
+        #expect(b.severity == .likely)
+        let moderate = K.evidence(crossing: t.addingTimeInterval(480), confidence: .moderate, validUntil: t.addingTimeInterval(480))
+        let c = RiskPolicy.decide(reading(98, at: 180), evidence: moderate, previous: b.state)
+        #expect(c.severity == .likely)
+        // A run interrupted by its expired estimate must be confirmed again.
+        let later = K.evidence(crossing: t.addingTimeInterval(900), confidence: .moderate, validUntil: t.addingTimeInterval(900))
+        let restarted = RiskPolicy.decide(reading(98, at: 600), evidence: later, previous: b.state)
+        #expect(restarted.severity == .watch && restarted.cause == .checking)
+    }
+
+    /// A corrected reading at the same measurement time is decided anew: 80% → 100% is reached at once. The same
+    /// reading again stays a replay.
+    @Test func sameInstantCorrectionIsDecidedAnew() {
+        let first = RiskPolicy.decide(reading(80, at: 0), evidence: fits, previous: nil)
+        #expect(first.severity == .within)
+        let corrected = RiskPolicy.decide(reading(100, at: 0), evidence: nil, previous: first.state)
+        #expect(corrected.severity == .reached)
+        let replay = RiskPolicy.decide(reading(100, at: 0), evidence: nil, previous: corrected.state)
+        #expect(replay == corrected)
+    }
+
     /// A replay of the same measurement, or viewing it later, never advances confirmation.
     @Test func replayNeverConfirms() {
         let a = RiskPolicy.decide(reading(80, at: 0), evidence: candidate(at: 0), previous: nil)
