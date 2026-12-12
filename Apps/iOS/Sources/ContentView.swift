@@ -243,7 +243,7 @@ struct OverviewView: View {
                 if store.isRefreshing {
                     ProgressView().accessibilityLabel("Checking iCloud")
                 } else {
-                    Button("Check now") { Task { await store.refresh() } }
+                    Button { Task { await store.refresh() } } label: { Text("Check now").touchTarget() }
                         .font(.subheadline)
                         .accessibilityHint("Reads what your Macs last shared through iCloud")
                 }
@@ -252,7 +252,8 @@ struct OverviewView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(notice).font(.footnote)
                     Text("Notifications and widgets wait until you choose.").font(.footnote).foregroundStyle(.secondary)
-                    Button("Use \(device.deviceName)") { store.selectedDeviceID = device.deviceID }.font(.footnote.weight(.semibold))
+                    Button { store.selectedDeviceID = device.deviceID } label: { Text("Use \(device.deviceName)").touchTarget() }
+                        .font(.footnote.weight(.semibold))
                 }
             }
             if let failure = store.read.failure {

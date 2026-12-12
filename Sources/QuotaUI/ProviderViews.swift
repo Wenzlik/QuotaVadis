@@ -721,7 +721,7 @@ public struct ProviderSection: View {
 
 extension View {
     /// The 44 pt minimum touch target on iOS (§3.4); the Mac's pointer keeps the compact control.
-    func touchTarget() -> some View {
+    public func touchTarget() -> some View {
         #if os(iOS)
         frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         #else
@@ -834,7 +834,7 @@ public struct RiskSummaryPanel: View {
                 }
                 ForEach(reasons.shown) { row($0) }
                 if reasons.more > 0 || showsAll {
-                    Button(showsAll ? "Show fewer" : "+\(reasons.more) more") { showsAll.toggle() }
+                    Button { showsAll.toggle() } label: { Text(showsAll ? "Show fewer" : "+\(reasons.more) more").touchTarget() }
                         .buttonStyle(.borderless).font(.caption)
                         .accessibilityLabel(showsAll ? "Show fewer reasons" : "Show \(reasons.more) more reasons")
                 }
