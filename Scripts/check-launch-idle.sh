@@ -5,13 +5,20 @@
 #
 # Usage: Scripts/check-launch-idle.sh /path/to/QuotaVadis.app [-defaultsKey value ...]
 #   Everything after the app path goes to the app as launch arguments (`open -n --args`), i.e. the NSArgumentDomain:
-#   it overrides defaults for this run only and never writes the real preferences. With none, a bars layout is used:
+#   it overrides defaults for this run only. The app may still write its preferences while it runs (a refresh migrates
+#   a legacy cap pin, for one), so its domain is exported first and imported back once the process has quit (deleted
+#   again if it did not exist). With no arguments a bars layout is used:
 #     -menuBarDisplayStyle bars -menuBarBarSources '("claude|primary","codex|primary")'
 #     -menuBarPercentPlacement inside -menuBarShowVendorIcons NO -qv.menubarStyle classic
 # Waits ~10 s, samples the new process's CPU (ps pcpu) three times a second apart and fails when the average is over
 # 40 %. Only the process this script launched (matched by its executable path, absent before launch) is quit, never
-# another running copy.
+# another running copy. Runs are serialized by a lock, so two checks never pick the same new process (or restore each
+# other's preferences).
 set -euo pipefail
+zmodload zsh/system
+LOCK="${TMPDIR:-/tmp}/qv-check-launch-idle.lock"
+: >>"$LOCK"
+zsystem flock -t 300 "$LOCK" || { echo "Could not take $LOCK (another check still running?)" >&2; exit 2; }
 
 APP=${1:?usage: $0 /path/to/QuotaVadis.app [-defaultsKey value ...]}
 shift
@@ -21,20 +28,33 @@ APP=${APP:A}
   -menuBarPercentPlacement inside -menuBarShowVendorIcons NO -qv.menubarStyle classic
 
 EXE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+BID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")
 LIMIT=40
 pids_of_exe() { ps -axo pid=,comm= | awk -v exe="$EXE" '{ pid = $1; sub(/^ *[0-9]+ +/, ""); if ($0 == exe) print pid }'; }
+
+BACKUP=$(mktemp -t qv-prefs)
+had_prefs=0
+defaults read "$BID" >/dev/null 2>&1 && { defaults export "$BID" "$BACKUP"; had_prefs=1; }
+PID=""
+cleanup() {
+  if [[ -n $PID ]]; then
+    kill $PID 2>/dev/null || true
+    for _ in {1..50}; do kill -0 $PID 2>/dev/null || break; sleep 0.2; done
+  fi
+  if (( had_prefs )); then defaults import "$BID" "$BACKUP"; else defaults delete "$BID" >/dev/null 2>&1 || true; fi
+  rm -f "$BACKUP"
+}
+trap cleanup EXIT
 
 before=($(pids_of_exe))
 open -n "$APP" --args "$@"
 
-PID=""
 for _ in {1..20}; do
   for p in $(pids_of_exe); do (( ${before[(Ie)$p]} )) || PID=$p; done
   [[ -n $PID ]] && break
   sleep 0.5
 done
 [[ -n $PID ]] || { echo "FAIL: $EXE did not start" >&2; exit 1; }
-trap 'kill $PID 2>/dev/null || true' EXIT
 
 sleep 10
 total=0
