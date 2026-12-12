@@ -422,7 +422,8 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     }
 
     /// iOS: forecast for a window of a Mac's snapshot, from the samples `record(payloads:)` kept. Stale after the
-    /// Mac's own threshold (two missed refreshes), as its sync status says.
+    /// Mac's own threshold (two missed refreshes), as its sync status says. A failed status does not pause it yet
+    /// (phase B3, see `failedReadStillForecastsUntilItsDeadline`).
     public func forecast(for window: UsageWindow, snapshot: UsageSnapshot, in payload: DevicePayload,
                          now: Date = .now) -> UsageForecast? {
         forecast(for: window, instanceID: Self.instanceID(deviceID: payload.deviceID, instanceID: snapshot.instanceID),

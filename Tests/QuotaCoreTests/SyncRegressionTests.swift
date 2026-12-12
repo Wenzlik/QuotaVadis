@@ -181,3 +181,19 @@ private func snapshot(_ provider: ProviderID = .codex, at date: Date = measuredA
     let acceptedByLegacy = legacy.recordMeasurement(credits)
     #expect(acceptedByLegacy)
 }
+
+/// Characterization, not a requirement: after a failed read the status is stale at once, but the Mac and the phone
+/// keep forecasting the cached snapshot until its time deadline, because forecasts receive only a time limit.
+/// Docs/redesign-astra-6.3.md §4.1.3 wants estimates paused on failure; phase B3 (RiskPolicy) changes this together
+/// with the usage-level fallback, and updates this test.
+@Test func failedReadStillForecastsUntilItsDeadline() {
+    let snap = snapshot()
+    let failed = status(.failed(.network("offline"), last: snap), interval: 120)
+    let payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snap], costs: [], providerStatuses: [failed])
+    let oneMinute = measuredAt.addingTimeInterval(60)
+    #expect(payload.status(for: snap).freshness(now: oneMinute) == .stale)
+    var history = UsageHistory()
+    history.record(payloads: [payload])
+    #expect(history.forecast(for: snap.windows[0], snapshot: snap, in: payload, now: oneMinute) != nil)
+    #expect(history.forecast(for: snap.windows[0], snapshot: snap, in: payload, now: measuredAt.addingTimeInterval(900)) == nil)
+}

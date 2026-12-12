@@ -615,6 +615,9 @@ final class AppModel {
     func forecast(instanceID: String, window: UsageWindow, now: Date = .now) -> UsageForecast? {
         let snapshot = states[instanceID]?.snapshot
         // Stale = the measurement's own deadline, the same one the sync status, widgets and the phone use.
+        // ponytail: a failed read keeps forecasting its cached snapshot until that deadline, although the status is
+        // stale at once. Pausing it here would drop the card to 50/80 usage colours; phase B3 (RiskPolicy) pauses
+        // estimates on failure together with that. Pinned by `failedReadStillForecastsUntilItsDeadline`.
         return usageHistory.forecast(for: window, instanceID: snapshot?.instanceID ?? instanceID, now: now,
                                      measuredAt: snapshot?.fetchedAt,
                                      staleAfter: ProviderSyncStatus.staleAfter(refreshInterval: measurementInterval(for: instanceID)))
