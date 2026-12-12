@@ -150,6 +150,18 @@ struct MenuBarSelectionTests {
         #expect(MenuBarSource.spend("cursor").concretized(["cursor": individual]) == .spend("cursor"))
     }
 
+    /// The mirror pin keeps the plan number even when Automatic would show something else: a Grok Bot period of five
+    /// hours or less is a session.
+    @Test func firstCreditPinOnAnIncludedMirrorIgnoresAShortGrokBot() throws {
+        var individual = Self.cursor
+        individual.credits.insert(UsageCredits(id: "plan", title: "Included usage", used: 0.6, limit: 20, role: .includedMirror), at: 0)
+        individual.windows[2].kind = .session
+        #expect(LimitSelection.main(in: individual, pick: nil).sourceKey == "grok-bot")
+        let reading = try #require(Self.context([(individual, "Cursor", 1_800)]).reading(.spend("cursor")))
+        #expect(reading.entry.limit.sourceKey == "plan")
+        #expect(reading.percent == 3)
+    }
+
     // MARK: Highest usage
 
     @Test func highestUsageTakesTheHighestCurrentCountedWindow() throws {

@@ -235,10 +235,9 @@ public struct MenuBarContext: Sendable {
         case .spend(let id):
             guard let snapshot = snapshot(id), let first = snapshot.credits.first else { return nil }
             // The old pin showed this line's percentage. An included mirror (Cursor's "Included usage") is no limit of
-            // its own: its percentage is the plan window's, which Automatic shows as the main bar.
-            if first.role == .includedMirror {
-                return LimitSelection.main(in: snapshot, pick: nil).sourceKey.flatMap { fixed(id, $0) }
-            }
+            // its own: its percentage is the window it mirrors (same id, "plan"). Never Automatic, which may be a
+            // Grok Bot whose short period makes it a session.
+            if first.role == .includedMirror { return fixed(id, first.id) }
             return fixed(id, LimitSelection.budgetKey(first.id))
         case .budget(let id, let creditID):
             return fixed(id, LimitSelection.budgetKey(creditID))
