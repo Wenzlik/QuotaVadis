@@ -643,16 +643,20 @@ public struct ProviderSection: View {
     }
 
     /// "Showing Included total · Grok Bot unavailable. Main choice saved." and other optional sources without a reading.
+    /// A source the provider explicitly did not allocate says so instead of "unavailable" (§3.1); without a pick it is
+    /// a plan without that source, not a gap, and only the dashboard mentions it.
     private func gaps(_ snapshot: UsageSnapshot, layout: LimitSelection.Layout) -> [String] {
         var lines: [String] = []
+        let availability = snapshot.sourceAvailability ?? [:]
         if let missing = layout.unavailablePick {
             let showing = layout.main.map { "Showing \(Self.shortTitle($0)) · " } ?? ""
-            lines.append("\(showing)\(Self.sourceName(missing)) unavailable. Main choice saved.")
+            let why = (availability[missing] ?? .unavailable).phrase
+            lines.append("\(showing)\(Self.sourceName(missing)) \(why). Main choice saved.")
         }
-        let failed = (snapshot.sourceAvailability ?? [:]).filter { key, value in
+        let failed = availability.filter { key, value in
             (value == .unavailable || value == .invalid) && key != layout.unavailablePick && !entries.contains { $0.limit.sourceKey == key }
         }
-        lines += failed.keys.sorted().map { "\(Self.sourceName($0)) unavailable" }
+        lines += failed.sorted { $0.key < $1.key }.map { "\(Self.sourceName($0.key)) \($0.value.phrase)" }
         return lines
     }
 
@@ -689,8 +693,20 @@ public struct ProviderSection: View {
 
     /// A source this reading lacks has no title of its own: "grok-bot" → "Grok Bot".
     /// ponytail: humanized id; keep the last seen title per source if an id ever reads badly.
-    static func sourceName(_ key: String) -> String {
+    public static func sourceName(_ key: String) -> String {
         key.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ").capitalized
+    }
+}
+
+public extension SourceAvailability {
+    /// What follows the source's name: "Grok Bot not allocated to this account".
+    var phrase: String {
+        switch self {
+        case .unavailable: "unavailable"
+        case .invalid: "unavailable · unreadable value"
+        case .notAllocated: "not allocated to this account"
+        case .unlimited: "has no limit"
+        }
     }
 }
 

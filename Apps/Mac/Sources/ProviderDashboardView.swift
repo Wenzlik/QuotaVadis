@@ -104,6 +104,11 @@ struct ProviderDashboardView: View {
                 // Every amount in money: paid meters, balances, the included plan, and each capped budget's spend and cap,
                 // which its card above shows only as a percentage.
                 ForEach(snapshot.credits) { CreditsLine(credits: $0) }
+                // Optional sources without a reading, including one the provider did not allocate (Grok Bot, §3.1).
+                ForEach((snapshot.sourceAvailability ?? [:]).sorted { $0.key < $1.key }, id: \.key) { source in
+                    Label("\(ProviderSection.sourceName(source.key)) \(source.value.phrase)", systemImage: "info.circle")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
             if case .failed(let error, _) = state {
                 Label(ProviderFailureCode(error).nextStep, systemImage: "exclamationmark.circle").font(.callout)
