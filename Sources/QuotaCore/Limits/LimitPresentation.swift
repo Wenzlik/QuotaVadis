@@ -79,6 +79,9 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     public var status: String?
     /// Lines under `status`: "33 min before reset · blended estimate", "Sustained rise over 60 min", "Estimate paused".
     public var statusNotes: [String] = []
+    /// Where a predicted time in `status` comes from: "local estimate", "blended estimate", "window average". nil
+    /// without one. For surfaces that show `status` without its notes (widgets, §3.5).
+    public var statusSource: String?
     /// Help for the pace tick (the pace tooltip, §3.1).
     public var paceHelp: String?
     /// One grouped VoiceOver reading (§3.7): percent and points spoken in full.
@@ -177,9 +180,10 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
             if let crossing = entry.crossing {
                 status = state == .likely ? "Likely full around \(clock(crossing))"
                     : "May fill around \(clock(crossing))" + (entry.cause == .checking ? " · checking" : "")
+                let source = local ? "local estimate" : blended ? "blended estimate" : "window average"
+                statusSource = source
                 if let reset = reading.reset {
-                    statusNotes.append("\(Self.span(reset.timeIntervalSince(crossing))) before reset · "
-                                       + (local ? "local estimate" : blended ? "blended estimate" : "window average"))
+                    statusNotes.append("\(Self.span(reset.timeIntervalSince(crossing))) before reset · " + source)
                 }
                 if evidence?.confidence == .strong, let evidence, evidence.recentPerHour != nil {
                     statusNotes.append("Sustained rise over \(Self.span(evidence.recentSpan))")

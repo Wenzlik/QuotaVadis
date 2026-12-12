@@ -65,6 +65,15 @@ public enum SharedStore {
         set { sharedDefaults.set(newValue, forKey: mainPicksKey) }
     }
 
+    static let widgetAccountsKey = "widgetAccounts"
+
+    /// The account each fixed tool widget shows, provider raw value → instance id, chosen in the host's Settings
+    /// (§3.5). No entry, or one the reading lacks: the most urgent account, named by its alias.
+    public static var widgetAccounts: [String: String] {
+        get { sharedDefaults.dictionary(forKey: widgetAccountsKey) as? [String: String] ?? [:] }
+        set { sharedDefaults.set(newValue, forKey: widgetAccountsKey) }
+    }
+
     /// A widget's read: the file, or the last payload decoded before when the file is missing or unreadable.
     public struct WidgetRead: Sendable, Equatable {
         public var result: Result<DevicePayload, ReadFailure>

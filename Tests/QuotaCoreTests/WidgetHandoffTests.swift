@@ -149,7 +149,7 @@ private func tempFile(_ name: String = "payload.json") -> URL {
 
     let staleAt = snapshot.fetchedAt.addingTimeInterval(ProviderSyncStatus.minimumStaleAfter)
     #expect(dates == [now, staleAt, now.addingTimeInterval(20 * 60)])
-    #expect(dates.allSatisfy { $0 < now.addingTimeInterval(WidgetContent.reloadInterval) })
+    #expect(dates.allSatisfy { $0 < now.addingTimeInterval(WidgetContent.entryHorizon) })
     #expect(payload.status(for: snapshot).freshness(now: dates[1]) == .stale)
 }
 
@@ -375,6 +375,22 @@ private func tempFile(_ name: String = "payload.json") -> URL {
         #expect(later.crossing != crossing)
         let text = LimitPresentation(later, now: validUntil, locale: Locale(identifier: "en_US_POSIX"))
         #expect(text.status?.hasPrefix("Likely full") != true)
+        // A predicted time on a widget says where it comes from, as the card's note does.
+        let warning = LimitPresentation(main, now: now, locale: Locale(identifier: "en_US_POSIX"))
+        #expect(warning.statusSource != nil)
+        #expect(warning.statusNotes.first?.hasSuffix(warning.statusSource ?? "-") == true)
+    }
+
+    @Test func aBoundaryPastThePostponableReloadStillHasItsEntry() {
+        // A 30-minute cadence goes stale after 61 min; WidgetKit may ask for the next timeline later than requested.
+        let snapshot = cursor([UsageWindow(id: "plan", kind: .monthly, title: "Included total", usedPercent: 31,
+                                           resetsAt: now.addingTimeInterval(10 * 86_400))])
+        var p = payload([snapshot])
+        p.providerStatuses = [ProviderSyncStatus(instanceID: snapshot.instanceID, provider: .cursor, state: .fresh(snapshot),
+                                                 lastAttemptAt: now, refreshInterval: 1_800)]
+        let staleAt = snapshot.fetchedAt.addingTimeInterval(p.status(for: snapshot).staleAfter)
+        #expect(staleAt > now.addingTimeInterval(WidgetContent.reloadInterval))
+        #expect(WidgetContent.entryDates(for: p, now: now).contains(staleAt))
     }
 
     @Test func entryDatesIncludeACappedBudgetsReset() {
@@ -486,6 +502,26 @@ private func tempFile(_ name: String = "payload.json") -> URL {
         #expect(try tile(both, .claude, pin: WidgetPin(instanceID: "claude")).name == "Claude Code")
         #expect(WidgetContent.tile(both, provider: .claude, pin: WidgetPin(instanceID: "claude:gone"), picks: [:], size: .small, now: now)
                 == .failure(.selectionUnavailable))
+
+        // A pin made on another Mac: its "claude" is another account, so unavailable, never that one.
+        #expect(WidgetContent.tile(both, provider: .claude, pin: WidgetPin(deviceID: "other", instanceID: "claude"), picks: [:],
+                                   size: .small, now: now) == .failure(.selectionUnavailable))
+        #expect(try tile(both, .claude, pin: WidgetPin(deviceID: "mac", instanceID: "claude")).name == "Claude Code")
+        // A fixed widget: the account chosen in the host's Settings, the most urgent one while that is not in the reading.
+        let chosen = try WidgetContent.tile(both, provider: .claude, accounts: ["claude": "claude"], picks: [:], size: .small, now: now).get()
+        #expect(chosen.snapshot.instanceID == "claude")
+        let missing = try WidgetContent.tile(both, provider: .claude, accounts: ["claude": "claude:gone"], picks: [:], size: .small, now: now).get()
+        #expect(missing.snapshot.instanceID == "claude:work")
+
+        // An account with nothing to draw never hides another one's credit balance.
+        let empty = UsageSnapshot(provider: .cursor, account: nil, plan: nil, windows: [], fetchedAt: now, deviceName: "Mac")
+        let credited = UsageSnapshot(provider: .cursor, instanceID: "cursor:team", account: nil, organization: "Team", plan: nil,
+                                     windows: [], credits: [UsageCredits(id: "balance", title: "Credit balance", used: 0, limit: 500,
+                                                                         currency: UsageCredits.creditUnit, role: .balance)],
+                                     fetchedAt: now, deviceName: "Mac")
+        let balance = try tile(payload([empty, credited]), .cursor)
+        #expect(balance.snapshot.instanceID == "cursor:team")
+        #expect(balance.credits.count == 1)
 
         // The overview: one row per account, the reached one first, each under its own name.
         let rows = WidgetContent.rows(both, picks: [:], limit: WidgetSize.medium.overviewRows, now: now)

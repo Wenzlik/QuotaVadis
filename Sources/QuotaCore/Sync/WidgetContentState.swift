@@ -95,15 +95,20 @@ public enum WidgetSize: Sendable, Hashable, CaseIterable {
     }
 }
 
-/// An explicit choice in the configurable Tool widget: an account (instance id) and a limit (source key). A pinned
-/// choice is never silently replaced; a missing one is `WidgetContentState.selectionUnavailable`.
+/// An explicit choice in the configurable Tool widget: an account (instance id) and a limit (source key), on the Mac
+/// whose handoff offered them. A pinned choice is never silently replaced; a missing one is
+/// `WidgetContentState.selectionUnavailable`. `deviceID`: instance ids repeat across Macs ("claude" is every Mac's
+/// first Claude account), so a pin made on one Mac is unavailable once another Mac is handed over.
 public struct WidgetPin: Sendable, Hashable {
+    public var deviceID: String?
     public var instanceID: String?
     public var sourceKey: String?
 
-    public init(instanceID: String? = nil, sourceKey: String? = nil) {
-        self.instanceID = instanceID; self.sourceKey = sourceKey
+    public init(deviceID: String? = nil, instanceID: String? = nil, sourceKey: String? = nil) {
+        self.deviceID = deviceID; self.instanceID = instanceID; self.sourceKey = sourceKey
     }
+
+    public var isEmpty: Bool { instanceID == nil && sourceKey == nil }
 }
 
 /// One Tool or Switcher tile: the instance, its main limit by the same selection as the panel, and its siblings.
@@ -139,18 +144,21 @@ public struct WidgetRow: Sendable, Hashable, Identifiable {
 public enum WidgetContent {
     /// How long one widget timeline lasts before WidgetKit asks again; the app also reloads after every write.
     public static let reloadInterval: TimeInterval = 30 * 60
+    /// How far entries reach past the requested reload, which WidgetKit may postpone: a stale deadline, an estimate's
+    /// end or a reset that falls after it still gets its entry.
+    public static let entryHorizon: TimeInterval = 6 * 3_600
     /// iOS `BGAppRefreshTask` that refetches the payloads for the widgets; must be listed in the iOS Info.plist's
     /// BGTaskSchedulerPermittedIdentifiers or every submit fails.
     public static let backgroundRefreshID = "cz.zmrhal.QuotaVadis.refresh"
 
     /// Entry dates for one timeline: now, plus every moment before the next reload at which the tile changes by itself
-    /// (§3.5): a measurement turns stale, a window or a capped budget resets, an estimate or its scenario expires, a
+    /// (§3.5), also past the reload up to `entryHorizon`: a measurement turns stale, a window or a capped budget resets, an estimate or its scenario expires, a
     /// crossing time passes, or a reading measured ahead of this clock comes due. Each boundary is assessed again,
     /// because what follows it has boundaries of its own (the Mac's estimate expires and a local one with its own time
     /// takes over). So no time outlives its estimate. Re-reading an unchanged file never rejuvenates a sample. The
     /// stale entry sits at the deadline itself, the first instant the status reads stale (`now >= staleAt`).
     public static func entryDates(for payload: DevicePayload?, now: Date) -> [Date] {
-        let nextReload = now.addingTimeInterval(reloadInterval)
+        let end = now.addingTimeInterval(entryHorizon)
         guard let payload else { return [now] }
         let fixed = payload.snapshots.flatMap { snapshot in
             [snapshot.fetchedAt.addingTimeInterval(payload.status(for: snapshot).staleAfter)]
@@ -163,12 +171,13 @@ public enum WidgetContent {
                         e?.estimate?.crossing, e?.scenario?.validUntil, e?.scenario?.crossing].compactMap { $0 }
             }
         }
-        var dates = Set(fixed.filter { $0 > now && $0 < nextReload })
+        var dates = Set(fixed.filter { $0 > now && $0 < end })
         var pending = [now]
-        // ponytail: at most 32 re-assessments per timeline; each adds only dates inside the 30 min before the reload.
-        for _ in 0..<32 {
-            guard let t = pending.popLast() else { break }
-            for date in boundaries(at: t) where date > now && date < nextReload && dates.insert(date).inserted {
+        // ponytail: at most 64 re-assessments per timeline, earliest first, so a postponed reload loses only the far end.
+        for _ in 0..<64 {
+            guard let t = pending.min() else { break }
+            pending.removeAll { $0 == t }
+            for date in boundaries(at: t) where date > now && date < end && dates.insert(date).inserted {
                 pending.append(date)
             }
         }
@@ -220,14 +229,18 @@ public enum WidgetContent {
         }
     }
 
-    /// What a Tool or Switcher tile shows for `provider` (§3.5). The account: the pinned one, else the only one, else
-    /// the most urgent (named by its alias). The limit: the pinned one, else the host's main pick, else Automatic —
-    /// the same `LimitSelection` as the panel. A pin that is missing is `selectionUnavailable`, never a substitute.
+    /// What a Tool or Switcher tile shows for `provider` (§3.5). The account: the pinned one, else the host Settings'
+    /// account for the provider (`accounts`, provider raw value → instance id) while it is in the reading, else the
+    /// most urgent one with something to draw (named by its alias). The limit: the pinned one, else the host's main
+    /// pick, else Automatic — the same `LimitSelection` as the panel. A pin that is missing, or made on another Mac, is
+    /// `selectionUnavailable`, never a substitute.
     public static func tile(_ payload: DevicePayload, provider: ProviderID, pin: WidgetPin = WidgetPin(),
-                            picks: [String: String], size: WidgetSize, now: Date) -> Result<WidgetTile, WidgetContentState> {
+                            accounts: [String: String] = [:], picks: [String: String], size: WidgetSize,
+                            now: Date) -> Result<WidgetTile, WidgetContentState> {
         guard !payload.snapshots.isEmpty else { return .failure(.noTrackedTools) }
         let instances = payload.snapshots.filter { $0.provider == provider }
         guard !instances.isEmpty else { return .failure(.toolNotTracked(provider)) }
+        if !pin.isEmpty, let device = pin.deviceID, device != payload.deviceID { return .failure(.selectionUnavailable) }
         let all = entries(payload, now: now)
         func limits(of snapshot: UsageSnapshot) -> [DisplayFrame.Entry] { all.filter { $0.id.instanceID == snapshot.instanceID } }
 
@@ -235,8 +248,12 @@ public enum WidgetContent {
         if let pinned = pin.instanceID {
             guard let match = instances.first(where: { $0.instanceID == pinned }) else { return .failure(.selectionUnavailable) }
             snapshot = match
+        } else if let chosen = accounts[provider.rawValue], let match = instances.first(where: { $0.instanceID == chosen }) {
+            snapshot = match
         } else {
-            snapshot = instances.enumerated().min { a, b in
+            // An account with nothing to draw never wins over one with a credit line to show.
+            let drawable = instances.filter(hasContent)
+            snapshot = (drawable.isEmpty ? instances : drawable).enumerated().min { a, b in
                 switch (mostUrgent(limits(of: a.element)), mostUrgent(limits(of: b.element))) {
                 case let (x?, y?): return DisplayFrame.outranks(x, y)
                 case (_?, nil): return true
