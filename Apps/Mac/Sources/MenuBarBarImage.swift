@@ -56,9 +56,10 @@ enum MenuBarBarImage {
         let icons = bars.map { showsIcons ? $0.icon : nil }
         // Inside placement drops the "%" (just "72"); beside has room to spell it out. Missing data shows an en dash
         // (inside or beside, circular or classic) so an empty slot never reads as 0 (§3.3: no current reading, a dash).
+        // With numbers off the dash stays, drawn inside: an empty track alone would look like 0%.
         let texts = bars.map { bar -> String? in
-            guard let placement else { return nil }
             guard let percent = bar.percent else { return "–" }
+            guard let placement else { return nil }
             let whole = LimitPresentation.wholePercent(percent)
             return placement == .inside ? "\(whole)" : "\(whole)%"
         }
@@ -79,7 +80,7 @@ enum MenuBarBarImage {
                              bold: circular, scale: bar.isShortWindow ? (circular ? 0.75 : 0.7) : 1)
                     x += iconSize + iconGap
                 }
-                let insideText = placement == .inside ? texts[index] : nil
+                let insideText = placement == .inside || (placement == nil && bar.percent == nil) ? texts[index] : nil
                 if circular {
                     drawBadge(percent: bar.percent, x: x, insideText: insideText)
                 } else {
