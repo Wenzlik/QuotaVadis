@@ -38,13 +38,14 @@ public struct CollapsedProviderRow: View {
             Button(action: expand) {
                 HStack(spacing: 6) {
                     ProviderMark(provider: provider, size: 18)
-                    Text(title).font(.callout.weight(.semibold)).lineLimit(1)
+                    // The only part that gives way: a long account name truncates, the reading never does.
+                    Text(title).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
                     Spacer(minLength: 6)
                     if let reading {
                         summary(reading)
                     } else if let status {
                         if isLoading { ProgressView().controlSize(.small) }
-                        Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                     }
                     Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
@@ -72,12 +73,15 @@ public struct CollapsedProviderRow: View {
     /// "97%" in its risk tone, a 4 pt bar in the same tone, "22:57 · 36m" (or "Reset time unknown").
     private func summary(_ p: LimitPresentation) -> some View {
         HStack(spacing: 6) {
-            Text(p.percentText).font(.caption.weight(.semibold).monospacedDigit()).limitToneStyle(p.tone)
+            Text(p.percentText).font(.caption.weight(.semibold).monospacedDigit()).lineLimit(1).fixedSize()
+                .limitToneStyle(p.tone)
             GlowBar(percent: p.usedPercent, height: 4, fill: toneFill(p.tone, theme: theme, increasedContrast: contrast == .increased))
                 .frame(width: 40)
             if let reset = p.compactReset ?? p.reset {
                 Text(reset).font(.caption2).foregroundStyle(.secondary).lineLimit(1).fixedSize()
             }
         }
+        .fixedSize()
+        .layoutPriority(1)
     }
 }
