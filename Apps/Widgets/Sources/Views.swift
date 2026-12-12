@@ -442,6 +442,7 @@ struct OverviewWidget: Widget {
 
 struct OverviewWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.appTheme) private var theme
     let entry: QuotaEntry
 
     private var large: Bool { family == .systemLarge || family == .systemExtraLarge }
@@ -509,7 +510,9 @@ struct OverviewWidgetView: View {
             }
             Spacer(minLength: 0)
             if !large {
-                Text(verbatim: payload.deviceName).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                // Checked secondary ink: `.tertiary` falls under 4.5:1 on the light widget background.
+                Text(verbatim: payload.deviceName).font(.caption2)
+                    .foregroundStyle(paletteColor(WarningPalette.secondaryText, theme: theme)).lineLimit(1)
             }
         }
     }
