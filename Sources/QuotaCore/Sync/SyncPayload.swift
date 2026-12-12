@@ -119,6 +119,10 @@ public struct EvidenceEntry: Codable, Sendable, Hashable {
     public var start: Date?
     /// "window" or "budget".
     public var roleCode: String
+    /// Unit and cap of the amount behind the percent (§5.3 "unit/cap fingerprint"): "percent" and nil for a window,
+    /// the currency and the cap for a budget. nil from a section written before they existed: matches windows only.
+    public var unit: String?
+    public var cap: Double?
     /// "blended", "windowAverage" or "none".
     public var basisCode: String
     /// `Confidence` case name; nil without a basis.
@@ -149,6 +153,8 @@ public struct EvidenceEntry: Codable, Sendable, Hashable {
         validUntil = evidence?.estimate?.validUntil
         start = limit.reading.start
         roleCode = limit.kind == .budget ? "budget" : "window"
+        unit = limit.kind == .budget ? limit.unit : "percent"
+        cap = limit.kind == .budget ? limit.cap : nil
         basisCode = evidence?.estimate == nil ? "none" : ((evidence?.recentWeight ?? 0) > 0 ? "blended" : "windowAverage")
         confidenceCode = evidence?.confidence.map { "\($0)" }
         sampleCount = evidence?.sampleCount ?? 0
@@ -186,9 +192,14 @@ public struct EvidenceEntry: Codable, Sendable, Hashable {
 
     /// Finite, in range and consistent with itself: a reader uses nothing else.
     var isWellFormed: Bool {
-        let numbers = [usedPercent, weight] + [baselineRate, recentRate].compactMap { $0 }
-        guard numbers.allSatisfy({ $0.isFinite && $0 >= 0 }), weight <= 1, staleAt > measuredAt else { return false }
-        if let validUntil, let derived = estimate(), abs(derived.validUntil.timeIntervalSince(validUntil)) > 1 { return false }
+        let numbers = [usedPercent, weight] + [baselineRate, recentRate, cap].compactMap { $0 }
+        guard numbers.allSatisfy({ $0.isFinite && $0 >= 0 }), usedPercent <= RateEstimator.maxPercent, weight <= 1,
+              staleAt > measuredAt else { return false }
+        if let derived = estimate() {
+            guard derived.projectedPercent.isFinite else { return false }
+            if let validUntil, abs(derived.validUntil.timeIntervalSince(validUntil)) > 1 { return false }
+        }
+        if let alone = scenario(), !alone.projectedPercent.isFinite { return false }
         return true
     }
 
@@ -233,10 +244,16 @@ public struct EvidenceEnvelope: Codable, Sendable, Hashable {
     /// Bytes as the payload encoder writes this section.
     public var encodedSize: Int { (try? DevicePayload.encoder.encode(self).count) ?? .max }
 
-    /// What a Mac attaches: nothing unless sync is on, the evidence switch is on and there is a frame.
-    public static func publishable(frame: AssessmentFrame?, shareEvidence: Bool, syncEnabled: Bool) -> EvidenceEnvelope? {
+    /// What a Mac attaches to `payload`: nothing unless sync is on, the evidence switch is on and there is a frame,
+    /// and only entries for the very measurements the payload carries (same instance and `fetchedAt`). A provider
+    /// switched off since the frame, or an instance no longer shown, sends nothing.
+    public static func publishable(frame: AssessmentFrame?, for payload: DevicePayload, shareEvidence: Bool,
+                                   syncEnabled: Bool) -> EvidenceEnvelope? {
         guard syncEnabled, shareEvidence, let frame else { return nil }
-        return EvidenceEnvelope(entries: frame.limits.map { EvidenceEntry($0) })
+        let published = Set(payload.snapshots.map { "\($0.instanceID)@\($0.fetchedAt.timeIntervalSince1970)" })
+        return EvidenceEnvelope(entries: frame.limits
+            .filter { published.contains("\($0.id.instanceID)@\($0.reading.measuredAt.timeIntervalSince1970)") }
+            .map { EvidenceEntry($0) })
     }
 
     enum CodingKeys: String, CodingKey { case format, policyVersion, entries, omitted }
@@ -260,24 +277,42 @@ public struct EvidenceEnvelope: Codable, Sendable, Hashable {
 }
 
 public extension DevicePayload {
-    /// The Mac's evidence for one window of one of its snapshots, when it can be used at `now`: a supported format
-    /// and policy, the same instance, limit, measurement time (at the transport's whole seconds), reset and reading,
-    /// well-formed numbers, and neither stale nor expired. nil means: use the local estimate.
+    /// The Mac's evidence for one window of one of its snapshots, when it can be used at `now`. nil means: use the
+    /// local estimate. See `evidence(instanceID:sourceID:measuredAt:reset:usedPercent:unit:cap:now:policy:)`.
     func evidence(for window: UsageWindow, in snapshot: UsageSnapshot, now: Date, policy: ForecastPolicy = .current) -> EvidenceEntry? {
+        guard snapshot.windows.contains(window) else { return nil }
         let key = UsageHistory.key(for: window, in: snapshot)
         let sourceID = String(key.dropFirst(snapshot.instanceID.count + 1))
         return evidence(instanceID: snapshot.instanceID, sourceID: sourceID, measuredAt: snapshot.fetchedAt,
-                        reset: window.resetsAt, usedPercent: window.usedPercent, now: now, policy: policy)
+                        reset: window.resetsAt, usedPercent: window.usedPercent, unit: "percent", cap: nil, now: now, policy: policy)
     }
 
-    func evidence(instanceID: String, sourceID: String, measuredAt: Date, reset: Date?, usedPercent: Double, now: Date,
-                  policy: ForecastPolicy = .current) -> EvidenceEntry? {
+    /// The Mac's evidence for a capped budget line of one of its snapshots; the same rules, matched on its currency
+    /// and cap as well.
+    func evidence(for line: UsageCredits, in snapshot: UsageSnapshot, now: Date, policy: ForecastPolicy = .current) -> EvidenceEntry? {
+        guard snapshot.credits.contains(line), let percent = line.usedPercent else { return nil }
+        return evidence(instanceID: snapshot.instanceID, sourceID: "credit:\(line.id)", measuredAt: snapshot.fetchedAt,
+                        reset: line.resetsAt, usedPercent: percent, unit: line.currency, cap: line.limit, now: now, policy: policy)
+    }
+
+    /// Usable evidence: a supported format and policy; the same instance, limit, measurement time (at the transport's
+    /// whole seconds), reset, reading, unit and cap; the snapshot's own status without a failure and before its
+    /// deadline; a measurement not from the future (beyond the 2 min skew it is a clock mismatch, within it predictions
+    /// wait, §4.1.2); well-formed numbers; and neither stale nor expired.
+    func evidence(instanceID: String, sourceID: String, measuredAt: Date, reset: Date?, usedPercent: Double,
+                  unit: String, cap: Double?, now: Date, policy: ForecastPolicy = .current) -> EvidenceEntry? {
         guard let envelope = limitEvidence, envelope.format == EvidenceEnvelope.currentFormat,
-              envelope.policyVersion == policy.version else { return nil }
+              envelope.policyVersion == policy.version,
+              let snapshot = snapshots.first(where: { $0.instanceID == instanceID }) else { return nil }
+        let health = self.status(for: snapshot)
+        guard health.errorCode == nil, let deadline = health.staleAt, now < deadline, now >= measuredAt else { return nil }
         func second(_ date: Date?) -> Double? { date.map { $0.timeIntervalSince1970.rounded(.down) } }
         guard let entry = envelope.entries.first(where: { $0.instanceID == instanceID && $0.sourceID == sourceID }),
               second(entry.measuredAt) == second(measuredAt), second(entry.reset) == second(reset),
-              abs(entry.usedPercent - usedPercent) < 1e-9, entry.isWellFormed,
+              second(snapshot.fetchedAt) == second(measuredAt),
+              abs(entry.usedPercent - usedPercent) < 1e-9, (entry.unit ?? "percent") == unit, entry.cap == cap,
+              (entry.roleCode == "budget") == (sourceID.hasPrefix("credit:")),
+              entry.isWellFormed,
               now < (entry.validUntil.map { min($0, entry.staleAt) } ?? entry.staleAt) else { return nil }
         return entry
     }

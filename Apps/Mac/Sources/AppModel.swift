@@ -206,7 +206,7 @@ final class AppModel {
             syncedDevices = []
             lastSyncRead = nil
             syncReadWarning = nil
-            defaults.set(!syncEnabled, forKey: "pendingCloudRemoval")
+            defaults.set(!syncEnabled, forKey: CloudRemoval.pendingKey)
             requestSync()
         }
     }
@@ -368,7 +368,7 @@ final class AppModel {
         claudeConnectTipDismissed = defaults.bool(forKey: "claudeConnectTipDismissed")
         observeScreenLock()
         scheduleRefresh()
-        if !syncEnabled && defaults.bool(forKey: "pendingCloudRemoval") { requestSync() }
+        if CloudRemoval.isPending(syncEnabled: syncEnabled, in: defaults) { requestSync() }
         // First launch reads nothing until the welcome window is finished (see `refresh`).
         if hasOnboarded { Task { await refresh() } }
         claudeSignIn.onConnected = { [weak self] in self?.claudeDidConnect() }
@@ -625,16 +625,23 @@ final class AppModel {
                                      staleAfter: ProviderSyncStatus.staleAfter(refreshInterval: measurementInterval(for: instanceID)))
     }
 
-    /// Every shown instance's current measurement for `MeasurementCoordinator`'s assessment, with its frozen deadline.
-    private func assessmentInputs() -> [MeasurementInput] {
-        visibleInstances.compactMap { instance in
-            guard let state = states[instance.id], let snapshot = state.snapshot else { return nil }
+    /// Every shown instance's current measurement for `MeasurementCoordinator`'s assessment, with its frozen deadline,
+    /// and the shown instances that failed with nothing cached (never "all clear" while one is unread).
+    private func assessmentInputs() -> (measured: [MeasurementInput], unread: [String]) {
+        var measured: [MeasurementInput] = [], unread: [String] = []
+        for instance in visibleInstances {
+            guard let state = states[instance.id] else { continue }
             var failed = false
             if case .failed = state { failed = true }
-            return MeasurementInput(snapshot: snapshot, name: title(for: instance), failed: failed,
-                                    staleAt: MeasurementPolicy.staleAt(measuredAt: snapshot.fetchedAt,
-                                                                       interval: measurementInterval(for: instance.id)))
+            guard let snapshot = state.snapshot else {
+                if failed { unread.append(instance.id) }
+                continue
+            }
+            measured.append(MeasurementInput(snapshot: snapshot, name: title(for: instance), failed: failed,
+                                             staleAt: MeasurementPolicy.staleAt(measuredAt: snapshot.fetchedAt,
+                                                                                interval: measurementInterval(for: instance.id))))
         }
+        return (measured, unread)
     }
 
     /// The interval behind an instance's current measurement deadline: frozen at acquisition, or for a measurement
@@ -1021,8 +1028,9 @@ final class AppModel {
         do {
             if !enabled {
                 // A queued removal runs after every older write, even if disabled during accountStatus.
-                try await withTimeout(seconds: 60) { try await self.cloud.unpublish(deviceID: DeviceIdentity.id) }
-                defaults.set(false, forKey: "pendingCloudRemoval")
+                try await CloudRemoval.run(in: defaults) {
+                    try await withTimeout(seconds: 60) { try await self.cloud.unpublish(deviceID: DeviceIdentity.id) }
+                }
                 lastSyncPush = nil
                 lastSyncError = nil
             } else {
@@ -1031,8 +1039,9 @@ final class AppModel {
                 guard generation == syncGeneration, syncEnabled else { return }
                 guard syncStatus == .available else { throw ProviderError.network("iCloud not available: \(syncStatus)") }
                 var draft = currentPayload
-                // Compact rate evidence only with its own switch on (and its disclosure shown); never raw samples.
-                draft.limitEvidence = EvidenceEnvelope.publishable(frame: measurements.frame,
+                // Compact rate evidence only with its own switch on (and its disclosure shown); never raw samples, and
+                // only for the very measurements this payload publishes (a disabled provider's frame stays home).
+                draft.limitEvidence = EvidenceEnvelope.publishable(frame: measurements.frame, for: draft,
                                                                    shareEvidence: EvidenceFeature.isEnabled(),
                                                                    syncEnabled: syncEnabled)
                 let payload = draft

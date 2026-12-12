@@ -25,7 +25,9 @@ final class MeasurementCoordinator {
 
     init(defaults: UserDefaults = .standard) {
         revisedAcceptance = HistoryFeature.revisedAcceptance(in: defaults)
-        assessmentEnabled = AssessmentFeature.isEnabled(in: defaults)
+        // The assessment needs the revised series (cycles split by reset, cap, unit and login): without them another
+        // login's or cap's samples could feed it. Phase E turns both on together.
+        assessmentEnabled = revisedAcceptance && AssessmentFeature.isEnabled(in: defaults)
         if revisedAcceptance {
             let loaded = HistoryStore.load()
             history = loaded.file.history
@@ -41,9 +43,10 @@ final class MeasurementCoordinator {
     }
 
     /// One refresh's results. A cached Claude result or a reused in-flight fetch is a replay and adds nothing; a slow
-    /// sibling never moves anyone's sample time. `inputs` (every shown instance with its frozen deadline) is read only
-    /// with the assessment on.
-    func accept(_ states: some Sequence<ProviderState>, assessing inputs: () -> [MeasurementInput]) {
+    /// sibling never moves anyone's sample time. `inputs` (every shown instance with its frozen deadline, and the
+    /// shown instances that failed with nothing cached) is read only with the assessment on.
+    func accept(_ states: some Sequence<ProviderState>,
+                assessing inputs: () -> (measured: [MeasurementInput], unread: [String])) {
         var validKeys: Set<String> = []
         for state in states {
             guard case .fresh(let snapshot) = state else { continue }
@@ -52,7 +55,9 @@ final class MeasurementCoordinator {
         }
         history.prune(keeping: validKeys)
         if assessmentEnabled {
-            let next = AssessmentEngine.ingest(inputs(), deviceID: DeviceIdentity.id, history: history, previous: riskStates)
+            let shown = inputs()
+            let next = AssessmentEngine.ingest(shown.measured, unread: shown.unread, deviceID: DeviceIdentity.id,
+                                               history: history, previous: riskStates)
             riskStates = next.states
             frame = next
         }
@@ -67,6 +72,8 @@ final class MeasurementCoordinator {
             do {
                 try await store.save(file)
                 historyDiagnostic = nil
+            } catch HistoryStore.SaveError.newerFormat {
+                historyDiagnostic = "History is kept by a newer QuotaVadis. Estimates use this session's readings only."
             } catch {
                 historyDiagnostic = "History unavailable. Estimates use this session's readings only."
             }

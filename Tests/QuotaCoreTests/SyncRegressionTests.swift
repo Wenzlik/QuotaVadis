@@ -252,9 +252,13 @@ private enum EvidenceFixture {
         let before = AssessmentTestKit.frame(F.sessionRise.reading(at: F.sessionEarlier), provider: .claude, name: "Claude Code")
         return AssessmentTestKit.frame(F.sessionRise, provider: .claude, name: "Claude Code", previous: before.states)
     }
+    static var base: DevicePayload {
+        DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snapshot], costs: [], updatedAt: F.sessionMeasured.addingTimeInterval(5))
+    }
     static var payload: DevicePayload {
-        DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snapshot], costs: [], updatedAt: F.sessionMeasured.addingTimeInterval(5),
-                      limitEvidence: EvidenceEnvelope.publishable(frame: frame, shareEvidence: true, syncEnabled: true))
+        var payload = base
+        payload.limitEvidence = EvidenceEnvelope.publishable(frame: frame, for: payload, shareEvidence: true, syncEnabled: true)
+        return payload
     }
 
     /// The encoded payload as a JSON object, edited by `change`, decoded again.
@@ -289,7 +293,7 @@ private enum EvidenceFixture {
     #expect(legacy.snapshots == payload.snapshots)
     #expect(legacy.deviceID == "mac" && legacy.updatedAt == payload.updatedAt)
     let text = try #require(String(data: data, encoding: .utf8))
-    #expect(!text.contains("\"samples\"") && !text.contains("\"percent\""))
+    #expect(!text.contains("\"samples\"") && !text.contains("\"percent\":"))
 }
 
 /// A malformed entry is dropped alone, wherever it sits; a malformed section is dropped without losing the payload.
@@ -398,11 +402,11 @@ private enum EvidenceFixture {
 
 /// Nothing is attached with sync or the evidence switch off; the disclosure changes only with the switch.
 @Test func disabledSyncOrSwitchSendsNoEvidence() {
-    let frame = EvidenceFixture.frame
-    #expect(EvidenceEnvelope.publishable(frame: frame, shareEvidence: true, syncEnabled: false) == nil)
-    #expect(EvidenceEnvelope.publishable(frame: frame, shareEvidence: false, syncEnabled: true) == nil)
-    #expect(EvidenceEnvelope.publishable(frame: nil, shareEvidence: true, syncEnabled: true) == nil)
-    #expect(EvidenceEnvelope.publishable(frame: frame, shareEvidence: true, syncEnabled: true) != nil)
+    let frame = EvidenceFixture.frame, base = EvidenceFixture.base
+    #expect(EvidenceEnvelope.publishable(frame: frame, for: base, shareEvidence: true, syncEnabled: false) == nil)
+    #expect(EvidenceEnvelope.publishable(frame: frame, for: base, shareEvidence: false, syncEnabled: true) == nil)
+    #expect(EvidenceEnvelope.publishable(frame: nil, for: base, shareEvidence: true, syncEnabled: true) == nil)
+    #expect(EvidenceEnvelope.publishable(frame: frame, for: base, shareEvidence: true, syncEnabled: true) != nil)
     let off = SyncPrivacy.summary(includingRateEvidence: false)
     let on = SyncPrivacy.summary(includingRateEvidence: true)
     #expect(off.hasPrefix("Optional iCloud sync sends usage limits, reset times, cost estimates,"))
@@ -411,9 +415,8 @@ private enum EvidenceFixture {
     #expect(on.contains("raw usage history are not synced"))
 }
 
-/// A failed removal is retried by the next queued one, and a publish queued after it (evidence or not) never
-/// overtakes it.
-@Test @MainActor func removalRetriesStayInOrder() async {
+/// The sync queue runs a removal and a later publish strictly in order (the retry itself: next test).
+@Test @MainActor func queuedRemovalAndPublishStayInOrder() async {
     let queue = SerialOperationQueue()
     let log = OrderLog()
     let failed = queue.enqueue { await log.append("remove: failed") }
@@ -421,6 +424,99 @@ private enum EvidenceFixture {
     let publish = queue.enqueue { await log.append("publish with evidence") }
     await failed.value; await retry.value; await publish.value
     #expect(await log.values == ["remove: failed", "remove: retried", "publish with evidence"])
+}
+
+/// A removal that fails stays pending (retried on the next sync request or launch); only a successful one clears it.
+@Test @MainActor func failedRemovalStaysPendingUntilARetrySucceeds() async throws {
+    struct Offline: Error {}
+    let suite = "removal-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: CloudRemoval.pendingKey)
+    var attempts = 0
+    do {
+        try await CloudRemoval.run(in: defaults) { attempts += 1; throw Offline() }
+        Issue.record("the failing removal should throw")
+    } catch is Offline {}
+    #expect(CloudRemoval.isPending(syncEnabled: false, in: defaults))
+    #expect(!CloudRemoval.isPending(syncEnabled: true, in: defaults))       // sync back on: nothing to remove
+    try await CloudRemoval.run(in: defaults) { attempts += 1 }
+    #expect(!CloudRemoval.isPending(syncEnabled: false, in: defaults))
+    #expect(attempts == 2)
+}
+
+/// Evidence travels only for the measurements the payload publishes: a provider switched off since the frame (its
+/// snapshot gone from the payload) or an older measurement of a shown one sends nothing.
+@Test func evidenceFollowsThePublishedSnapshots() {
+    let frame = EvidenceFixture.frame
+    var disabled = EvidenceFixture.base
+    disabled.snapshots = []
+    #expect(EvidenceEnvelope.publishable(frame: frame, for: disabled, shareEvidence: true, syncEnabled: true)?.entries == [])
+    var newer = EvidenceFixture.base
+    newer.snapshots[0].fetchedAt = AssessmentFixtures.sessionMeasured.addingTimeInterval(60)
+    #expect(EvidenceEnvelope.publishable(frame: frame, for: newer, shareEvidence: true, syncEnabled: true)?.entries == [])
+    #expect(EvidenceEnvelope.publishable(frame: frame, for: EvidenceFixture.base, shareEvidence: true, syncEnabled: true)?
+        .entries.map(\.instanceID) == ["claude"])
+}
+
+/// The reader checks the snapshot's own status: a failed read (same cached snapshot, earlier evidence) and a
+/// measurement past its deadline use the local estimate.
+@Test func evidenceNeedsAHealthyCurrentStatus() throws {
+    let measured = AssessmentFixtures.sessionMeasured
+    let s = EvidenceFixture.snapshot
+    var failed = try DevicePayload.decode(EvidenceFixture.payload.encoded())
+    failed.providerStatuses = [ProviderSyncStatus(instanceID: s.instanceID, provider: .claude,
+                                                  state: .failed(.network("offline"), last: s), lastAttemptAt: measured)]
+    #expect(failed.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(60)) == nil)
+    // A status whose deadline (from its own last success) has passed, though the entry's numbers are still valid.
+    var early = s
+    early.fetchedAt = measured.addingTimeInterval(-890)
+    var lapsed = try DevicePayload.decode(EvidenceFixture.payload.encoded())
+    lapsed.providerStatuses = [ProviderSyncStatus(instanceID: s.instanceID, provider: .claude, state: .fresh(early), lastAttemptAt: nil)]
+    #expect(lapsed.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(60)) == nil)
+    let healthy = try DevicePayload.decode(EvidenceFixture.payload.encoded())
+    #expect(healthy.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(60)) != nil)
+}
+
+/// A measurement ahead of the reader's clock: beyond the 2 min skew a clock mismatch, within it predictions wait
+/// (§4.1.2). Either way no evidence until the clock catches up.
+@Test func futureMeasurementHasNoEvidenceYet() throws {
+    let phone = try DevicePayload.decode(EvidenceFixture.payload.encoded())
+    let s = phone.snapshots[0]
+    let measured = AssessmentFixtures.sessionMeasured
+    #expect(phone.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(-600)) == nil)
+    #expect(phone.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(-60)) == nil)
+    #expect(phone.evidence(for: s.windows[0], in: s, now: measured) != nil)
+}
+
+/// A budget's evidence is matched on its currency and cap too (§5.3 unit/cap fingerprint): the same percent of
+/// another cap or in another unit is another amount.
+@Test func budgetEvidenceMatchesUnitAndCap() throws {
+    let t = AssessmentFixtures.grokMeasured
+    let reset = t.addingTimeInterval(15 * 86_400)
+    let snap = UsageSnapshot(provider: .cursor, account: nil, plan: nil, windows: [
+        UsageWindow(id: "plan", kind: .monthly, title: "Included", usedPercent: 50, resetsAt: reset,
+                    windowSeconds: 30 * 86_400, durationOrigin: .reported),
+    ], credits: [
+        UsageCredits(id: "od", title: "On-demand", used: 12, limit: 20, resetsAt: reset, role: .cappedBudget),
+    ], fetchedAt: t, deviceName: "Mac")
+    let frame = AssessmentEngine.ingest([MeasurementInput(snapshot: snap, name: "Cursor", failed: false, staleAt: t.addingTimeInterval(900))],
+                                        deviceID: "mac", history: UsageHistory(), previous: [:])
+    var payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snap], costs: [])
+    payload.limitEvidence = EvidenceEnvelope.publishable(frame: frame, for: payload, shareEvidence: true, syncEnabled: true)
+    let phone = try DevicePayload.decode(payload.encoded())
+    let s = phone.snapshots[0]
+    let now = t.addingTimeInterval(60)
+    let entry = try #require(phone.evidence(for: s.credits[0], in: s, now: now))
+    #expect(entry.roleCode == "budget" && entry.unit == "USD" && entry.cap == 20)
+    #expect(phone.evidence(for: s.windows[0], in: s, now: now)?.unit == "percent")
+    var doubled = s
+    doubled.credits[0].used = 24
+    doubled.credits[0].limit = 40                     // still 60%
+    #expect(phone.evidence(for: doubled.credits[0], in: doubled, now: now) == nil)
+    var euros = s
+    euros.credits[0].currency = "EUR"
+    #expect(phone.evidence(for: euros.credits[0], in: euros, now: now) == nil)
 }
 
 private actor OrderLog {
