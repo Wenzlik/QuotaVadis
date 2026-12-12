@@ -155,7 +155,8 @@ struct MenuBarLabelContent: View {
         }
     }
 
-    /// "31%", "97% ▲", "–" without a current reading. With numbers off the mark stays.
+    /// "31%", "97% ▲", "–" without a current reading. With numbers off the mark stays, and so does the dash: an icon
+    /// alone would read as a quiet 0% (§3.3).
     static func iconText(_ slot: MenuBarSlot?, showsPercent: Bool) -> Text? {
         let symbol: String? = switch slot?.mark ?? .plain {
         case .plain: nil
@@ -164,7 +165,10 @@ struct MenuBarLabelContent: View {
         case .reached: "xmark.octagon.fill"
         case .lastRead: "clock"
         }
-        let number = showsPercent ? (slot?.percent.map { "\(LimitPresentation.wholePercent($0))%" } ?? "–") : nil
+        let number: String? = switch slot?.percent {
+        case nil: "–"
+        case let percent?: showsPercent ? "\(LimitPresentation.wholePercent(percent))%" : nil
+        }
         switch (number, symbol) {
         case let (number?, symbol?): return Text("\(number) \(Image(systemName: symbol))")
         case let (number?, nil): return Text(verbatim: number)
