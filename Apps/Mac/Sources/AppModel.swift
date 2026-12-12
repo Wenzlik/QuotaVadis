@@ -628,15 +628,24 @@ final class AppModel {
     /// The panel's and dashboard's assessment at `now`: the revised frame while the phase-B switches are on, otherwise
     /// today's forecast and pace through the same presentation, so the popover works without revised history.
     func assessmentFrame(now: Date = .now) -> AssessmentFrame {
-        if var frame = measurements.frame {
-            // Taken at the last refresh: an instance turned off or removed since then leaves the panel at once.
-            let shown = Set(visibleInstances.map(\.id))
-            frame.limits.removeAll { !shown.contains($0.id.instanceID) }
-            frame.unreadInstances.removeAll { !shown.contains($0) }
-            return frame
-        }
         let inputs = assessmentInputs()
-        return AssessmentEngine.legacy(inputs.measured, unread: inputs.unread, deviceID: DeviceIdentity.id) { input, window in
+        guard var frame = measurements.frame else { return legacyFrame(inputs.measured, unread: inputs.unread, now: now) }
+        // Taken when the last refresh finished. Instances turned off or removed since leave at once. A reading streamed
+        // in (or failed) while a refresh still runs is not the one the frame assessed: never shown with the previous
+        // measurement's estimate and risk, it is assessed alone through today's forecast until the batch commits.
+        let behind = inputs.measured.filter { input in
+            guard let limit = frame.limits.first(where: { $0.id.instanceID == input.snapshot.instanceID }) else { return true }
+            return limit.reading.measuredAt != input.snapshot.fetchedAt || limit.reading.failed != input.failed
+        }
+        let current = Set(inputs.measured.map(\.snapshot.instanceID)).subtracting(behind.map(\.snapshot.instanceID))
+        frame.limits.removeAll { !current.contains($0.id.instanceID) }
+        frame.limits += legacyFrame(behind, unread: [], now: now).limits
+        frame.unreadInstances = inputs.unread.sorted()
+        return frame
+    }
+
+    private func legacyFrame(_ measured: [MeasurementInput], unread: [String], now: Date) -> AssessmentFrame {
+        AssessmentEngine.legacy(measured, unread: unread, deviceID: DeviceIdentity.id) { input, window in
             forecast(instanceID: input.snapshot.instanceID, window: window, now: now)
         }
     }
