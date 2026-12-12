@@ -12,7 +12,7 @@ public struct QuotaAlert: Sendable, Hashable, Identifiable {
     }
     public var id: String { "\(kind.rawValue)/\(key)" }
     public let kind: Kind
-    /// "<instanceID>/<windowID>"
+    /// "<instanceID>/<history key>": `UsageHistory.keys`, the window id unless two windows share it.
     public let key: String
     public let title: String
     public let body: String
@@ -91,8 +91,10 @@ public struct QuotaAlertEngine: Sendable {
             measuredAt[snapshot.instanceID] = snapshot.fetchedAt
             current.insert(snapshot.instanceID)
             let title = titles[snapshot.instanceID] ?? snapshot.provider.displayName
-            for window in snapshot.alertWindows {
-                let key = "\(snapshot.instanceID)/\(window.id)"
+            // The history key (as in the assessment frame): two windows sharing an id (Codex primary and secondary
+            // without a length) get distinct keys, and a forecast for one coalesces with and is snoozed with its threshold.
+            let alertWindows = snapshot.alertWindows
+            for (window, key) in zip(snapshot.windows, UsageHistory.keys(for: snapshot)) where alertWindows.contains(window) {
                 let above = window.usedPercent >= Double(warnAtPercent)
                 // A warned cycle ends only when the provider reports a later reset (2 min tolerance, as in RiskPolicy)
                 // and the old one has passed, or usage fell to near empty (an early reset). A sliding reset is no cycle.

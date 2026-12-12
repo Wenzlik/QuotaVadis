@@ -194,6 +194,25 @@ struct QuotaAlertPolicyTests {
         #expect(cap.map { $0.key } == ["claude/credit/extra"])
     }
 
+    @Test func windowsSharingAnIdUseTheFramesKey() {
+        // Codex primary and secondary without a length both carry the id "session": the threshold takes the same history
+        // key as the forecast, so the two coalesce and a snooze of the limit mutes both categories.
+        let snapshot = UsageSnapshot(provider: .claude, account: "a", plan: nil, windows: [
+            UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 85, resetsAt: reset),
+            UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 40, resetsAt: reset.addingTimeInterval(3_600)),
+        ], fetchedAt: at(0))
+        let likely = frame(85, at: 0, severity: .likely, crossingIn: 1_800, source: "session#reset1of2")
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
+        let alerts = engine.evaluate(snapshots: [snapshot], frame: likely, now: at(0))
+        #expect(kinds(alerts) == [QuotaAlert.Kind.likely])
+        #expect(alerts.map { $0.key } == ["claude/session#reset1of2"])
+        #expect(engine.warned == Set<String>(["claude/session#reset1of2"]))
+
+        var snoozed = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true, notifyForecast: true)
+        snoozed.snooze(key: "claude/session#reset1of2", now: at(0))
+        #expect(snoozed.evaluate(snapshots: [snapshot], frame: likely, now: at(0)).isEmpty)
+    }
+
     // MARK: Hosts
 
     @Test func evaluatingWhileOffNeverReplaysLater() {
