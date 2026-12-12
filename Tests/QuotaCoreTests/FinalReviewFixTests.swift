@@ -131,4 +131,21 @@ struct FinalReviewFixTests {
         engine.seed(snapshots: [snap(50, at: 3_700)], now: at(3_700))
         #expect(engine.snoozed.isEmpty)
     }
+
+    /// 12: an early crossing on low confidence says so next to "May fill around…", where the estimate line is skipped.
+    @Test func lowConfidenceShowsWithTheCrossing() {
+        let now = at(3_600)
+        var state = RiskState()
+        state.severity = .watch
+        let evidence = AssessmentTestKit.evidence(crossing: now.addingTimeInterval(1_800), confidence: .low)
+        let limit = LimitAssessment(id: LimitID(deviceID: "mac", instanceID: "cursor", sourceID: "plan"), provider: .cursor,
+                                    title: "Cursor · Included total", sourceKey: "plan", kind: .window, isBreakdown: false,
+                                    reading: LimitReading(used: 70, measuredAt: now, start: nil, reset: reset, staleAt: .distantFuture),
+                                    pace: nil, evidence: evidence,
+                                    decision: RiskDecision(severity: .watch, reason: nil, cause: nil, state: state))
+        let p = LimitPresentation(DisplayFrame.Entry(limit, at: now), now: now)
+        #expect(p.status?.hasPrefix("May fill around") == true)
+        #expect(p.estimate == nil)
+        #expect(p.statusNotes.contains("Low confidence"))
+    }
 }

@@ -185,6 +185,8 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
                 if let reset = reading.reset {
                     statusNotes.append("\(Self.span(reset.timeIntervalSince(crossing))) before reset · " + source)
                 }
+                // The estimate line, which would say it, gives way to this time: low confidence must still show (§4.3).
+                if evidence?.confidence == .low { statusNotes.append(Self.confidenceLabel(.low)) }
                 if evidence?.confidence == .strong, let evidence, evidence.recentPerHour != nil {
                     statusNotes.append("Sustained rise over \(Self.span(evidence.recentSpan))")
                 }
