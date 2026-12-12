@@ -308,3 +308,231 @@ struct PaceForecastTests {
         #expect(w.windowSeconds == nil)
     }
 }
+
+/// Phase A1 · current behaviour, enforced. Pins what `UsageForecaster` and `UsageWindow.pace` do today so the
+/// redesign (Docs/redesign-astra-6.3.md §2.1, §4) changes it on purpose. These are characterizations, not
+/// requirements: phase B replaces the rules they describe and updates them together.
+struct CurrentForecastCharacterizationTests {
+    private typealias F = AssessmentFixtures
+    private let cal = AssessmentFixtures.calendar
+    private let now = AssessmentFixtures.date(2026, 12, 12, 12, 0)
+
+    /// Short rise: first and last samples of the trailing hour 600 s apart are enough to extrapolate over days.
+    @Test func shortRiseOfTenMinutesExtrapolatesOverTheWholeWindow() throws {
+        let reset = now.addingTimeInterval(4 * 86_400)
+        let weekly = UsageWindow(id: "w", kind: .weekly, title: "Weekly", usedPercent: 20, resetsAt: reset)
+        let rise = [UsageSample(at: now.addingTimeInterval(-600), percent: 19), UsageSample(at: now, percent: 20)]
+        let f = try #require(UsageForecaster.forecast(window: weekly, samples: rise, now: now, calendar: cal))
+        #expect(f.basis == .recent)
+        #expect(abs(f.ratePerHour - 6) < 0.001)                   // 1 point in 10 min
+        #expect(abs(f.projectedPercent - (20 + 6 * 96)) < 0.01)
+        #expect(f.risk == .atRisk)
+        let out = try #require(f.runsOutAt)
+        #expect(abs(out.timeIntervalSince(now) - 80.0 / 6 * 3_600) < 1)
+        // 540 s is below the threshold: the window average decides instead (20% after 3 days).
+        let shorter = [UsageSample(at: now.addingTimeInterval(-540), percent: 19), UsageSample(at: now, percent: 20)]
+        let g = try #require(UsageForecaster.forecast(window: weekly, samples: shorter, now: now, calendar: cal))
+        #expect(g.basis == .windowAverage)
+        #expect(g.risk == .safe)
+    }
+
+    /// Tooltip span: `.recent` reads as "Forecast from the last hour of usage" although the evidence may span only
+    /// ten minutes; the forecast does not carry its real span. Samples older than an hour are ignored.
+    @Test func recentBasisDoesNotRecordItsActualSpan() throws {
+        let reset = now.addingTimeInterval(7_200)
+        let session = UsageWindow(id: "s", kind: .session, title: "Session", usedPercent: 50, resetsAt: reset)
+        let tenMinutes = [UsageSample(at: now.addingTimeInterval(-3_700), percent: 10),
+                          UsageSample(at: now.addingTimeInterval(-600), percent: 48), UsageSample(at: now, percent: 50)]
+        let f = try #require(UsageForecaster.forecast(window: session, samples: tenMinutes, now: now, calendar: cal))
+        #expect(f.basis == .recent)
+        #expect(abs(f.ratePerHour - 12) < 0.001)                  // 2 points in 10 min, not 40 in 61 min
+    }
+
+    /// Flat hour: no recent rate, so the window average decides; for Grok that alone is "watch" (93.95% ≥ 85).
+    @Test func flatHourFallsBackToWindowAverage() throws {
+        let f = try #require(F.grokFlat.forecast())
+        #expect(f.basis == .windowAverage)
+        #expect(abs(f.ratePerHour - F.Intended.Grok.baselinePerHour) < 0.000_1)
+        #expect(abs(f.projectedPercent - F.Intended.Grok.baselineAtReset) < 0.01)
+        #expect(f.runsOutAt == nil)
+        #expect(f.risk == .watch)
+    }
+
+    /// Stale 100%: handled before the age guard, so an old full reading stays "exhausted"; 99.6% stale has no forecast.
+    @Test func staleHundredStaysExhaustedStaleOtherwiseHasNone() throws {
+        let measured = F.sessionMeasured
+        let later = measured.addingTimeInterval(2 * 3_600)
+        func window(_ used: Double) -> UsageWindow {
+            UsageWindow(id: "w", kind: .weekly, title: "Weekly", usedPercent: used, resetsAt: later.addingTimeInterval(86_400))
+        }
+        let full = try #require(UsageForecaster.forecast(window: window(100), samples: [], now: later, measuredAt: measured,
+                                                         staleAfter: 900, calendar: cal))
+        #expect(full.risk == .exhausted)
+        #expect(UsageForecaster.forecast(window: window(99.6), samples: [], now: later, measuredAt: measured,
+                                         staleAfter: 900, calendar: cal) == nil)
+    }
+
+    /// Equality: exactly 100% at reset is not a crossing (strictly before reset), only "watch". Pace treats a gap of
+    /// exactly 3 points as off pace (the deadband is `< 3`) and labels points with a percent sign.
+    @Test func boundaryEqualities() throws {
+        // 8 192 s window, 4 096 s in, 50% used: window average lands on exactly 100% at reset (binary-exact values).
+        let reset = now.addingTimeInterval(4_096)
+        let half = UsageWindow(id: "x", kind: .session, title: "X", usedPercent: 50, resetsAt: reset, windowSeconds: 8_192)
+        let f = try #require(UsageForecaster.forecast(window: half, samples: [], now: now, calendar: cal))
+        #expect(f.projectedPercent == 100)
+        #expect(f.runsOutAt == nil)
+        #expect(f.risk == .watch)
+
+        func pace(_ used: Double) throws -> UsagePace {
+            var w = half
+            w.usedPercent = used
+            return try #require(w.pace(now: now, calendar: cal))
+        }
+        #expect(try pace(53).status == .over)
+        #expect(try pace(53).label == "3% over pace")
+        #expect(try pace(47).status == .under)
+        #expect(try pace(52.999).status == .onPace)
+    }
+
+    /// §4.6 Grok Bot today: the last hour is extrapolated to the reset, so 31% used is "at risk", out at 17:57.
+    @Test func grokBurstIsAtRiskToday() throws {
+        let pace = try #require(F.grokBurst.window.pace(now: F.grokMeasured, calendar: cal))
+        #expect(abs(pace.expectedPercent - F.Intended.Grok.expectedPercent) < 0.05)
+        #expect(pace.status == .onPace)                          // pace already says "near even"…
+        let f = try #require(F.grokBurst.forecast())
+        #expect(f.basis == .recent)
+        #expect(abs(f.ratePerHour - F.Intended.Grok.recentPerHour) < 0.001)
+        #expect(f.risk == .atRisk)                               // …while the forecast paints 31% red.
+        let out = try #require(f.runsOutAt)
+        #expect(abs(out.timeIntervalSince(F.Intended.Grok.recentScenarioFull)) < 60)
+        // A single jump is read exactly like a sustained rise.
+        let jump = try #require(F.grokOneJump.forecast())
+        #expect(jump.risk == .atRisk)
+        #expect(abs(jump.ratePerHour - f.ratePerHour) < 0.001)
+    }
+
+    /// §4.6 Session today: recent-only rate, red from the first reading, out about a minute before the blended 01:06.
+    @Test func sessionRiseIsAtRiskFromTheFirstReading() throws {
+        let pace = try #require(F.sessionRise.window.pace(now: F.sessionMeasured, calendar: cal))
+        #expect(abs(pace.expectedPercent - F.Intended.Session.expectedPercent) < 0.001)
+        #expect(pace.label == "9% over pace")
+        let f = try #require(F.sessionRise.forecast())
+        #expect(f.basis == .recent)
+        #expect(abs(f.ratePerHour - 85.3) < 0.001)
+        #expect(f.risk == .atRisk)
+        let out = try #require(f.runsOutAt)
+        #expect(abs(out.timeIntervalSince(F.sessionMeasured) - 126.6) < 1)   // 01:05:07
+        // No confirmation step: the 00:58 reading alone is already "at risk".
+        let earlier = F.sessionRise.reading(at: F.sessionEarlier)
+        #expect(abs(earlier.window.usedPercent - 89.89) < 0.01)
+        let earlierForecast = try #require(earlier.forecast())
+        #expect(earlierForecast.risk == .atRisk)
+    }
+}
+
+/// Phase A1 · fixture arithmetic, enforced. Checks that the synthetic readings reproduce the numbers of §4.6 under
+/// the documented formulas (§4.2–4.4), so phase B can test its estimator against `AssessmentFixtures.Intended`.
+/// Pure arithmetic on fixture data: no product rule is enforced here.
+struct AssessmentFixtureArithmeticTests {
+    private typealias F = AssessmentFixtures
+
+    /// §4.3/§4.4 with qualified recent data over a full hour: weight 0.6, blended for min(R, 1 h), then baseline.
+    private func documented(_ t: AssessmentFixtures.Timeline, start: Date)
+        -> (baseline: Double, recent: Double, blended: Double, atReset: Double, full: Date?) {
+        let hour = 3_600.0
+        let u = t.window.usedPercent
+        let a = t.measuredAt.timeIntervalSince(start) / hour
+        let remaining = t.window.resetsAt!.timeIntervalSince(t.measuredAt) / hour
+        let first = t.samples.first { $0.at >= t.measuredAt.addingTimeInterval(-hour) }!
+        let span = t.measuredAt.timeIntervalSince(first.at) / hour
+        let b = u / a
+        let r = max(0, u - first.percent) / span
+        let w = 0.6 * min(1, span)
+        let v = (1 - w) * b + w * r
+        let h = min(remaining, 1)
+        let need = 100 - u
+        let tau: Double? = need <= v * h ? need / v : (b > 0 ? h + (need - v * h) / b : nil)
+        let full = tau.flatMap { $0 < remaining ? t.measuredAt.addingTimeInterval($0 * hour) : nil }
+        return (b, r, v, u + v * h + b * (remaining - h), full)
+    }
+
+    @Test func grokReproducesDocumentedEstimate() {
+        let start = F.grokReset.addingTimeInterval(-604_800)
+        let d = documented(F.grokBurst, start: start)
+        #expect(abs(d.baseline - F.Intended.Grok.baselinePerHour) < 0.000_1)
+        #expect(abs(31 + d.baseline * F.grokReset.timeIntervalSince(F.grokMeasured) / 3_600 - F.Intended.Grok.baselineAtReset) < 0.01)
+        #expect(abs(d.recent - F.Intended.Grok.recentPerHour) < 0.000_1)
+        #expect(abs(d.blended - F.Intended.Grok.blendedPerHour) < 0.001)
+        #expect(abs(d.atReset - F.Intended.Grok.blendedAtReset) < 0.01)
+        #expect(d.full == nil)                                   // the central estimate fits
+        let scenario = F.grokMeasured.addingTimeInterval((100 - 31) / d.recent * 3_600)
+        #expect(abs(scenario.timeIntervalSince(F.Intended.Grok.recentScenarioFull)) < 60)
+        #expect(abs(F.grokReset.timeIntervalSince(scenario) / 3_600 - 101) < 0.1)   // 101 hours early
+    }
+
+    @Test func sessionReproducesDocumentedEstimate() throws {
+        let start = F.sessionReset.addingTimeInterval(-18_000)
+        let d = documented(F.sessionRise, start: start)
+        #expect(abs(d.baseline - F.Intended.Session.baselinePerHour) < 0.001)
+        #expect(abs(97 + d.baseline * 0.6 - F.Intended.Session.baselineAtReset) < 0.01)
+        #expect(abs(d.blended - F.Intended.Session.blendedPerHour) < 0.01)
+        let full = try #require(d.full)
+        #expect(abs(full.timeIntervalSince(F.Intended.Session.likelyFull)) < 60)
+        #expect(abs(F.sessionReset.timeIntervalSince(full) - 33 * 60) < 60)
+        // The 00:58 reading has 55 min of history and already projects an early fill on its own baseline.
+        let earlier = F.sessionRise.reading(at: F.sessionEarlier)
+        let e = documented(earlier, start: start)
+        #expect(abs(earlier.window.usedPercent - 89.89) < 0.01)
+        #expect(e.full != nil)
+        #expect(earlier.window.usedPercent + e.baseline * F.sessionReset.timeIntervalSince(F.sessionEarlier) / 3_600 > 100)
+    }
+}
+
+/// Phase A1 · intended behaviour, NOT enforced yet. Each test states a proposed rule (Docs/redesign-astra-6.3.md §4)
+/// against today's API and fails on today's code by design. Phase B (RateEstimator, RiskPolicy) enables these, or
+/// replaces them with equivalents on the new API, in the same PR that implements the rule.
+@Suite(.disabled("Intended phase B behaviour; documented in Docs/redesign-astra-6.3.md §4 and not implemented yet"))
+struct IntendedForecastTests {
+    private typealias F = AssessmentFixtures
+
+    @Test func burstBlendsIntoAtMostOneHourThenWindowAverage() throws {
+        let f = try #require(F.grokBurst.forecast())
+        #expect(abs(f.projectedPercent - F.Intended.Grok.blendedAtReset) < 0.1)
+        #expect(f.runsOutAt == nil)
+        #expect(f.risk < .atRisk)                                 // low confidence: no predictive red
+    }
+
+    @Test func singleJumpUsesBaselineOnly() throws {
+        let f = try #require(F.grokOneJump.forecast())
+        #expect(abs(f.projectedPercent - F.Intended.Grok.baselineAtReset) < 0.1)
+        #expect(f.risk < .atRisk)
+    }
+
+    @Test func tenMinuteRiseCannotChangeTheCentralRate() throws {
+        let now = F.grokMeasured
+        let rise = [UsageSample(at: now.addingTimeInterval(-600), percent: 30), UsageSample(at: now, percent: 31)]
+        let f = try #require(UsageForecaster.forecast(window: F.grokWindow(), samples: rise, now: now, calendar: F.calendar))
+        #expect(f.basis == .windowAverage)
+    }
+
+    @Test func sessionCrossesAtBlendedTime() throws {
+        let f = try #require(F.sessionRise.forecast())
+        let out = try #require(f.runsOutAt)
+        #expect(abs(out.timeIntervalSince(F.Intended.Session.likelyFull)) < 60)
+    }
+
+    @Test func paceSpeaksPointsAndEven() throws {
+        let pace = try #require(F.sessionRise.window.pace(now: F.sessionMeasured, calendar: F.calendar))
+        #expect(pace.label == "9 pts above even")
+        let grok = try #require(F.grokBurst.window.pace(now: F.grokMeasured, calendar: F.calendar))
+        #expect(grok.label == "Near even")
+    }
+
+    @Test func staleHundredIsLastMeasuredNotLive() {
+        let reset = F.sessionReset
+        let full = UsageWindow(id: "s", kind: .session, title: "Session", usedPercent: 100, resetsAt: reset)
+        let measured = reset.addingTimeInterval(-3 * 3_600)
+        #expect(UsageForecaster.forecast(window: full, samples: [], now: measured.addingTimeInterval(7_200),
+                                         measuredAt: measured, staleAfter: 900, calendar: F.calendar) == nil)
+    }
+}

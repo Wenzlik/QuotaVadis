@@ -181,3 +181,125 @@ struct RiskSummaryTests {
         #expect(cursor.overviewLayout { _ in true }.cards.map(\.id) == ["grok-bot", "auto"])
     }
 }
+
+/// Phase A1 · current behaviour, enforced. How today's forecast risk drives the summary (Docs/redesign-astra-6.3.md
+/// §2.1 step 5). Characterizations for phase B to change on purpose, not requirements.
+struct CurrentRiskCharacterizationTests {
+    private typealias F = AssessmentFixtures
+    private let now = AssessmentFixtures.grokMeasured
+
+    private var cursor: UsageSnapshot {
+        let cycleEnd = F.date(2026, 12, 30, 6, 23)
+        return UsageSnapshot(provider: .cursor, account: nil, plan: "Team", windows: [
+            UsageWindow(id: "plan", kind: .monthly, title: "Included total", usedPercent: 3, resetsAt: cycleEnd),
+            UsageWindow(id: "auto", kind: .model, title: "Auto (Cursor models)", usedPercent: 3, resetsAt: cycleEnd, prominent: false),
+            F.grokWindow(),
+        ], credits: [
+            UsageCredits(id: "plan", title: "Included usage", used: 600, limit: 20, resetsAt: cycleEnd),
+            UsageCredits(id: "on-demand", title: "On-demand spend", used: 2.1, limit: 2, resetsAt: cycleEnd),
+        ], fetchedAt: now, deviceName: "test")
+    }
+
+    /// A recent burst on a 31% weekly limit headlines the summary as "at risk".
+    @Test func grokBurstHeadlinesTheSummary() throws {
+        let items = RiskItem.items(for: cursor, name: "Cursor", now: now) { $0.id == "grok-bot" ? F.grokBurst.forecast() : nil }
+        let summary = try #require(RiskSummary(items: items))
+        #expect(summary.top.title == "Cursor · On-demand spend")      // spend over its cap outranks a forecast
+        let grok = try #require(items.first { $0.title == "Cursor · Grok Bot" })
+        #expect(grok.risk == .atRisk)
+        #expect(summary.atRiskCount == 2)
+        #expect(summary.statusLabel == "2 limits at risk")
+        // The included-usage line mirrors the "plan" window and is never a second limit, even far over its cap.
+        #expect(!items.contains { $0.title == "Cursor · Included usage" })
+        // The minor Auto row stays out while nothing predicts it runs out.
+        #expect(!items.contains { $0.title == "Cursor · Auto (Cursor models)" })
+    }
+
+    /// A minor sub-window joins the summary once its own forecast crosses before reset.
+    @Test func minorWindowJoinsWhenItsForecastRunsOut() {
+        let atRisk = UsageForecast(projectedPercent: 140, runsOutAt: now.addingTimeInterval(3_600), resetsAt: now.addingTimeInterval(86_400),
+                                   ratePerHour: 1, basis: .recent, risk: .atRisk)
+        let items = RiskItem.items(for: cursor, name: "Cursor", now: now) { $0.id == "auto" ? atRisk : nil }
+        #expect(items.contains { $0.title == "Cursor · Auto (Cursor models)" && $0.risk == .atRisk })
+    }
+
+    /// "Watch" counts as on track: the headline claims every limit fits.
+    @Test func watchCountsAsOnTrack() throws {
+        let watch = RiskItem(title: "Cursor · Grok Bot", usedPercent: 31, resetsAt: F.grokReset, risk: .watch)
+        let summary = try #require(RiskSummary(items: [watch]))
+        #expect(summary.allOnTrack)
+        #expect(summary.statusLabel == "All 1 limits on track")
+    }
+
+    /// Losing the forecast falls back to 50/80 usage levels, so 81% turns red and 79% amber without new evidence.
+    @Test func losingEvidenceRecoloursByUsageLevel() {
+        #expect(UsageForecast.Risk(usedPercent: 81, forecast: nil) == .atRisk)
+        #expect(UsageForecast.Risk(usedPercent: 79, forecast: nil) == .watch)
+        #expect(UsageForecast.Risk(usedPercent: 49, forecast: nil) == .safe)
+    }
+
+    /// A stale reading has no forecast but still ranks by threshold and counts toward "at risk".
+    @Test func staleReadingStillRanksByThreshold() throws {
+        let snapshot = UsageSnapshot(provider: .claude, account: nil, plan: nil, windows: [
+            UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 90, resetsAt: F.sessionReset),
+        ], fetchedAt: now.addingTimeInterval(-7_200), deviceName: "test")
+        let items = RiskItem.items(for: snapshot, name: "Claude Code", now: now) { _ in nil }
+        let summary = try #require(RiskSummary(items: items))
+        #expect(summary.top.risk == .atRisk)
+        #expect(summary.top.missingForecast)
+        #expect(summary.atRiskCount == 1)
+        #expect(summary.noForecastCount == 0)                          // hidden behind the risk headline
+    }
+
+    /// Equal risk, usage and reset: neither outranks, so input order picks the headline.
+    @Test func exactTieKeepsInputOrder() throws {
+        let a = RiskItem(title: "A", usedPercent: 40, resetsAt: F.grokReset, risk: .watch)
+        let b = RiskItem(title: "B", usedPercent: 40, resetsAt: F.grokReset, risk: .watch)
+        #expect(!a.outranks(b) && !b.outranks(a))
+        let ab = try #require(RiskSummary(items: [a, b]))
+        let ba = try #require(RiskSummary(items: [b, a]))
+        #expect(ab.top.title == "A")
+        #expect(ba.top.title == "B")
+    }
+}
+
+/// Phase A1 · intended behaviour, NOT enforced yet (Docs/redesign-astra-6.3.md §4.5). Phase B3 (RiskPolicy,
+/// AssessmentFrame) enables these, or replaces them on the new API, in the PR that implements the rule.
+@Suite(.disabled("Intended phase B3 behaviour; documented in Docs/redesign-astra-6.3.md §4.5 and not implemented yet"))
+struct IntendedRiskTests {
+    private typealias F = AssessmentFixtures
+
+    @Test func burstAloneNeverCountsAtRisk() throws {
+        let snapshot = UsageSnapshot(provider: .cursor, account: nil, plan: nil, windows: [F.grokWindow()],
+                                     fetchedAt: F.grokMeasured, deviceName: "test")
+        let items = RiskItem.items(for: snapshot, name: "Cursor", now: F.grokMeasured) { _ in F.grokBurst.forecast() }
+        let summary = try #require(RiskSummary(items: items))
+        #expect(summary.atRiskCount == 0)
+    }
+
+    @Test func watchIsNotOnTrack() throws {
+        let watch = RiskItem(title: "Watch", usedPercent: 92, resetsAt: F.grokReset, risk: .watch)
+        let summary = try #require(RiskSummary(items: [watch]))
+        #expect(!summary.allOnTrack)
+    }
+
+    @Test func missingEvidenceDoesNotRecolour() {
+        #expect(UsageForecast.Risk(usedPercent: 81, forecast: nil) < .atRisk)
+    }
+
+    @Test func staleReadingIsOutsideLiveRanking() throws {
+        let snapshot = UsageSnapshot(provider: .claude, account: nil, plan: nil, windows: [
+            UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 90, resetsAt: F.sessionReset),
+        ], fetchedAt: F.sessionMeasured.addingTimeInterval(-7_200), deviceName: "test")
+        let items = RiskItem.items(for: snapshot, name: "Claude Code", now: F.sessionMeasured) { _ in nil }
+        let summary = try #require(RiskSummary(items: items))
+        #expect(summary.atRiskCount == 0)
+    }
+
+    @Test func tieBrokenByStableIdentity() throws {
+        let a = RiskItem(title: "A", usedPercent: 40, resetsAt: F.grokReset, risk: .watch)
+        let b = RiskItem(title: "B", usedPercent: 40, resetsAt: F.grokReset, risk: .watch)
+        let summary = try #require(RiskSummary(items: [b, a]))
+        #expect(summary.top.title == "A")
+    }
+}
