@@ -40,7 +40,246 @@ struct WidgetEmptyState: View {
     }
 }
 
-/// Single tool: ring on small, ring + bars on medium, Lock Screen accessories.
+/// Above numbers that come from the last payload decoded, because the file is missing or unreadable. The numbers keep
+/// their own measurement times and age to stale like any others.
+struct LastKnownNote: View {
+    let failure: SharedStore.ReadFailure
+
+    var body: some View {
+        Label { Text(verbatim: "Last known · \(failure.headline)") } icon: { Image(systemName: "clock.arrow.circlepath") }
+            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+    }
+}
+
+extension LimitPresentation.Tone {
+    /// The bar's fill: risk only (§3.1); neutral is ink, not a verdict. As `LimitCard`.
+    func fill(_ theme: AppTheme) -> Color {
+        switch self {
+        case .danger: warningColor(.danger, theme: theme)
+        case .watch: warningColor(.watch, theme: theme)
+        case .muted: Color.secondary.opacity(0.45)
+        case .neutral: theme == .goodLimits ? GoodLimitsTheme.usageFill(0) : Color.primary.opacity(0.55)
+        }
+    }
+}
+
+extension LimitPresentation {
+    /// What a surface without room for a forecast's qualifier says (§3.5): reached, the measured headroom, or the
+    /// dated reading; never a predicted time.
+    var measuredStatus: String? {
+        switch state {
+        case .reached, .unavailable: status
+        case .likely, .watch: leftText
+        case .within, .uncertain: nil
+        }
+    }
+
+    /// "Resets Wed 22:57 · 7d · near even": absolute, since a countdown on a tile can freeze.
+    var resetAndPace: String { [reset, compactPace].compactMap { $0 }.joined(separator: " · ") }
+}
+
+/// One limit in widget density, from the same `LimitPresentation` as the cards: title, measured percent, the bar with
+/// the neutral even tick, reset, pace and the warning with its shape (§3.5). Re-evaluated at the entry's date.
+struct WidgetLimitView: View {
+    enum Style { case main, sibling, row }
+
+    let entry: DisplayFrame.Entry
+    let now: Date
+    var style: Style = .main
+    /// false: measured information only.
+    var forecast = true
+    /// A row of the overview: its provider mark and account name before the limit.
+    var provider: ProviderID?
+    var name: String?
+    @Environment(\.appTheme) private var theme
+
+    var body: some View {
+        let p = LimitPresentation(entry, now: now)
+        Group {
+            switch style {
+            case .main: main(p)
+            case .sibling: sibling(p)
+            case .row: row(p)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: [name, p.accessibilityLabel].compactMap { $0 }.joined(separator: ". ")))
+    }
+
+    private func main(_ p: LimitPresentation) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(verbatim: p.title).font(.caption.weight(.semibold)).lineLimit(1)
+                Spacer(minLength: 4)
+                percent(p, font: .headline.weight(.semibold).monospacedDigit())
+                Text(verbatim: p.usedSuffix).font(.caption2).foregroundStyle(.secondary)
+            }
+            bar(p, height: 7)
+            statusLine(p)
+            Text(verbatim: p.resetAndPace).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            if forecast, p.status == nil, let estimate = p.compactEstimate {
+                Text(verbatim: estimate).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+            }
+        }
+    }
+
+    /// A secondary limit beside the others: percent, a thin bar, reset and pace in one line.
+    private func sibling(_ p: LimitPresentation) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                if let symbol = p.state.symbol { Image(systemName: symbol).font(.caption2).limitToneStyle(p.tone) }
+                Text(verbatim: p.title).font(.caption2).lineLimit(1)
+                Spacer(minLength: 2)
+                percent(p, font: .caption2.weight(.semibold).monospacedDigit())
+            }
+            bar(p, height: 4, marker: false)
+            Text(verbatim: [p.compactReset ?? p.reset, p.compactPace].compactMap { $0 }.joined(separator: " · "))
+                .font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+        }
+    }
+
+    /// An overview row: "◆ Codex · Weekly   Thu 09:00   11%", the bar, and with room the warning line.
+    private func row(_ p: LimitPresentation) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if let provider { ProviderMark(provider: provider, size: 13) }
+                if let symbol = p.state.symbol { Image(systemName: symbol).font(.caption2).limitToneStyle(p.tone) }
+                Text(verbatim: [name, p.title].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption.weight(.semibold)).lineLimit(1)
+                Spacer(minLength: 4)
+                if let reset = p.compactReset {
+                    Text(verbatim: reset.components(separatedBy: " · ").first ?? reset).font(.caption2).foregroundStyle(.secondary)
+                }
+                percent(p, font: .caption.weight(.semibold).monospacedDigit())
+            }
+            bar(p, height: 5, marker: false)
+            if forecast { statusLine(p) }
+        }
+    }
+
+    private func percent(_ p: LimitPresentation, font: Font) -> some View {
+        Text(verbatim: p.percentText)
+            .font(font)
+            .foregroundStyle(p.tone == .muted ? HierarchicalShapeStyle.secondary : .primary)
+            .privacySensitive()
+    }
+
+    private func bar(_ p: LimitPresentation, height: CGFloat, marker: Bool = true) -> some View {
+        GlowBar(percent: p.usedPercent, height: height, marker: marker ? p.marker : nil, fill: p.tone.fill(theme))
+            .widgetAccentable()
+    }
+
+    /// The warning in its tone with its shape, so tinted and monochrome rendering keep the state.
+    @ViewBuilder private func statusLine(_ p: LimitPresentation) -> some View {
+        if let text = forecast ? p.status : p.measuredStatus {
+            Label {
+                Text(verbatim: text)
+            } icon: {
+                if let symbol = p.state.symbol { Image(systemName: symbol) }
+            }
+            .font(.caption2.weight(p.tone == .danger ? .semibold : .regular))
+            .limitToneStyle(p.tone)
+            .lineLimit(2)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// "! Spark 100%": the one line a tile keeps for a sibling more urgent than its main limit (§3.5).
+struct UrgentSiblingLine: View {
+    let entry: DisplayFrame.Entry
+    let now: Date
+
+    var body: some View {
+        let p = LimitPresentation(entry, now: now)
+        Label {
+            Text(verbatim: "\(p.title) \(p.percentText)").privacySensitive()
+        } icon: {
+            Image(systemName: p.state.symbol ?? "exclamationmark.triangle.fill")
+        }
+        .font(.caption2.weight(.semibold))
+        .limitToneStyle(p.tone)
+        .lineLimit(1)
+        .accessibilityLabel(Text(verbatim: p.accessibilityLabel))
+    }
+}
+
+/// Credit lines of a tile without a limit to draw: a balance or an uncapped meter, never a blank tile.
+struct WidgetCreditLines: View {
+    let credits: [UsageCredits]
+
+    var body: some View {
+        ForEach(credits.prefix(2)) { line in
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: line.title).font(.caption2)
+                Spacer(minLength: 4)
+                Text(verbatim: line.valueLabel()).font(.caption2.weight(.semibold).monospacedDigit()).privacySensitive()
+            }
+        }
+    }
+}
+
+extension DevicePayload {
+    /// "Measured 06:23", "Stale · measured 06:23": absolute, since "5 min ago" freezes between timeline entries.
+    func measuredLabel(_ snapshot: UsageSnapshot, now: Date) -> String {
+        let health = self.status(for: snapshot)
+        let clock = snapshot.fetchedAt.resetClockLabel(now: now)
+        switch health.freshness(now: now) {
+        case .fresh: return "Measured \(clock)"
+        case .stale: return "Stale · measured \(clock)"
+        case .error, .unavailable: return health.label(now: now)
+        }
+    }
+}
+
+/// A Tool or Switcher tile (§3.5): the main limit, by the panel's selection, then siblings or the one urgent line.
+struct ToolTileView: View {
+    let tile: WidgetTile
+    let entry: QuotaEntry
+    let size: WidgetSize
+    /// The switcher's tabs already name the tool; an alias for a second account still shows.
+    var header = true
+
+    private var measured: String { entry.payload?.measuredLabel(tile.snapshot, now: entry.date) ?? "" }
+
+    var body: some View {
+        let named = header || tile.name != tile.snapshot.provider.displayName
+        VStack(alignment: .leading, spacing: 3) {
+            if named {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    if header { ProviderMark(provider: tile.snapshot.provider, size: size == .small ? 14 : 16) }
+                    Text(verbatim: tile.name).font((size == .small ? Font.caption : .subheadline).weight(.semibold)).lineLimit(1)
+                    if size != .small {
+                        Spacer(minLength: 4)
+                        Text(verbatim: measured).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            }
+            if let lastKnown = entry.lastKnown {
+                LastKnownNote(failure: lastKnown)
+            } else if size == .small || !named {
+                Text(verbatim: measured).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if let main = tile.main {
+                WidgetLimitView(entry: main, now: entry.date, forecast: size.showsForecast)
+            } else {
+                WidgetCreditLines(credits: tile.credits)
+            }
+            if !tile.siblings.isEmpty {
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(tile.siblings) { sibling in
+                        WidgetLimitView(entry: sibling, now: entry.date, style: .sibling).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            if let urgent = tile.urgent { UrgentSiblingLine(entry: urgent, now: entry.date) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Single tool: the main limit on small, with two siblings on medium, Lock Screen accessories.
 struct ProviderWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: "cz.zmrhal.QuotaVadis.provider", intent: ProviderIntent.self, provider: ProviderTimelineProvider()) { entry in
@@ -62,128 +301,108 @@ struct ProviderWidget: Widget {
 
 struct ProviderWidgetView: View {
     @Environment(\.widgetFamily) private var family
-    @Environment(\.appTheme) private var theme
     let entry: QuotaEntry
 
-    private func gaugeTint(_ percent: Double) -> Color {
-        theme == .goodLimits ? GoodLimitsTheme.usageFill(percent) : usageTint(percent)
-    }
-
-    /// The gauge's percentage. GoodLimits.ai uses the text-contrast risk shades (e.g. #B34700, not the #FC7B12
-    /// fill, on its white tile); Default and Observatory keep the fill colour as before.
-    @ViewBuilder private func gaugeLabel(_ percent: Double) -> some View {
-        let text = Text("\(Int(percent.rounded()))%").font(.title3.weight(.semibold).monospacedDigit())
-        if theme == .goodLimits {
-            text.riskTextStyle(UsageForecast.Risk(usedPercent: percent, forecast: nil))
-        } else {
-            text.foregroundStyle(usageTint(percent))
-        }
-    }
-
     var body: some View {
-        // `state` also covers "there is a payload, but this tool has no window to draw" — the case that used
-        // to slip past every `if let` below and leave the tile blank.
-        if let snapshot = entry.snapshot, entry.state.isReady {
-            switch family {
-            case .accessoryCircular: circular(snapshot)
-            case .accessoryRectangular: rectangular(snapshot)
-            case .accessoryInline: Text("\(snapshot.provider.shortName) \(pct(snapshot.worstWindow)) used · \(entry.payload?.status(for: snapshot).freshness(now: entry.date).rawValue ?? "Stale")")
-            case .systemMedium: medium(snapshot)
-            default: small(snapshot)
-            }
-        } else {
-            empty
+        switch entry.tile(family.size) {
+        case .success(let tile):
+            content(tile).widgetURL(WidgetRoute.url(for: tile.main?.id))
+        case .failure(let state):
+            empty(state)
         }
     }
 
-    @ViewBuilder private var empty: some View {
+    @ViewBuilder private func content(_ tile: WidgetTile) -> some View {
+        #if os(iOS)
         switch family {
-        case .accessoryInline: Text(entry.state.headline)
-        case .accessoryCircular: Image(systemName: entry.state.symbol)
-        case .accessoryRectangular: WidgetEmptyState(state: entry.state, compact: true)
-        default: WidgetEmptyState(state: entry.state)
+        case .accessoryCircular: circular(tile)
+        case .accessoryRectangular: rectangular(tile)
+        case .accessoryInline: inline(tile)
+        default: ToolTileView(tile: tile, entry: entry, size: family.size)
+        }
+        #else
+        ToolTileView(tile: tile, entry: entry, size: family.size)
+        #endif
+    }
+
+    @ViewBuilder private func empty(_ state: WidgetContentState) -> some View {
+        switch family {
+        case .accessoryInline: Text(state.headline)
+        case .accessoryCircular: Image(systemName: state.symbol)
+        case .accessoryRectangular: WidgetEmptyState(state: state, compact: true)
+        default: WidgetEmptyState(state: state)
         }
     }
 
-    private func measurement(_ s: UsageSnapshot) -> some View {
-        Text(entry.payload?.status(for: s).label(now: entry.date) ?? "Stale")
-            .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-    }
-
-    private func pct(_ w: UsageWindow?) -> String { w.map { "\(Int($0.usedPercent.rounded()))%" } ?? "—" }
-
-    private func small(_ s: UsageSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 5) {
-                ProviderMark(provider: s.provider, size: 18)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(s.provider.displayName).font(.caption.weight(.semibold)).lineLimit(1)
-                    if let plan = s.plan {
-                        Text(plan).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    }
+    #if os(iOS)
+    /// The measured percent around its mark; a dated or missing reading shows its shape, never a number or 0.
+    @ViewBuilder private func circular(_ tile: WidgetTile) -> some View {
+        let p = tile.main.map { LimitPresentation($0, now: entry.date) }
+        if let p, let percent = WidgetContent.glancePercent(p) {
+            Gauge(value: min(1, max(0, p.usedPercent / 100))) {
+                Image(systemName: p.state.symbol ?? "flame.fill")
+            } currentValueLabel: {
+                Text(verbatim: percent.replacingOccurrences(of: "%", with: "")).privacySensitive()
+            }
+            .gaugeStyle(.accessoryCircular)
+            .widgetAccentable()
+            .accessibilityLabel(Text(verbatim: p.accessibilityLabel))
+        } else {
+            ZStack {
+                AccessoryWidgetBackground()
+                VStack(spacing: 1) {
+                    Image(systemName: p?.state.symbol ?? "clock")
+                    Text(verbatim: tile.snapshot.provider.shortName).font(.caption2).lineLimit(1).minimumScaleFactor(0.6)
                 }
             }
-            measurement(s)
-            Spacer(minLength: 0)
-            if let w = s.worstWindow {
-                Gauge(value: min(1, w.usedPercent / 100)) { EmptyView() } currentValueLabel: {
-                    gaugeLabel(w.usedPercent)
-                }
-                .gaugeStyle(.accessoryCircularCapacity)
-                .tint(gaugeTint(w.usedPercent))
-                .frame(maxWidth: .infinity)
-                Text(w.title).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                if let reset = w.resetsAt {
-                    Text("resets \(reset.compactRemainingLabel(now: entry.date)) · \(reset.resetClockLabel(now: entry.date))")
-                        .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
-                }
-            }
+            .accessibilityLabel(Text(verbatim: p?.accessibilityLabel ?? tile.name))
         }
     }
 
-    private func medium(_ s: UsageSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                ProviderMark(provider: s.provider, size: 20)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(s.provider.displayName).font(.subheadline.weight(.semibold))
-                    if let plan = s.plan { Text(plan).font(.caption2).foregroundStyle(.secondary) }
+    /// "Cursor / Grok Bot / 31% · Wed 22:57".
+    private func rectangular(_ tile: WidgetTile) -> some View {
+        let p = tile.main.map { LimitPresentation($0, now: entry.date) }
+        return VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: tile.name).font(.headline).lineLimit(1).widgetAccentable()
+            if let p {
+                Label {
+                    Text(verbatim: p.title).lineLimit(1)
+                } icon: {
+                    if let symbol = p.state.symbol { Image(systemName: symbol) }
                 }
-                Spacer()
-                Text(entry.payload?.deviceName ?? "").font(.caption2).foregroundStyle(.tertiary)
-            }
-            measurement(s)
-            ForEach(s.compactWindows.prefix(3)) { w in
-                WidgetBarLine(window: w, now: entry.date, style: .compact)
+                .font(.caption)
+                let clock = p.compactReset?.components(separatedBy: " · ").first
+                Text(verbatim: WidgetContent.glancePercent(p).map { [$0, clock].compactMap { $0 }.joined(separator: " · ") }
+                     ?? (p.status ?? p.reset ?? ""))
+                    .font(.caption.monospacedDigit()).lineLimit(1)
+            } else {
+                WidgetCreditLines(credits: tile.credits)
             }
         }
+        .privacySensitive()
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func circular(_ s: UsageSnapshot) -> some View {
-        Gauge(value: min(1, (s.worstWindow?.usedPercent ?? 0) / 100)) {
-            Image(systemName: entry.payload?.status(for: s).freshness(now: entry.date) == .fresh ? "flame.fill" : "exclamationmark.triangle")
-        } currentValueLabel: {
-            Text("\(Int((s.worstWindow?.usedPercent ?? 0).rounded()))")
+    /// "Grok Bot 31% · Wed 22:57", or "Grok Bot · Last measured at 06:23".
+    private func inline(_ tile: WidgetTile) -> some View {
+        let p = tile.main.map { LimitPresentation($0, now: entry.date) }
+        let text: String
+        if let p, let percent = WidgetContent.glancePercent(p) {
+            text = [p.title + " " + percent, p.compactReset?.components(separatedBy: " · ").first].compactMap { $0 }.joined(separator: " · ")
+        } else {
+            text = [p?.title ?? tile.name, p?.status].compactMap { $0 }.joined(separator: " · ")
         }
-        .gaugeStyle(.accessoryCircular)
-    }
-
-    private func rectangular(_ s: UsageSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(s.provider.displayName).font(.headline)
-            measurement(s)
-            ForEach(s.compactWindows.prefix(2)) { w in
-                HStack {
-                    Text(w.title).font(.caption2)
-                    Spacer()
-                    Text("\(Int(w.usedPercent.rounded()))% used").font(.caption2.monospacedDigit())
-                }
-            }
+        return Label {
+            Text(verbatim: text).privacySensitive()
+        } icon: {
+            if let symbol = p?.state.symbol { Image(systemName: symbol) }
         }
     }
+    #endif
 }
 
-/// All tools at once: medium shows two bars each, large adds today's and 30-day cost.
+/// All tools at once (§3.5): one row per account, the most severe first, with the main bar each provider shows in the
+/// app; large adds the warning line and the next limits.
 struct OverviewWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "cz.zmrhal.QuotaVadis.overview", provider: OverviewTimelineProvider()) { entry in
@@ -199,290 +418,73 @@ struct OverviewWidgetView: View {
     @Environment(\.widgetFamily) private var family
     let entry: QuotaEntry
 
+    private var large: Bool { family == .systemLarge || family == .systemExtraLarge }
+
     var body: some View {
         if let payload = entry.payload, entry.state.isReady {
-            if family == .systemLarge { large(payload) } else { medium(payload) }
+            let result = entry.rows(family.size.overviewRows)
+            VStack(alignment: .leading, spacing: large ? 7 : 4) {
+                if large { header(payload) }
+                if let lastKnown = entry.lastKnown { LastKnownNote(failure: lastKnown) }
+                ForEach(result.rows) { row in
+                    Link(destination: WidgetRoute.url(for: row.main?.id)) { rowView(row) }
+                }
+                Spacer(minLength: 0)
+                footer(payload, overflow: result.overflow)
+            }
+            .widgetURL(WidgetRoute.url(for: nil))
         } else {
             WidgetEmptyState(state: entry.state)
         }
     }
 
-    /// Medium is ~155 pt tall: one line per tool, the highest window only, so three tools always fit.
-    private func medium(_ payload: DevicePayload) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(payload.snapshots.prefix(4)) { s in
-                if let w = s.worstWindow {
-                    WidgetProviderRow(snapshot: s, window: w, payload: payload, now: entry.date)
-                }
-            }
-            Spacer(minLength: 0)
-            footerLine(payload)
+    /// "1 at risk · 1 unknown      Work Mac".
+    private func header(_ payload: DevicePayload) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(verbatim: AssessmentEngine.companion(payload, now: entry.date).display(at: entry.date).statusLabel)
+                .font(.caption.weight(.semibold)).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(verbatim: payload.deviceName).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
     }
 
-    private func large(_ payload: DevicePayload) -> some View {
-        #if os(macOS)
-        // macOS large widget (~345pt): always show 3 windows per provider, richer spacing
-        return VStack(alignment: .leading, spacing: 8) {
-            ForEach(payload.snapshots.prefix(4)) { s in
-                WidgetProviderSection(snapshot: s, payload: payload, now: entry.date, maxWindows: 3)
-            }
-            Spacer(minLength: 0)
-            footerLine(payload)
-        }
-        #else
-        // iOS: dynamically limit windows to prevent overflow on smaller screens
-        let providerCount = payload.snapshots.count
-        let maxWindows = providerCount >= 4 ? 2 : 3
-        
-        return VStack(alignment: .leading, spacing: 4) {
-            ForEach(payload.snapshots.prefix(4)) { s in
-                WidgetProviderSection(snapshot: s, payload: payload, now: entry.date, maxWindows: maxWindows)
-            }
-            Spacer(minLength: 0)
-            footerLine(payload)
-        }
-        #endif
-    }
-
-    private func footerLine(_ payload: DevicePayload) -> some View {
-        HStack(spacing: 4) {
-            #if os(macOS)
-            Image(systemName: "desktopcomputer")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-            Text("\(payload.deviceName) · updated \(payload.snapshots.map(\.fetchedAt).min() ?? .distantPast, style: .relative) ago")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-            #else
-            Image(systemName: "desktopcomputer")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-            Text("\(payload.deviceName) · \(payload.snapshots.map(\.fetchedAt).min() ?? .distantPast, style: .relative) ago")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-            #endif
-        }
-    }
-}
-
-/// A progress bar line for widgets, using the polished GlowBar from QuotaUI.
-struct WidgetBarLine: View {
-    /// - `standard`: 7pt bar with pace marker, full caption text, full reset label (macOS)
-    /// - `compact`: 5pt bar with pace marker, caption2 text, compact reset label
-    /// - `mini`: 4pt bar WITHOUT pace marker, caption2 text, compact reset (iOS overflow)
-    enum Style { case standard, compact, mini }
-
-    let window: UsageWindow
-    let now: Date
-    var style: Style = .standard
-
-    private var barHeight: CGFloat {
-        switch style {
-        case .standard: 7
-        case .compact: 5
-        case .mini: 4
-        }
-    }
-    private var titleFont: Font { style == .standard ? .caption : .caption2 }
-    private var percentFont: Font {
-        style == .standard
-            ? .caption.weight(.semibold).monospacedDigit()
-            : .caption2.weight(.semibold).monospacedDigit()
-    }
-    private var showPaceMarker: Bool { style != .mini }
-
-    var body: some View {
-        let pace = showPaceMarker ? window.pace(now: now) : nil
-        let risk = UsageForecast.Risk(usedPercent: window.usedPercent, forecast: nil)
-
+    @ViewBuilder private func rowView(_ row: WidgetRow) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(window.title).font(titleFont)
-                Spacer()
-                if let reset = window.resetsAt {
-                    // macOS standard style: show full reset label with clock time
-                    // iOS/compact/mini: show only compact remaining time
-                    #if os(macOS)
-                    if style == .standard {
-                        Text("\(reset.compactRemainingLabel(now: now)) · \(reset.resetClockLabel(now: now))")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    } else {
-                        Text(reset.compactRemainingLabel(now: now))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                    }
-                    #else
-                    Text(reset.compactRemainingLabel(now: now))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                    #endif
+            if let main = row.main {
+                WidgetLimitView(entry: main, now: entry.date, style: .row, forecast: large,
+                                provider: row.snapshot.provider, name: row.name)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    ProviderMark(provider: row.snapshot.provider, size: 13)
+                    Text(verbatim: row.name).font(.caption.weight(.semibold)).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(verbatim: row.snapshot.credits.first?.valueLabel() ?? "No limits")
+                        .font(.caption2).foregroundStyle(.secondary).privacySensitive()
                 }
-                Text("\(Int(window.usedPercent.rounded()))%")
-                    .font(percentFont)
-                    .riskTextStyle(risk)
             }
-            GlowBar(percent: window.usedPercent, height: barHeight, marker: pace?.expectedPercent, tintPercent: riskTintPercent(risk))
+            if large {
+                if let urgent = row.urgent { UrgentSiblingLine(entry: urgent, now: entry.date) }
+                let others = row.siblings.filter { $0.id != row.urgent?.id }
+                if !others.isEmpty {
+                    Text(verbatim: others.map { entry in
+                        let p = LimitPresentation(entry, now: self.entry.date)
+                        return "\(p.title) \(p.percentText)"
+                    }.joined(separator: "   "))
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+                }
+            }
         }
     }
-}
 
-/// A single provider row in the medium overview widget (compact, one bar).
-struct WidgetProviderRow: View {
-    let snapshot: UsageSnapshot
-    let window: UsageWindow
-    let payload: DevicePayload
-    let now: Date
-
-    var body: some View {
-        let pace = window.pace(now: now)
-        let risk = UsageForecast.Risk(usedPercent: window.usedPercent, forecast: nil)
-        let freshness = payload.status(for: snapshot).freshness(now: now)
-
-        #if os(macOS)
-        // macOS: richer layout with full reset label
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                ProviderMark(provider: snapshot.provider, size: 16)
-                Text(snapshot.provider.shortName)
-                    .font(.caption.weight(.semibold))
-                if freshness != .fresh {
-                    Text(freshness.rawValue)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let reset = window.resetsAt {
-                    Text("\(reset.compactRemainingLabel(now: now)) · \(reset.resetClockLabel(now: now))")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                Text("\(Int(window.usedPercent.rounded()))%")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .riskTextStyle(risk)
+    private func footer(_ payload: DevicePayload, overflow: Int) -> some View {
+        HStack(spacing: 4) {
+            if overflow > 0 {
+                Text(verbatim: "+\(overflow) more").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
             }
-            GlowBar(percent: window.usedPercent, height: 6, marker: pace?.expectedPercent, tintPercent: riskTintPercent(risk))
-        }
-        #else
-        // iOS: compact layout
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 5) {
-                ProviderMark(provider: snapshot.provider, size: 14)
-                Text(snapshot.provider.shortName)
-                    .font(.caption.weight(.semibold))
-                if freshness != .fresh {
-                    Text(freshness.rawValue)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let reset = window.resetsAt {
-                    Text(reset.compactRemainingLabel(now: now))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                Text("\(Int(window.usedPercent.rounded()))%")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .riskTextStyle(risk)
+            Spacer(minLength: 0)
+            if !large {
+                Text(verbatim: payload.deviceName).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
             }
-            GlowBar(percent: window.usedPercent, height: 5, marker: pace?.expectedPercent, tintPercent: riskTintPercent(risk))
-        }
-        #endif
-    }
-}
-
-/// A provider section in the large overview widget (header + multiple bars).
-/// macOS: richer layout with larger marks, full reset labels, always 3 windows with pace markers
-/// iOS: compact layout to fit in smaller widget bounds
-struct WidgetProviderSection: View {
-    let snapshot: UsageSnapshot
-    let payload: DevicePayload
-    let now: Date
-    var maxWindows: Int = 3
-
-    var body: some View {
-        let freshness = payload.status(for: snapshot).freshness(now: now)
-        let windows = snapshot.compactWindows.prefix(maxWindows)
-        let worstID = snapshot.worstWindow?.id
-
-        #if os(macOS)
-        // macOS: richer layout with more info
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                ProviderMark(provider: snapshot.provider, size: 16)
-                Text(snapshot.provider.shortName)
-                    .font(.caption.weight(.semibold))
-                if let plan = snapshot.plan {
-                    Text(plan)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                if freshness != .fresh {
-                    Text("· \(freshness.rawValue)")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                Spacer()
-            }
-            ForEach(Array(windows.enumerated()), id: \.element.id) { index, w in
-                // macOS: standard style on worst window (full reset label), compact on others (still has pace marker)
-                WidgetBarLine(window: w, now: now, style: w.id == worstID ? .standard : .compact)
-            }
-        }
-        #else
-        // iOS: compact layout to prevent overflow
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                ProviderMark(provider: snapshot.provider, size: 12)
-                Text(snapshot.provider.shortName)
-                    .font(.caption2.weight(.semibold))
-                if let plan = snapshot.plan {
-                    Text(plan)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                if freshness != .fresh {
-                    Text("· \(freshness.rawValue)")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                Spacer()
-            }
-            ForEach(Array(windows.enumerated()), id: \.element.id) { index, w in
-                // iOS: compact on worst (pace marker), mini on others (no pace marker, saves height)
-                WidgetBarLine(window: w, now: now, style: w.id == worstID ? .compact : .mini)
-            }
-        }
-        #endif
-    }
-}
-
-/// Legacy BarLine for backward compatibility (used in Switcher).
-struct BarLine: View {
-    let title: String
-    let percent: Double
-    let resetsAt: Date?
-    let now: Date
-
-    var body: some View {
-        let risk = UsageForecast.Risk(usedPercent: percent, forecast: nil)
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text(title).font(.caption2)
-                Spacer()
-                if let resetsAt {
-                    Text(resetsAt.compactRemainingLabel(now: now))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                Text("\(Int(percent.rounded()))%")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .riskTextStyle(risk)
-            }
-            GlowBar(percent: percent, height: 5, tintPercent: riskTintPercent(risk))
         }
     }
 }

@@ -10,11 +10,10 @@ struct FixedProviderTimelineProvider: TimelineProvider {
     let provider: ProviderID
     func placeholder(in context: Context) -> QuotaEntry { QuotaEntry(date: .now, payload: .preview, provider: provider) }
     func getSnapshot(in context: Context, completion: @escaping (QuotaEntry) -> Void) {
-        completion(QuotaEntry(date: .now, payload: SharedStore.read() ?? .preview, provider: provider))
+        completion(.sample(provider: provider))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<QuotaEntry>) -> Void) {
-        completion(Timeline(entries: QuotaEntry.entries(result: SharedStore.readResult(), provider: provider),
-                            policy: .after(QuotaEntry.nextReload)))
+        completion(Timeline(entries: QuotaEntry.entries(provider: provider), policy: .after(QuotaEntry.nextReload)))
     }
 }
 
@@ -80,11 +79,10 @@ struct SelectProviderIntent: AppIntent {
 struct SwitcherTimelineProvider: TimelineProvider {
     func placeholder(in context: Context) -> QuotaEntry { QuotaEntry(date: .now, payload: .preview, provider: .claude) }
     func getSnapshot(in context: Context, completion: @escaping (QuotaEntry) -> Void) {
-        completion(QuotaEntry(date: .now, payload: SharedStore.read() ?? .preview, provider: SwitcherSelection.current))
+        completion(.sample(provider: SwitcherSelection.current))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<QuotaEntry>) -> Void) {
-        completion(Timeline(entries: QuotaEntry.entries(result: SharedStore.readResult(), provider: SwitcherSelection.current),
-                            policy: .after(QuotaEntry.nextReload)))
+        completion(Timeline(entries: QuotaEntry.entries(provider: SwitcherSelection.current), policy: .after(QuotaEntry.nextReload)))
     }
 }
 
@@ -113,19 +111,14 @@ struct SwitcherWidgetView: View {
         return available.contains(wanted) ? wanted : (available.first ?? wanted)
     }
 
-    /// `entry.state` is about the configured tool; the switcher may be showing a different one.
-    private var state: WidgetContentState { WidgetContent.providerState(entry.result, provider: selected) }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             tabs
-            if let snapshot = entry.payload?.snapshot(for: selected) {
-                if family == .systemSmall {
-                    compact(snapshot)
-                } else {
-                    medium(snapshot)
-                }
-            } else {
+            // The same tile as the fixed widgets, for the tool on the selected tab; its own empty state otherwise.
+            switch entry.tile(family.size, provider: selected) {
+            case .success(let tile):
+                ToolTileView(tile: tile, entry: entry, size: family.size, header: false)
+            case .failure(let state):
                 Spacer(minLength: 0)
                 WidgetEmptyState(state: state, compact: true)
                 Spacer(minLength: 0)
@@ -133,6 +126,7 @@ struct SwitcherWidgetView: View {
         }
     }
 
+    /// Tabs select tools; the selected one is bold on its accent and says so to VoiceOver.
     private var tabs: some View {
         HStack(spacing: 4) {
             ForEach(available.isEmpty ? ProviderID.allCases : available) { p in
@@ -152,45 +146,12 @@ struct SwitcherWidgetView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(p == selected ? .isSelected : [])
             }
         }
     }
 
     private func short(_ p: ProviderID) -> String {
         family == .systemSmall || available.count > 3 ? p.shortName : p.displayName
-    }
-
-    private func compact(_ s: UsageSnapshot) -> some View {
-        let worstID = s.worstWindow?.id
-        return VStack(alignment: .leading, spacing: 3) {
-            ForEach(s.compactWindows.prefix(2)) { w in
-                WidgetBarLine(window: w, now: entry.date, style: w.id == worstID ? .compact : .mini)
-            }
-            Text(entry.payload?.status(for: s).label(now: entry.date) ?? "Stale")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-            if let w = s.worstWindow, let reset = w.resetsAt {
-                Text("resets \(reset.compactRemainingLabel(now: entry.date)) · \(reset.resetClockLabel(now: entry.date))")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    private func medium(_ s: UsageSnapshot) -> some View {
-        let worstID = s.worstWindow?.id
-        return VStack(alignment: .leading, spacing: 5) {
-            ForEach(s.compactWindows.prefix(3)) { w in
-                WidgetBarLine(window: w, now: entry.date, style: w.id == worstID ? .compact : .mini)
-            }
-            Text(entry.payload?.status(for: s).label(now: entry.date) ?? "Stale")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-        }
     }
 }
