@@ -307,9 +307,11 @@ struct MenuPanel: View {
     /// is never hidden. The disclosure expands the row into the full card; the card menu is the same as in full cards.
     private func compactRow(_ instance: AppModel.Instance, snapshot: UsageSnapshot, entries: [DisplayFrame.Entry],
                             menuBarSources: Set<LimitID>) -> some View {
-        let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[instance.id], expanded: false)
-        let urgent = layout.cards.filter { $0.severity == .reached || $0.severity == .likely }
-        let others = layout.cards.count - urgent.count + layout.more
+        let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[instance.id], expanded: false,
+                                           keeping: Set(entries.filter { menuBarSources.contains($0.id) }.map(\.limit.sourceKey)))
+        // Besides the main bar: every reached or likely limit and whatever the status item shows (outlined, §3.3).
+        let rows = layout.cards.filter { $0.severity == .reached || $0.severity == .likely || menuBarSources.contains($0.id) }
+        let others = layout.cards.count - rows.count + layout.more
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 7) {
                 ProviderMark(provider: instance.provider, size: 18)
@@ -327,7 +329,10 @@ struct MenuPanel: View {
                     .help("View details")
                     .accessibilityLabel("View details for \(model.title(for: instance))")
             }
-            ForEach([layout.main].compactMap { $0 } + urgent) { entry in
+            if let notice = ProviderSection.unavailablePickNotice(snapshot, layout: layout) {
+                Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach([layout.main].compactMap { $0 } + rows) { entry in
                 LimitCard(entry: entry, style: .card).menuBarSourceHighlight(menuBarSources.contains(entry.id)).id(entry.id)
             }
             if layout.main == nil {

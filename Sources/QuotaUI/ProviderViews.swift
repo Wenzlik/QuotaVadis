@@ -535,7 +535,8 @@ public struct ProviderSection: View {
             header
             status
             if let snapshot = state.snapshot {
-                let layout = LimitSelection.layout(snapshot, entries: entries, pick: pick, expanded: isExpanded)
+                let layout = LimitSelection.layout(snapshot, entries: entries, pick: pick, expanded: isExpanded,
+                                                   keeping: Set(entries.filter { menuBarSources.contains($0.id) }.map(\.limit.sourceKey)))
                 if let notice = snapshot.modelLimitNotice {
                     Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -649,13 +650,8 @@ public struct ProviderSection: View {
     /// A source the provider explicitly did not allocate says so instead of "unavailable" (§3.1); without a pick it is
     /// a plan without that source, not a gap, and only the dashboard mentions it.
     private func gaps(_ snapshot: UsageSnapshot, layout: LimitSelection.Layout) -> [String] {
-        var lines: [String] = []
+        var lines = Self.unavailablePickNotice(snapshot, layout: layout).map { [$0] } ?? []
         let availability = snapshot.sourceAvailability ?? [:]
-        if let missing = layout.unavailablePick {
-            let showing = layout.main.map { "Showing \(Self.shortTitle($0)) · " } ?? ""
-            let why = (availability[missing] ?? .unavailable).phrase
-            lines.append("\(showing)\(Self.sourceName(missing)) \(why). Main choice saved.")
-        }
         let failed = availability.filter { key, value in
             (value == .unavailable || value == .invalid) && key != layout.unavailablePick && !entries.contains { $0.limit.sourceKey == key }
         }
@@ -688,6 +684,14 @@ public struct ProviderSection: View {
             .popover(isPresented: open) {
                 EstimateDetail(entry: entry, showMeasurements: showMeasurements, makeMain: makeMain)
             }
+    }
+
+    /// "Showing Included total · Grok Bot unavailable. Main choice saved." while the saved main pick is missing (§3.2).
+    public static func unavailablePickNotice(_ snapshot: UsageSnapshot, layout: LimitSelection.Layout) -> String? {
+        guard let missing = layout.unavailablePick else { return nil }
+        let showing = layout.main.map { "Showing \(Self.shortTitle($0)) · " } ?? ""
+        let why = (snapshot.sourceAvailability?[missing] ?? .unavailable).phrase
+        return "\(showing)\(Self.sourceName(missing)) \(why). Main choice saved."
     }
 
     /// The limit alone ("Grok Bot"), as `LimitPresentation.title`.

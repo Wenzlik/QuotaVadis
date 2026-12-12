@@ -109,6 +109,24 @@ struct PanelFrameTests {
         #expect(expanded.more == 0)
     }
 
+    /// The limit the status item shows never waits behind "+N more" (§3.3: opening the panel outlines it in place).
+    @Test func menuBarSourceIsNeverHiddenBehindMore() {
+        var snapshot = Self.cursor
+        snapshot.windows.append(UsageWindow(id: "api", kind: .model, title: "Other models", usedPercent: 2,
+                                            resetsAt: Self.now.addingTimeInterval(18 * 86_400), prominent: false, windowSeconds: 30 * 86_400))
+        let entries = Self.entries(Self.frame(snapshot, name: "Cursor") { _ in nil })
+        // Automatic main is Included total; Grok Bot and Auto make the pair, Other models waits behind "+1 more".
+        let plain = LimitSelection.layout(snapshot, entries: entries, pick: nil, expanded: false)
+        #expect(plain.cards.map { $0.limit.sourceKey } == ["grok-bot", "auto"] as [String])
+        #expect(plain.more == 1)
+        let kept = LimitSelection.layout(snapshot, entries: entries, pick: nil, expanded: false, keeping: ["api"])
+        #expect(kept.cards.map { $0.limit.sourceKey } == ["grok-bot", "auto", "api"] as [String])
+        #expect(kept.more == 0)
+        // A kept main bar is not drawn twice.
+        let keptMain = LimitSelection.layout(snapshot, entries: entries, pick: nil, expanded: false, keeping: ["plan"])
+        #expect(keptMain == plain)
+    }
+
     /// A saved pick the snapshot does not report: Automatic shows, the pick stays saved and is named.
     @Test func missingPickFallsBackAndIsNamed() {
         var snapshot = Self.cursor

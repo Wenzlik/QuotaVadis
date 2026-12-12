@@ -75,9 +75,10 @@ extension LimitSelection {
 
     /// `entries`: this instance's limits at the viewing instant. Expanded shows every limit, minor breakdowns included,
     /// in `secondary` order first; collapsed shows the first pair (topped up with the remaining windows in provider
-    /// order) plus every reached or likely one, and counts the rest.
+    /// order) plus every reached or likely one, and counts the rest. `keeping` (source keys, the limits the status
+    /// item shows) is never left behind "+N more", so opening the panel can outline it in place (§3.3).
     public static func layout(_ snapshot: UsageSnapshot, entries: [DisplayFrame.Entry], pick: String?,
-                              expanded: Bool) -> Layout {
+                              expanded: Bool, keeping kept: Set<String> = []) -> Layout {
         let byKey = Dictionary(entries.map { ($0.limit.sourceKey, $0) }, uniquingKeysWith: { first, _ in first })
         let main = Self.main(in: snapshot, pick: pick)
         let secondary = Self.secondary(in: snapshot, main: main.sourceKey, severity: { byKey[$0]?.severity },
@@ -91,6 +92,8 @@ extension LimitSelection {
         let fill = expanded ? rest : Array(rest.filter { windows.contains($0) }.prefix(max(0, 2 - keys.count)))
         keys += fill
         rest.removeAll { fill.contains($0) }
+        keys += rest.filter { kept.contains($0) }
+        rest.removeAll { kept.contains($0) }
         return Layout(main: main.sourceKey.flatMap { byKey[$0] }, unavailablePick: main.unavailablePick,
                       cards: keys.compactMap { byKey[$0] }, more: rest.count)
     }
