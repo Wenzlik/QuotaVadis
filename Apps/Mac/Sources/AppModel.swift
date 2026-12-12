@@ -760,6 +760,13 @@ final class AppModel {
         // the same decision, so a deadline (at least 2 × delay + 1 min) cannot pass before the next scheduled read.
         let decision = upcomingRefreshDecision()
         for (id, state) in result { freezeInterval(id: id, state: state, upcomingDelay: decision.delay) }
+        // A measurement already written while the fetch ran keeps the interval it was written with (see
+        // `freezeWrittenMeasurements`); the next read comes before that shorter deadline can pass.
+        let written = result.compactMap { entry -> TimeInterval? in
+            guard case .fresh(let snapshot) = entry.value, let frozen = measurementIntervals[entry.key],
+                  frozen.measuredAt == snapshot.fetchedAt else { return nil }
+            return frozen.interval
+        }.min()
         measurementIntervals = measurementIntervals.filter { states[$0.key] != nil }
         // History takes each measurement once, at its own time; the assessment (when on) uses the deadlines just frozen.
         measurements.accept(result.values) { assessmentInputs() }
@@ -768,7 +775,7 @@ final class AppModel {
         notifyIfNeeded()
         schedulePublish()
         // The fixed cadence's repeating timer was armed by its setting; the adaptive one takes the decision above.
-        if isAdaptiveRefresh { scheduleRefresh(decision: decision) }
+        if isAdaptiveRefresh { scheduleRefresh(decision: (min(decision.delay, written ?? decision.delay), decision.reason)) }
         if lastCostRefresh.map({ !Calendar.current.isDateInToday($0) || Date.now.timeIntervalSince($0) > costInterval }) ?? true {
             Task { await refreshCosts() }
         }
@@ -785,8 +792,9 @@ final class AppModel {
         // The login changed after this refresh started: its rows were cleared and must not come back.
         guard loginGenerations.accepts(id, since: logins) else { return }
         if id.hasPrefix("claude-web:") { pendingWebStates[id] = state; return }
-        // Shown in the panel at once. The widget file and iCloud get it at the end of `refresh()`, once its deadline
-        // is frozen from the final decision, so they never see two deadlines for one fetchedAt.
+        // Shown in the panel at once. The widget file and iCloud normally get it at the end of `refresh()`, once its
+        // deadline is frozen from the final decision; a write before that ("Refresh widgets now", a cost publish)
+        // freezes the interval in effect then, so they never see two deadlines for one fetchedAt.
         states[id] = state
     }
 
@@ -824,9 +832,20 @@ final class AppModel {
                       })
     }
 
+    /// Every measurement about to be written to the widget file or iCloud keeps one deadline: one not frozen yet
+    /// (streamed in while its refresh runs) is frozen now with the interval in effect, and `refresh()` keeps it.
+    private func freezeWrittenMeasurements() {
+        for instance in visibleInstances {
+            guard let snapshot = states[instance.id]?.snapshot, measurementIntervals[instance.id]?.measuredAt != snapshot.fetchedAt
+            else { continue }
+            measurementIntervals[instance.id] = (snapshot.fetchedAt, measurementInterval(for: instance.id))
+        }
+    }
+
     /// Widgets on this Mac read the App Group file; no iCloud round trip.
     private func updateWidgets() {
         syncAppIcon()   // every states change ends here, so Auto's result is followed without a separate observer
+        freezeWrittenMeasurements()
         let payload = currentPayload
         widgetLog.info("Writing widget payload: device=\(payload.deviceName) snapshots=\(payload.snapshots.count) updated=\(payload.updatedAt)")
         SharedStore.write(payload)
@@ -1038,6 +1057,7 @@ final class AppModel {
                 syncStatus = try await withTimeout(seconds: 20) { await self.cloud.accountStatus() }
                 guard generation == syncGeneration, syncEnabled else { return }
                 guard syncStatus == .available else { throw ProviderError.network("iCloud not available: \(syncStatus)") }
+                freezeWrittenMeasurements()
                 var draft = currentPayload
                 // Compact rate evidence only with its own switch on (and its disclosure shown); never raw samples, and
                 // only for the very measurements this payload publishes (a disabled provider's frame stays home).
