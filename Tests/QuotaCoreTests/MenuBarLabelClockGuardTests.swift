@@ -5,7 +5,7 @@ import Testing
 // re-evaluates its label on every status button update, `.now` made the schedule a new value each time, the timeline
 // reset and invalidated the label, the host called setImage again, and the main thread spun at 100 % forever with no
 // status item. A schedule anchored at the moment of evaluation is never safe in the app's views; use a stable one
-// (`.everyMinute`) or a `@State` clock moved by a `.task` (see `MenuBarLabel.now`).
+// (`.everyMinute`) or a `@State` clock moved by a `.task` (see `MenuBarLabel.minute`).
 @Suite struct MenuBarLabelClockGuardTests {
     /// The Mac app's sources, found from this file; absent when only the package is checked out.
     static let macSources = URL(fileURLWithPath: #filePath)

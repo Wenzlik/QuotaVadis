@@ -62,9 +62,13 @@ struct MenuBarLabel: View {
     /// refreshes reaches the number, its mark and VoiceOver. Not a TimelineView: MenuBarExtra re-evaluates the label on
     /// every button update, a `.periodic(from: .now, …)` schedule is then new each time, resets and invalidates the label
     /// again, and the app hangs at launch with the main thread at 100 % (0.7.0-dev). See `MenuBarLabelClockGuardTests`.
-    @State private var now = Date()
+    @State private var minute = Date()
 
     var body: some View {
+        // Never behind the last refresh: a reading newer than `now` is "from the future" to the assessment, which then
+        // holds its prediction back, so a refresh mid-minute would drop the mark until the next tick. Both inputs are
+        // state, not the evaluation time, so the label stays a pure function of what it observes.
+        let now = max(minute, model.lastRefresh ?? minute)
         let readings = model.menuBarReadings(now: now)
         let text = model.menuBarAccessibilityLabel(readings, now: now)
         MenuBarLabelContent(model: model, slots: readings.map { model.menuBarSlot($0) })
@@ -83,12 +87,12 @@ struct MenuBarLabel: View {
             .onChange(of: model.lastRefresh) { _, _ in followPending() }
     }
 
-    /// Sleeps to the next whole minute and moves `now`; ends when the label goes away (sleep throws on cancellation).
+    /// Sleeps to the next whole minute and moves `minute`; ends when the label goes away (sleep throws on cancellation).
     private func tickEveryMinute() async {
         while true {
             let toNextMinute = 60 - Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
             do { try await Task.sleep(for: .seconds(toNextMinute)) } catch { return }
-            now = Date()
+            minute = Date()
         }
     }
 

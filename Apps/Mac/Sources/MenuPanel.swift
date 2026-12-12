@@ -33,7 +33,7 @@ struct MenuPanel: View {
                     // fixedSize makes it report its content height; the frame then caps it so long lists scroll.
                     ScrollView(.vertical) {
                         // One display clock for every card and the summary (§5.2); readings change only on refresh.
-                        // A stable schedule (see MenuBarLabel.now); its first date is the minute's start, so the
+                        // A stable schedule (see MenuBarLabel.minute); its first date is the minute's start, so the
                         // clock itself is read here.
                         TimelineView(.everyMinute) { _ in
                             list(now: Date(), proxy: proxy)

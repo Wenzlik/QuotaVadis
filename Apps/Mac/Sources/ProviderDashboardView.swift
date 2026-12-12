@@ -82,7 +82,7 @@ struct ProviderDashboardView: View {
 
     private func limits(_ instance: AppModel.Instance, state: ProviderState) -> some View {
         section("Limits", systemImage: "gauge.with.dots.needle.50percent", accent: instance.provider.accent, tinted: false) {
-            // A stable schedule (see MenuBarLabel.now); its first date is the minute's start, so the clock is read here.
+            // A stable schedule (see MenuBarLabel.minute); its first date is the minute's start, so the clock is read here.
             TimelineView(.everyMinute) { _ in
                 let now = Date()
                 let entries = model.assessmentFrame(now: now).limits
