@@ -33,7 +33,8 @@ public struct HistoryFile: Codable, Sendable, Hashable {
 
 /// One serialized writer per host for `HistoryFile` (§5.2). Saves run off the main actor, atomically, and never put
 /// back an older revision — neither one this store wrote earlier nor one another writer (a second process, an older
-/// build) already replaced. Loading is synchronous so an app can start with its history.
+/// build) already replaced. Loading is synchronous so an app can start with its history: `load`, `defaultURL` and the
+/// coders are `nonisolated` statics, callable from any context without `await`.
 public actor HistoryStore {
     public enum Outcome: Sendable, Equatable {
         /// The revisioned file was read.
@@ -57,7 +58,7 @@ public actor HistoryStore {
         }
     }
 
-    public static var defaultURL: URL {
+    public nonisolated static var defaultURL: URL {
         UsageHistory.defaultURL.deletingLastPathComponent().appendingPathComponent("usage-history-v2.json")
     }
 
@@ -68,12 +69,12 @@ public actor HistoryStore {
         self.url = url
     }
 
-    static let encoder = JSONEncoder()     // dates as seconds with fractions: exact instants
-    static let decoder = JSONDecoder()
+    nonisolated static let encoder = JSONEncoder()     // dates as seconds with fractions: exact instants
+    nonisolated static let decoder = JSONDecoder()
 
     /// Reads the revisioned file; without one, imports the old store's samples and replay marks (§5.3). No risk
     /// confirmation is imported: the old file never had any.
-    public static func load(from url: URL = defaultURL, legacyURL: URL? = UsageHistory.defaultURL) -> Loaded {
+    public nonisolated static func load(from url: URL = defaultURL, legacyURL: URL? = UsageHistory.defaultURL) -> Loaded {
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -116,7 +117,7 @@ public actor HistoryStore {
     private struct Header: Decodable { var revision: Int }
 
     /// Revision of the file on disk; nil when there is none or it cannot be read (then it is replaced).
-    static func revision(at url: URL) -> Int? {
+    nonisolated static func revision(at url: URL) -> Int? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return (try? decoder.decode(Header.self, from: data))?.revision
     }
