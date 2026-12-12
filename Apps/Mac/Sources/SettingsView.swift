@@ -367,8 +367,8 @@ struct SettingsView: View {
                 Section {
                     ForEach(model.menuBarCandidates, id: \.key) { candidate in
                         Toggle(candidate.label, isOn: Binding(
-                            get: { !model.menuBarExcluded.contains(candidate.key) },
-                            set: { on in if on { model.menuBarExcluded.remove(candidate.key) } else { model.menuBarExcluded.insert(candidate.key) } }))
+                            get: { model.isCountedInHighestUsage(instanceID: candidate.instanceID, windowKey: candidate.windowKey) },
+                            set: { model.setCountedInHighestUsage($0, instanceID: candidate.instanceID, windowKey: candidate.windowKey) }))
                     }
                 } header: {
                     Text("Counted in “Highest usage”")

@@ -642,14 +642,25 @@ final class AppModel {
     }
 
     /// Every window that can feed "Highest usage", for the Settings checklist.
-    var menuBarCandidates: [(key: String, label: String)] {
-        visibleInstances.flatMap { instance -> [(key: String, label: String)] in
+    var menuBarCandidates: [(key: String, instanceID: String, windowKey: String, label: String)] {
+        visibleInstances.flatMap { instance -> [(key: String, instanceID: String, windowKey: String, label: String)] in
             guard let snapshot = states[instance.id]?.snapshot else { return [] }
             let windows = snapshot.alertWindows.isEmpty ? snapshot.windows : snapshot.alertWindows
             // Keyed like the limits (`LimitSelection.windowKeys`): windows sharing an id stay two toggles.
             return zip(LimitSelection.windowKeys(snapshot), snapshot.windows).filter { windows.contains($0.1) }
-                .map { ("\(instance.id)/\($0.0)", "\(title(for: instance)) · \($0.1.title)") }
+                .map { ("\(instance.id)/\($0.0)", instance.id, $0.0, "\(title(for: instance)) · \($0.1.title)") }
         }
+    }
+
+    /// Whether a window counts in Highest usage; a plain id excluded before windows shared it covers all of them.
+    func isCountedInHighestUsage(instanceID: String, windowKey: String) -> Bool {
+        !MenuBarPreferences.excludes(menuBarExcluded, instanceID: instanceID, windowKey: windowKey)
+    }
+
+    func setCountedInHighestUsage(_ counted: Bool, instanceID: String, windowKey: String) {
+        let keys = states[instanceID]?.snapshot.map(LimitSelection.windowKeys) ?? [windowKey]
+        menuBarExcluded = MenuBarPreferences.excluding(menuBarExcluded, instanceID: instanceID, windowKey: windowKey,
+                                                       counted: counted, windowKeys: keys)
     }
 
     /// Bar slots (§3.3): up to four, in the user's order; each edit keeps the cap.

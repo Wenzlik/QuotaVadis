@@ -127,6 +127,29 @@ public struct MenuBarPreferences: Equatable, Sendable {
                            bars: (defaults.stringArray(forKey: barsKey) ?? []).map(MenuBarSource.init(storageKey:)),
                            excluded: Set(defaults.stringArray(forKey: excludedKey) ?? []))
     }
+
+    /// Whether `excluded` leaves a window out of Highest usage: by its key, or by the plain id saved before windows
+    /// shared it ("codex/session" leaves out every window keyed "session#…").
+    public static func excludes(_ excluded: Set<String>, instanceID: String, windowKey: String) -> Bool {
+        excluded.contains("\(instanceID)/\(windowKey)") || excluded.contains("\(instanceID)/\(baseWindowID(windowKey))")
+    }
+
+    /// `excluded` with one window counted again or left out. Counting a window that a plain-id exclusion covers
+    /// replaces it with its siblings' keys (`windowKeys`: the instance's keys), so they stay out.
+    public static func excluding(_ excluded: Set<String>, instanceID: String, windowKey: String, counted: Bool,
+                                 windowKeys: [String]) -> Set<String> {
+        var out = excluded
+        let base = baseWindowID(windowKey)
+        guard counted else { out.insert("\(instanceID)/\(windowKey)"); return out }
+        if base != windowKey, out.remove("\(instanceID)/\(base)") != nil {
+            out.formUnion(windowKeys.filter { $0 != windowKey && baseWindowID($0) == base }.map { "\(instanceID)/\($0)" })
+        }
+        out.remove("\(instanceID)/\(windowKey)")
+        return out
+    }
+
+    /// "session#reset1of2" → "session"; a plain id is itself.
+    static func baseWindowID(_ key: String) -> String { String(key.prefix { $0 != "#" }) }
 }
 
 /// One resolved menu bar slot: the limit it shows and why it was chosen.
@@ -259,7 +282,7 @@ public struct MenuBarContext: Sendable {
         entries.filter { entry in
             entry.severity != nil && !entry.limit.isBreakdown
                 && (!forHighestUsage || entry.limit.kind == .window
-                    && !excluded.contains("\(entry.id.instanceID)/\(entry.limit.sourceKey)"))
+                    && !MenuBarPreferences.excludes(excluded, instanceID: entry.id.instanceID, windowKey: entry.limit.sourceKey))
         }.max { $0.limit.used < $1.limit.used }
     }
 

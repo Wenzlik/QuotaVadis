@@ -333,4 +333,29 @@ struct MenuBarSelectionTests {
         #expect(options.contains { $0.source == .window("codex", windowID: "session#reset2of2") })
         #expect(Set(options.map { $0.source }).count == options.count)
     }
+
+    /// An exclusion saved as "codex/session" before the two windows got their own keys still leaves both out, and
+    /// counting one of them again keeps the other out.
+    @Test func plainExclusionCoversWindowsSharingItsID() {
+        let pair: [(UsageSnapshot, String, TimeInterval)] = [(Self.codexPair, "Codex", 1_800), (Self.claude, "Claude", 1_800)]
+        #expect(Self.context(pair).reading(.worst)?.percent == 60)
+        let legacy: Set<String> = ["codex/session"]
+        // Both Codex windows (10%, 60%) are out: Claude Session (40%) is the highest.
+        #expect(Self.context(pair, excluded: legacy).reading(.worst)?.entry.limit.title == "Claude · Session")
+        let keys = LimitSelection.windowKeys(Self.codexPair)
+        for key in keys {
+            #expect(MenuBarPreferences.excludes(legacy, instanceID: "codex", windowKey: key))
+        }
+        #expect(!MenuBarPreferences.excludes(legacy, instanceID: "claude", windowKey: "five_hour"))
+        let counted = MenuBarPreferences.excluding(legacy, instanceID: "codex", windowKey: "session#reset2of2",
+                                                   counted: true, windowKeys: keys)
+        #expect(counted == ["codex/session#reset1of2"] as Set<String>)
+        #expect(Self.context(pair, excluded: counted).reading(.worst)?.percent == 60)
+        let off = MenuBarPreferences.excluding(counted, instanceID: "codex", windowKey: "session#reset2of2",
+                                               counted: false, windowKeys: keys)
+        #expect(off == ["codex/session#reset1of2", "codex/session#reset2of2"] as Set<String>)
+        // A plain window id is its own key.
+        #expect(MenuBarPreferences.excluding(["claude/five_hour"], instanceID: "claude", windowKey: "five_hour",
+                                             counted: true, windowKeys: ["five_hour", "seven_day"]).isEmpty)
+    }
 }
