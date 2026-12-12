@@ -25,15 +25,18 @@ public struct ProviderRow: View {
     let forecast: ((UsageWindow, Date) -> UsageForecast?)?
     /// The window the user picked for the big bar; nil or missing from the data = the default.
     let primaryWindowID: String?
+    /// The measurement's frozen deadline interval (`ProviderSyncStatus.refreshInterval`); nil = the 15-minute minimum.
+    let statusInterval: TimeInterval?
     let toggle: () -> Void
     let action: ProviderRowAction?
     let showDetails: (() -> Void)?
 
     public init(provider: ProviderID, title: String? = nil, state: ProviderState, cost: CostReport?, isExpanded: Bool,
-                forecast: ((UsageWindow, Date) -> UsageForecast?)? = nil, primaryWindowID: String? = nil,
+                forecast: ((UsageWindow, Date) -> UsageForecast?)? = nil, primaryWindowID: String? = nil, statusInterval: TimeInterval? = nil,
                 action: ProviderRowAction? = nil, showDetails: (() -> Void)? = nil, toggle: @escaping () -> Void) {
         self.provider = provider; self.title = title ?? provider.displayName; self.state = state; self.cost = cost
-        self.isExpanded = isExpanded; self.forecast = forecast; self.primaryWindowID = primaryWindowID; self.toggle = toggle; self.action = action; self.showDetails = showDetails
+        self.isExpanded = isExpanded; self.forecast = forecast; self.primaryWindowID = primaryWindowID; self.statusInterval = statusInterval
+        self.toggle = toggle; self.action = action; self.showDetails = showDetails
     }
 
     public var body: some View {
@@ -58,7 +61,8 @@ public struct ProviderRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(title), \(isExpanded ? "hide details" : "show details")")
             // Only speak up when something is wrong: a fresh row stays quiet.
-            let status = ProviderSyncStatus(instanceID: state.snapshot?.instanceID ?? provider.rawValue, provider: provider, state: state, lastAttemptAt: nil)
+            let status = ProviderSyncStatus(instanceID: state.snapshot?.instanceID ?? provider.rawValue, provider: provider, state: state, lastAttemptAt: nil,
+                                            refreshInterval: statusInterval)
             if status.freshness() != .fresh, state.snapshot != nil || status.errorCode != .unavailable {
                 MeasurementStatusView(status: status)
             }

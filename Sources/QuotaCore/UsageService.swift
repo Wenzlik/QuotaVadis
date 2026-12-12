@@ -81,6 +81,8 @@ public actor UsageService {
                 let epoch = epochs[fetcher.provider, default: 0]
                 let provider = fetcher.provider
                 // Too soon for this provider: hand back the last good snapshots without touching the network.
+                // A replay, not a measurement: each keeps the `fetchedAt` of its acquisition, so consumers that
+                // record or date it (`UsageHistory.recordMeasurement`, sync status) see nothing new.
                 if let floor = Self.minimumInterval[fetcher.provider], let at = lastSuccessAt[id],
                    let cached = lastByFetcher[id], !cached.isEmpty, Date.now.timeIntervalSince(at) < floor {
                     group.addTask { (id, provider, epoch, cached.map { ($0.instanceID, .fresh($0)) }) }

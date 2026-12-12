@@ -37,11 +37,15 @@ public struct ProviderSyncStatus: Codable, Sendable, Hashable, Identifiable {
     public var lastAttemptAt: Date?
     public var lastSuccessAt: Date?
     public var errorCode: ProviderFailureCode?
-    /// The publishing Mac's refresh interval; "stale" means two missed refreshes (never less than 15 min).
+    /// The interval behind this measurement's deadline, frozen when it was acquired
+    /// (`MeasurementPolicy.effectiveInterval`); "stale" means two missed refreshes (never less than 15 min).
+    /// Older Macs send their fixed setting, or 0 for adaptive refresh.
     public var refreshInterval: TimeInterval?
     public var id: String { instanceID }
     public static let minimumStaleAfter: TimeInterval = 15 * 60
     public var staleAfter: TimeInterval { Self.staleAfter(refreshInterval: refreshInterval) }
+    /// The measurement's fixed deadline; nil without a measurement. A failed read is stale before it.
+    public var staleAt: Date? { lastSuccessAt.map { MeasurementPolicy.staleAt(measuredAt: $0, interval: refreshInterval) } }
     public static func staleAfter(refreshInterval: TimeInterval?) -> TimeInterval {
         max(minimumStaleAfter, (refreshInterval ?? 0) * 2 + 60)
     }
@@ -59,8 +63,8 @@ public struct ProviderSyncStatus: Codable, Sendable, Hashable, Identifiable {
     public func freshness(now: Date = .now) -> MeasurementFreshness {
         if errorCode == .unavailable, lastSuccessAt == nil { return .unavailable }
         if errorCode != nil { return lastSuccessAt == nil ? .error : .stale }
-        guard let lastSuccessAt else { return .unavailable }
-        return now.timeIntervalSince(lastSuccessAt) > staleAfter ? .stale : .fresh
+        guard let staleAt else { return .unavailable }
+        return now > staleAt ? .stale : .fresh
     }
 
     public func label(now: Date = .now) -> String {

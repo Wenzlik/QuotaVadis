@@ -171,6 +171,7 @@ struct MenuPanel: View {
                         isExpanded: model.expanded.contains(instance.id),
                         forecast: { model.forecast(instanceID: instance.id, window: $0, now: $1) },
                         primaryWindowID: model.primaryWindowIDs[instance.id],
+                        statusInterval: model.measurementInterval(for: instance.id),
                         action: action(for: instance),
                         showDetails: { bringToFront { openWindow(id: "dashboard", value: instance.id) } }) {
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {

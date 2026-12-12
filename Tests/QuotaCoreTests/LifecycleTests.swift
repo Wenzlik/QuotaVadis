@@ -121,3 +121,82 @@ private actor ChangingSchemaFetcher: UsageFetcher {
         #expect(last?.worstWindow?.usedPercent == 42)
     } else { Issue.record("Unrecognized schema must preserve the previous snapshot as failed") }
 }
+
+// MARK: - A3 · replay versus acquisition
+
+private func measured(_ provider: ProviderID, account: String? = nil, percent: Double = 10) -> UsageSnapshot {
+    UsageSnapshot(provider: provider, account: account, plan: nil,
+                  windows: [UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: percent, resetsAt: nil)])
+}
+
+/// A Claude refresh inside the 5-minute floor hands back the cached snapshot as `.fresh`, but with its original
+/// `fetchedAt`: a replay. History takes it once, so a cache hit never manufactures a sample at refresh time.
+@Test func cachedClaudeIsAReplayNotAMeasurement() async throws {
+    let fetches = EventLog()
+    let service = UsageService(fetchers: [FakeFetcher(provider: .claude) { await fetches.append("fetch"); return measured(.claude) }])
+    let firstResult = await service.refresh()
+    let first = try #require(firstResult["claude"]?.snapshot)
+    try await Task.sleep(for: .milliseconds(20))
+    let second = await service.refresh()["claude"]
+    guard case .fresh(let replay) = second else { Issue.record("Cached Claude must still read as a good result"); return }
+    #expect(await fetches.values == ["fetch"])
+    #expect(replay.fetchedAt == first.fetchedAt)
+    var history = UsageHistory()
+    #expect(history.recordMeasurement(first))
+    #expect(!history.recordMeasurement(replay))
+    #expect(history.samples(instanceID: "claude", windowID: "session").map(\.at) == [first.fetchedAt])
+}
+
+/// Refresh race: two refreshes overlapping one slow fetch share it, so both report the same single measurement.
+@Test func overlappingRefreshesShareOneMeasurement() async throws {
+    let gate = AsyncResult<Void>()
+    let fetches = EventLog()
+    let service = UsageService(fetchers: [FakeFetcher(provider: .codex) {
+        await fetches.append("fetch")
+        try await gate.value()
+        return measured(.codex)
+    }])
+    let a = Task { await service.refresh(timeout: 5) }
+    try await Task.sleep(for: .milliseconds(30))
+    let b = Task { await service.refresh(timeout: 5) }
+    try await Task.sleep(for: .milliseconds(30))
+    gate.finish(.success(()))
+    let resultA = await a.value
+    let resultB = await b.value
+    let one = try #require(resultA["codex"]?.snapshot)
+    let two = try #require(resultB["codex"]?.snapshot)
+    #expect(await fetches.values == ["fetch"])
+    #expect(one.fetchedAt == two.fetchedAt)
+    var history = UsageHistory()
+    #expect(history.recordMeasurement(one))
+    #expect(!history.recordMeasurement(two))
+    // An older measurement arriving late is a replay too.
+    var older = one
+    older.fetchedAt = one.fetchedAt.addingTimeInterval(-60)
+    #expect(!history.recordMeasurement(older))
+}
+
+/// A new login is not served the old account's cached result, even inside the polling floor.
+@Test func newLoginIsNotServedTheCachedOldAccount() async throws {
+    let service = UsageService(fetchers: [FakeFetcher(provider: .claude) { measured(.claude, account: "old") }])
+    #expect(await service.refresh()["claude"]?.snapshot?.account == "old")
+    await service.setFetchers([FakeFetcher(provider: .claude) { measured(.claude, account: "new") }], invalidating: [.claude])
+    #expect(await service.refresh()["claude"]?.snapshot?.account == "new")
+}
+
+/// A failed read keeps the recent snapshot for display but it is stale at once, and it is not a new measurement.
+@Test func failedRecentSnapshotIsStaleAndNotRemeasured() async throws {
+    let service = UsageService(fetchers: [ChangingSchemaFetcher()])
+    let firstResult = await service.refresh()
+    let secondResult = await service.refresh()
+    let good = try #require(firstResult["codex"]?.snapshot)
+    let failed = try #require(secondResult["codex"])
+    guard case .failed(_, let last?) = failed else { Issue.record("Expected a failure that keeps the last snapshot"); return }
+    #expect(last.fetchedAt == good.fetchedAt)
+    let status = ProviderSyncStatus(instanceID: "codex", provider: .codex, state: failed, lastAttemptAt: .now, refreshInterval: 120)
+    #expect(status.freshness(now: good.fetchedAt.addingTimeInterval(1)) == .stale)
+    #expect(status.staleAt == good.fetchedAt.addingTimeInterval(900))
+    var history = UsageHistory()
+    #expect(history.recordMeasurement(good))
+    #expect(!history.recordMeasurement(last))
+}

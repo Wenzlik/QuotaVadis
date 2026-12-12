@@ -371,6 +371,17 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         }
     }
 
+    /// Records one measurement at its own time (`fetchedAt`), never at the time it was handed over. A replay — a cached
+    /// result inside the polling floor, the same result given to two refreshes, a payload read twice, an older one
+    /// arriving late — is not newer than what is stored and adds nothing. Returns whether it was accepted.
+    @discardableResult
+    public mutating func recordMeasurement(_ snapshot: UsageSnapshot) -> Bool {
+        let keys = snapshot.windows.map { Self.key(instanceID: snapshot.instanceID, windowID: $0.id) }
+        if let newest = keys.compactMap({ samples[$0]?.last?.at }).max(), snapshot.fetchedAt <= newest { return false }
+        record(snapshot, at: snapshot.fetchedAt)
+        return true
+    }
+
     public func samples(instanceID: String, windowID: String) -> [UsageSample] {
         samples[Self.key(instanceID: instanceID, windowID: windowID)] ?? []
     }
@@ -391,10 +402,8 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         for payload in payloads {
             for var snapshot in payload.snapshots {
                 snapshot.instanceID = Self.instanceID(deviceID: payload.deviceID, instanceID: snapshot.instanceID)
-                let keys = snapshot.windows.map { Self.key(instanceID: snapshot.instanceID, windowID: $0.id) }
-                validKeys.formUnion(keys)
-                if let newest = keys.compactMap({ samples[$0]?.last?.at }).max(), snapshot.fetchedAt <= newest { continue }
-                record(snapshot, at: snapshot.fetchedAt)
+                validKeys.formUnion(snapshot.windows.map { Self.key(instanceID: snapshot.instanceID, windowID: $0.id) })
+                recordMeasurement(snapshot)
             }
         }
         prune(keeping: validKeys)

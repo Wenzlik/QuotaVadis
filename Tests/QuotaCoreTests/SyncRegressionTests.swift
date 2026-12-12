@@ -38,3 +38,104 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: url.path))
     try SharedStore.clear(at: url) // Idempotent removal.
 }
+
+// MARK: - A3 · one deadline per measurement
+
+private let measuredAt = Date(timeIntervalSince1970: 1_788_800_000)
+
+private func status(_ state: ProviderState, interval: TimeInterval?) -> ProviderSyncStatus {
+    ProviderSyncStatus(instanceID: state.snapshot?.instanceID ?? "codex", provider: state.snapshot?.provider ?? .codex,
+                       state: state, lastAttemptAt: measuredAt, refreshInterval: interval)
+}
+
+private func snapshot(_ provider: ProviderID = .codex, at date: Date = measuredAt) -> UsageSnapshot {
+    UsageSnapshot(provider: provider, account: nil, plan: nil,
+                  windows: [UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 40, resetsAt: date.addingTimeInterval(7_200))],
+                  fetchedAt: date, deviceName: "Mac")
+}
+
+@Test func providerFloorRaisesTheEffectiveInterval() {
+    #expect(MeasurementPolicy.effectiveInterval(scheduled: 120, provider: .claude) == 300)
+    #expect(MeasurementPolicy.effectiveInterval(scheduled: 120, provider: .codex) == 120)
+    #expect(MeasurementPolicy.effectiveInterval(scheduled: 1_800, provider: .claude) == 1_800)
+    #expect(MeasurementPolicy.staleAt(measuredAt: measuredAt, interval: 300) == measuredAt.addingTimeInterval(900))
+}
+
+/// The adaptive table is unchanged (2 and 30 min); what changes is that the deadline follows the delay actually
+/// scheduled after the measurement, instead of 15 min for status and 61 min for forecasts.
+@Test func adaptiveTwoAndThirtyMinuteDeadlines() {
+    let now = measuredAt
+    let busy = AdaptiveRefreshPolicy.next(.init(now: now, lastPanelOpen: now.addingTimeInterval(-60)))
+    let idle = AdaptiveRefreshPolicy.next(.init(now: now))
+    #expect(busy.delay == 120 && busy.reason == .recentInteraction)
+    #expect(idle.delay == 1_800 && idle.reason == .longIdle)
+    #expect(MeasurementPolicy.staleAt(measuredAt: now, interval: 120) == now.addingTimeInterval(900))
+    #expect(MeasurementPolicy.staleAt(measuredAt: now, interval: 1_800) == now.addingTimeInterval(3_660))
+
+    let fresh = ProviderState.fresh(snapshot())
+    let thirty = status(fresh, interval: 1_800)
+    #expect(thirty.freshness(now: now.addingTimeInterval(20 * 60)) == .fresh)       // 20 min into a 30-min wait
+    #expect(thirty.freshness(now: now.addingTimeInterval(3_661)) == .stale)
+    // What an older Mac sends for adaptive refresh (0): the 15-minute minimum.
+    let legacy = status(fresh, interval: 0)
+    #expect(legacy.freshness(now: now.addingTimeInterval(20 * 60)) == .stale)
+    // The forecast uses the same deadline as the status.
+    let window = snapshot().windows[0]
+    #expect(UsageForecaster.forecast(window: window, samples: [], now: now.addingTimeInterval(20 * 60), measuredAt: now,
+                                     staleAfter: thirty.staleAfter) != nil)
+    #expect(UsageForecaster.forecast(window: window, samples: [], now: now.addingTimeInterval(20 * 60), measuredAt: now,
+                                     staleAfter: legacy.staleAfter) == nil)
+}
+
+/// The phone and the widgets read the Mac's frozen interval and reach the same deadline.
+@Test func frozenIntervalTravelsWithThePayload() throws {
+    let snap = snapshot()
+    let payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snap], costs: [],
+                                providerStatuses: [status(.fresh(snap), interval: 900)], updatedAt: measuredAt.addingTimeInterval(5))
+    let decoded = try DevicePayload.decode(payload.encoded())
+    let phone = decoded.status(for: snap)
+    #expect(phone.staleAt == measuredAt.addingTimeInterval(1_860))
+    #expect(phone.staleAt == payload.status(for: snap).staleAt)
+    let entries = WidgetContent.entryDates(for: decoded, now: measuredAt.addingTimeInterval(20 * 60))
+    #expect(entries.contains(measuredAt.addingTimeInterval(1_861)))
+}
+
+/// Skew: a measurement up to a few minutes "from the future" (a Mac clock ahead) reads as fresh with age zero; its
+/// deadline still counts from its own timestamp, and a forecast never runs ahead of the viewer's clock.
+@Test func clockSkewKeepsTheMeasurementDeadline() throws {
+    let ahead = measuredAt.addingTimeInterval(90)
+    let s = status(.fresh(snapshot(at: ahead)), interval: nil)
+    #expect(s.freshness(now: measuredAt) == .fresh)
+    #expect(s.staleAt == ahead.addingTimeInterval(900))
+    #expect(s.freshness(now: ahead.addingTimeInterval(901)) == .stale)
+    let window = snapshot(at: ahead).windows[0]
+    let f = try #require(UsageForecaster.forecast(window: window, samples: [], now: measuredAt, measuredAt: ahead))
+    #expect(f.basis == .windowAverage)
+    // Elapsed up to the viewer's clock (2 h 58.5 min after the window start), not to the skewed timestamp.
+    #expect(abs(f.ratePerHour - 40 / (10_710.0 / 3_600)) < 0.001)
+}
+
+/// Wake: the deadline is an instant, so after sleep the same status is stale without any new read, and reading it
+/// again does not move it.
+@Test func wakeFindsTheSameDeadlinePassed() throws {
+    let s = status(.fresh(snapshot()), interval: 300)
+    let deadline = try #require(s.staleAt)
+    #expect(s.freshness(now: measuredAt.addingTimeInterval(60)) == .fresh)
+    let afterSleep = measuredAt.addingTimeInterval(8 * 3_600)
+    #expect(s.freshness(now: afterSleep) == .stale)
+    #expect(s.staleAt == deadline)
+    let reread = try DevicePayload.decode(DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snapshot()], costs: [],
+                                                        providerStatuses: [s], updatedAt: afterSleep).encoded())
+    #expect(reread.status(for: snapshot()).staleAt == deadline)
+}
+
+/// Characterization: a failed read with a recent cached snapshot is stale at once, but `alertableSnapshots` still
+/// admits it (Docs/redesign-astra-6.3.md §2.2). Phase D3 separates alert eligibility.
+@Test func failedRecentSnapshotIsStaleButStillAlertable() {
+    let snap = snapshot()
+    let failed = ProviderState.failed(.rateLimited, last: snap)
+    let s = status(failed, interval: 120)
+    #expect(s.freshness(now: measuredAt.addingTimeInterval(1)) == .stale)
+    let payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [snap], costs: [], providerStatuses: [s])
+    #expect(payload.alertableSnapshots.count == 1)
+}

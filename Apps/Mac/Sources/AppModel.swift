@@ -111,6 +111,11 @@ final class AppModel {
     /// Why the current adaptive delay was chosen, for Settings.
     private(set) var adaptiveReason: AdaptiveRefreshPolicy.Reason?
     private(set) var nextRefreshAt: Date?
+    /// Delay of the refresh currently scheduled (adaptive or fixed); the basis of new measurements' deadlines.
+    private var scheduledRefreshDelay: TimeInterval = 30 * 60
+    /// Deadline interval frozen per measurement when it was acquired, keyed by instance id. A replay of the same
+    /// measurement (same `fetchedAt`) keeps it; a new measurement gets the interval in effect after its refresh.
+    private var measurementIntervals: [String: (measuredAt: Date, interval: TimeInterval)] = [:]
     private var lastPanelOpen: Date?
     var warnAtPercent: Int {
         didSet { defaults.set(warnAtPercent, forKey: "warnAtPercent"); alerts.warnAtPercent = warnAtPercent }
@@ -587,7 +592,7 @@ final class AppModel {
         guard let id = instanceID(for: source) else { return false }
         let provider = states[id]?.snapshot?.provider ?? ProviderID.allCases.first { id.hasPrefix($0.rawValue) } ?? .claude
         return ProviderSyncStatus(instanceID: id, provider: provider, state: states[id] ?? .unavailable, lastAttemptAt: nil,
-                                  refreshInterval: TimeInterval(refreshIntervalSeconds)).freshness() != .fresh
+                                  refreshInterval: measurementInterval(for: id)).freshness() != .fresh
     }
 
     private func accessibilityLabel(for source: MenuBarSource) -> String {
@@ -609,11 +614,19 @@ final class AppModel {
 
     func forecast(instanceID: String, window: UsageWindow, now: Date = .now) -> UsageForecast? {
         let snapshot = states[instanceID]?.snapshot
-        // Stale = two missed refreshes, as in the sync status; adaptive refresh waits up to 30 min between ticks.
-        let interval = isAdaptiveRefresh ? 30 * 60 : TimeInterval(refreshIntervalSeconds)
+        // Stale = the measurement's own deadline, the same one the sync status, widgets and the phone use.
         return usageHistory.forecast(for: window, instanceID: snapshot?.instanceID ?? instanceID, now: now,
                                      measuredAt: snapshot?.fetchedAt,
-                                     staleAfter: ProviderSyncStatus.staleAfter(refreshInterval: interval))
+                                     staleAfter: ProviderSyncStatus.staleAfter(refreshInterval: measurementInterval(for: instanceID)))
+    }
+
+    /// The interval behind an instance's current measurement deadline: frozen at acquisition, or for a measurement
+    /// not frozen yet (streamed in before its refresh finished) the one in effect now.
+    func measurementInterval(for id: String) -> TimeInterval {
+        let snapshot = states[id]?.snapshot
+        if let snapshot, let frozen = measurementIntervals[id], frozen.measuredAt == snapshot.fetchedAt { return frozen.interval }
+        let provider = snapshot?.provider ?? ProviderID.allCases.first { id.hasPrefix($0.rawValue) } ?? .claude
+        return MeasurementPolicy.effectiveInterval(scheduled: scheduledRefreshDelay, provider: provider)
     }
 
     /// The panel header: every alert window by its forecast risk (usage level without one), plus spend already
@@ -702,8 +715,10 @@ final class AppModel {
         let result = await service.refresh(enabled: enabledProviders) { [weak self] id, state in
             await self?.received(id: id, state: state)
         }
+        // History takes each measurement once, at its own time: a cached Claude result or a reused in-flight
+        // fetch is a replay and adds nothing; a slow sibling no longer moves anyone's sample time.
         for state in result.values {
-            if case .fresh(let snapshot) = state { usageHistory.record(snapshot) }
+            if case .fresh(let snapshot) = state { usageHistory.recordMeasurement(snapshot) }
         }
         var validKeys: Set<String> = []
         for state in result.values {
@@ -727,11 +742,18 @@ final class AppModel {
         for (key, state) in states where key.hasPrefix("claude-web:") {
             if let org = state.snapshot?.organization, covered.contains(org) { states[key] = nil }
         }
+        // Schedule first, so new measurements freeze the delay that follows them before anything is written.
+        if isAdaptiveRefresh { scheduleRefresh() }
+        for (id, state) in result {
+            guard case .fresh(let snapshot) = state, measurementIntervals[id]?.measuredAt != snapshot.fetchedAt else { continue }
+            measurementIntervals[id] = (snapshot.fetchedAt,
+                                        MeasurementPolicy.effectiveInterval(scheduled: scheduledRefreshDelay, provider: snapshot.provider))
+        }
+        measurementIntervals = measurementIntervals.filter { states[$0.key] != nil }
         updateWidgets()
         lastRefresh = .now
         notifyIfNeeded()
         schedulePublish()
-        if isAdaptiveRefresh { scheduleRefresh() }
         if lastCostRefresh.map({ !Calendar.current.isDateInToday($0) || Date.now.timeIntervalSince($0) > costInterval }) ?? true {
             Task { await refreshCosts() }
         }
@@ -779,7 +801,7 @@ final class AppModel {
                       providerStatuses: visibleInstances.map {
                           ProviderSyncStatus(instanceID: $0.id, provider: $0.provider,
                                              state: states[$0.id] ?? .unavailable, lastAttemptAt: lastAttempts[$0.id],
-                                             refreshInterval: TimeInterval(refreshIntervalSeconds))
+                                             refreshInterval: measurementInterval(for: $0.id))
                       })
     }
 
@@ -1028,6 +1050,7 @@ final class AppModel {
                 lowPowerOrHot: ProcessInfo.processInfo.isLowPowerModeEnabled || [.serious, .critical].contains(ProcessInfo.processInfo.thermalState))
             let (delay, reason) = AdaptiveRefreshPolicy.next(input)
             adaptiveReason = reason
+            scheduledRefreshDelay = delay
             nextRefreshAt = .now.addingTimeInterval(delay)
             timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { _ in
                 Task { @MainActor in await self.refresh() }
@@ -1035,6 +1058,7 @@ final class AppModel {
             timer?.tolerance = min(60, delay / 10)
         } else {
             adaptiveReason = nil
+            scheduledRefreshDelay = TimeInterval(refreshIntervalSeconds)
             nextRefreshAt = .now.addingTimeInterval(TimeInterval(refreshIntervalSeconds))
             timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(refreshIntervalSeconds), repeats: true) { _ in
                 Task { @MainActor in await self.refresh() }
