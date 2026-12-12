@@ -263,9 +263,10 @@ public struct QuotaAlertEngine: Sendable {
                 creditBaseline[key] = nil; creditFingerprints[key] = nil
                 continue
             }
-            // A new account, unit or cap starts a new baseline; a saved baseline without a fingerprint is kept.
+            // A new account, unit or cap starts a new baseline. So does a saved baseline without a fingerprint (pre-0.7):
+            // its account is unknown, so the migration seeds it silently (§5.3) instead of reporting a jump.
             let fingerprint = "\(snapshot.account ?? "-")|\(credit.currency)|\(credit.limit.map { "\($0)" } ?? "-")"
-            let changed = creditFingerprints[key].map { $0 != fingerprint } ?? false
+            let changed = creditFingerprints[key].map { $0 != fingerprint } ?? true
             creditFingerprints[key] = fingerprint
             let previous = changed ? nil : creditBaseline[key]
             creditBaseline[key] = credit.used

@@ -343,24 +343,33 @@ private let en = Locale(identifier: "en_US")
     let b = later.evaluate(snapshots: [snap(2.50, weekly: 100)])
     #expect(b.contains { $0.kind == .extraUsageAtLimit })     // plus the threshold alert for 100%
     // Reset in 30 minutes: the title says so.
-    var soon = QuotaAlertEngine(warnAtPercent: 101, notifyOnReset: false, creditBaseline: ["claude/credit/extra": 1])
+    // The baseline comes from a reading of this account (one saved without its fingerprint is seeded anew, E3-fix3 #6).
+    var soon = QuotaAlertEngine(warnAtPercent: 101, notifyOnReset: false)
     let now = Date()
-    let s = UsageSnapshot(provider: .claude, account: nil, plan: nil,
-                          windows: [UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 100, resetsAt: now.addingTimeInterval(1800))],
-                          credits: [UsageCredits(id: "extra", title: "Extra usage", used: 1.4, limit: nil)], fetchedAt: now)
-    let c = soon.evaluate(snapshots: [s], now: now)
+    func session(_ used: Double, at t: Date) -> UsageSnapshot {
+        UsageSnapshot(provider: .claude, account: nil, plan: nil,
+                      windows: [UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 100, resetsAt: now.addingTimeInterval(1800))],
+                      credits: [UsageCredits(id: "extra", title: "Extra usage", used: used, limit: nil)], fetchedAt: t)
+    }
+    _ = soon.evaluate(snapshots: [session(1, at: now.addingTimeInterval(-60))], now: now.addingTimeInterval(-60))
+    let c = soon.evaluate(snapshots: [session(1.4, at: now)], now: now)
     #expect(c.count == 1 && c[0].title.contains("reset in 30 min"))
     var off = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: false, notifyExtraUsage: false, creditBaseline: ["claude/credit/extra": 1])
     #expect(off.evaluate(snapshots: [snap(5, weekly: 40)]).isEmpty)
 }
 
 @Test func codexCreditAlertsSpeakCredits() {
-    var engine = QuotaAlertEngine(warnAtPercent: 101, notifyOnReset: false, creditBaseline: ["codex/credit/monthly": 1200])
-    let s = UsageSnapshot(provider: .codex, account: nil, plan: "Business",
-                          windows: [UsageWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 40, resetsAt: nil)],
-                          credits: [UsageCredits(id: "monthly", title: "Monthly credits", used: 1240, limit: 2500,
-                                                 currency: UsageCredits.creditUnit, approxUSDPerCredit: CodexUsageFetcher.approxUSDPerCredit)])
-    let a = engine.evaluate(snapshots: [s])
+    var engine = QuotaAlertEngine(warnAtPercent: 101, notifyOnReset: false)
+    let now = Date()
+    func s(_ used: Double, at t: Date) -> UsageSnapshot {
+        UsageSnapshot(provider: .codex, account: nil, plan: "Business",
+                      windows: [UsageWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 40, resetsAt: nil)],
+                      credits: [UsageCredits(id: "monthly", title: "Monthly credits", used: used, limit: 2500,
+                                             currency: UsageCredits.creditUnit, approxUSDPerCredit: CodexUsageFetcher.approxUSDPerCredit)],
+                      fetchedAt: t)
+    }
+    _ = engine.evaluate(snapshots: [s(1200, at: now.addingTimeInterval(-60))], now: now.addingTimeInterval(-60))
+    let a = engine.evaluate(snapshots: [s(1240, at: now)], now: now)
     #expect(a.count == 1)
     // "grew by 40 credits (~$1.60) to 1,240 credits (~$49.60)": both amounts in credits; currency style follows the locale.
     #expect(a.first?.body.components(separatedBy: " credits (~").count == 3)

@@ -76,4 +76,15 @@ struct E3Fix3Tests {
         engine.seed(snapshots: [snap(10, at: 240)], now: at(240))
         #expect(engine.evaluate(snapshots: [snap(90, at: 300)], now: at(300)).isEmpty)
     }
+
+    // #6: a pre-0.7 paid baseline ($2, no fingerprint) and a new account's $20 at the first refresh: no $18 jump.
+    @Test func migratedBaselineWithoutFingerprintIsSeeded() {
+        var engine = QuotaAlertEngine(warnAtPercent: 101, notifyOnReset: false, creditBaseline: ["claude/credit/extra": 2])
+        let extra = { (used: Double) in [UsageCredits(id: "extra", title: "Extra usage", used: used, limit: 100, role: .cappedBudget)] }
+        #expect(engine.evaluate(snapshots: [snap(10, at: 0, credits: extra(20), account: "new")], now: at(0)).isEmpty)
+        #expect(engine.creditBaseline["claude/credit/extra"] == 20)
+        // Growth after that is reported as usual.
+        #expect(engine.evaluate(snapshots: [snap(10, at: 600, credits: extra(21), account: "new")], now: at(600)).map(\.kind)
+                == [.extraUsageUnexpected])
+    }
 }
