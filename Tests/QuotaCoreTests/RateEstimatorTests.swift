@@ -191,6 +191,35 @@ struct RateEstimatorTests {
         }
     }
 
+    /// A capped budget falling 60% → 30% with an unchanged reset: its series has no start of its own, yet the break
+    /// is recorded, so the plan window's start (borrowed by the assessment) gives no start-based average (§4.7).
+    @Test func budgetBreakWithholdsTheBorrowedBaseline() throws {
+        let t = F.grokMeasured
+        let reset = t.addingTimeInterval(15 * 86_400)
+        func snap(_ used: Double, at offset: TimeInterval) -> UsageSnapshot {
+            UsageSnapshot(provider: .cursor, account: nil, plan: nil, windows: [
+                UsageWindow(id: "plan", kind: .monthly, title: "Included", usedPercent: 50, resetsAt: reset,
+                            windowSeconds: 30 * 86_400, durationOrigin: .reported),
+            ], credits: [
+                UsageCredits(id: "od", title: "On-demand", used: used, limit: 20, resetsAt: reset, role: .cappedBudget),
+            ], fetchedAt: t.addingTimeInterval(offset), deviceName: "test")
+        }
+        var history = UsageHistory()
+        history.recordMeasurement(snap(12, at: -1_200), revised: true)
+        history.recordMeasurement(snap(6, at: -600), revised: true)
+        let current = snap(6.1, at: 0)
+        history.recordMeasurement(current, revised: true)
+        let od = UsageHistory.creditKey(instanceID: "cursor", creditID: "od")
+        #expect(history.unexplainedBreak(for: od) == t.addingTimeInterval(-600))
+        let frame = AssessmentEngine.ingest([MeasurementInput(snapshot: current, name: "Cursor", failed: false,
+                                                              staleAt: t.addingTimeInterval(900))],
+                                            deviceID: "mac", history: history, previous: [:], calendar: F.calendar)
+        let budget = try #require(frame.limits.first { $0.kind == .budget })
+        #expect(budget.reading.start != nil)
+        #expect(budget.evidence?.baselinePerHour == nil)
+        #expect(budget.evidence?.estimate == nil)
+    }
+
     // MARK: Units and calendars
 
     /// $12 of a $20 cap halfway through a known 30-day cycle: 60%, baseline demand $24, budget reached on day 25.

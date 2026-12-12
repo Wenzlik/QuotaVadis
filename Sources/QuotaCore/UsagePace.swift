@@ -562,8 +562,10 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         if let newest = list.last, let previous = list.dropLast().last,
            UsageForecaster.isReset(from: previous.percent, to: newest.percent) {
             list = [newest]
-            // Both inside the same known window: the dates did not move, so this break is unexplained (§4.3).
-            if let start, previous.at >= start { markBreak(key, at: newest.at) }
+            // Both inside the same known window: the dates did not move, so this break is unexplained (§4.3). A series
+            // without a start of its own (a capped credit line) reached this point within one cycle (revised acceptance
+            // restarts it on a new reset), so its break is unexplained too: the caller's start must not explain it (§4.7).
+            if start.map({ previous.at >= $0 }) ?? revised { markBreak(key, at: newest.at) }
         }
         // Prune by window length.
         let cutoff = max(keepSeconds ?? 8 * 86400, 86400)
