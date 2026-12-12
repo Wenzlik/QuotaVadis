@@ -163,6 +163,19 @@ public enum AssessmentEngine {
     }
 }
 
+extension DisplayFrame.Entry {
+    /// `limit` with the clock applied at `now`: expiry, staleness, reset and a measurement from the future. Views that
+    /// keep an entry on screen rebuild it at each tick, so a frozen severity or crossing never outlives its estimate.
+    public init(_ limit: LimitAssessment, at now: Date) {
+        let estimate = limit.evidence?.estimate
+        let effective = RiskPolicy.effective(limit.decision, reading: limit.reading, estimate: estimate, now: now)
+        // A time only while the estimate is valid and the clock has caught up with the measurement (§4.1.2, §4.1.4).
+        let live = effective.severity != nil && now >= limit.reading.measuredAt && estimate.map { now < $0.validUntil } == true
+        self.init(limit: limit, severity: effective.severity, reason: effective.reason, cause: effective.cause,
+                  crossing: live ? estimate?.crossing : nil)
+    }
+}
+
 /// A frame at a viewing instant: expiry applied, ranked, counted. No history writes, no confirmation.
 public struct DisplayFrame: Sendable, Hashable {
     public struct Entry: Sendable, Hashable, Identifiable {
@@ -199,11 +212,7 @@ public struct DisplayFrame: Sendable, Hashable {
         unreadInstances = frame.unreadInstances
         var live: [Entry] = [], paused: [Entry] = []
         for limit in frame.limits {
-            let estimate = limit.evidence?.estimate
-            let effective = RiskPolicy.effective(limit.decision, reading: limit.reading, estimate: estimate, now: now)
-            let valid = estimate.map { now < $0.validUntil } ?? false
-            let entry = Entry(limit: limit, severity: effective.severity, reason: effective.reason, cause: effective.cause,
-                              crossing: valid && effective.severity != nil ? estimate?.crossing : nil)
+            let entry = Entry(limit, at: now)
             guard let severity = entry.severity else {
                 if !limit.isBreakdown { paused.append(entry) }
                 continue

@@ -107,6 +107,49 @@ struct LimitPresentationTests {
         #expect(!tellsScenario)
     }
 
+    /// A card kept open: the entry built at 01:03 is shown again after its estimate expired and after its stale
+    /// deadline. The view's clock decides, not the frozen severity and crossing.
+    @Test func openCardFollowsTheClock() throws {
+        let earlier = K.frame(F.sessionRise.reading(at: F.sessionEarlier), provider: .claude, name: "Claude Code")
+        let frame = K.frame(F.sessionRise, provider: .claude, name: "Claude Code", previous: earlier.states)
+        let opened = try #require(frame.display(at: F.sessionMeasured).ranked.first)
+        #expect(opened.severity == .likely && opened.crossing != nil)
+        let estimate = try #require(frame.limits.first?.evidence?.estimate)
+        let expired = present(opened, at: estimate.validUntil)
+        #expect(expired.state == .watch)
+        #expect(expired.status == "3% left")
+        #expect(expired.estimate?.value == "Needs refresh")
+        let stale = present(opened, at: frame.limits[0].reading.staleAt)
+        #expect(stale.state == .unavailable)
+        #expect(stale.status == "Last measured at \(clock(F.sessionMeasured, now: frame.limits[0].reading.staleAt))")
+        let x = EstimateExplanation(opened, now: estimate.validUntil, calendar: F.calendar, locale: Self.locale)
+        #expect(x.notes.contains("This estimate needs a new reading."))
+    }
+
+    /// Measured 60 s ahead of this clock (§4.1.2): no estimate, no time, an "approximate time" qualifier.
+    @Test func futureMeasurementHoldsPredictions() throws {
+        let now = F.grokMeasured.addingTimeInterval(-60)
+        let grok = try #require(K.frame(F.grokBurst, provider: .cursor, name: "Cursor").display(at: now).ranked.first)
+        let p = present(grok, at: now)
+        #expect(p.estimate == LimitPresentation.Line(label: "Estimate", value: "Held until the clock catches up",
+                                                     detail: "Approximate time"))
+        #expect(p.compactEstimate == "Estimate held · approximate time")
+        #expect(p.scenario == nil)
+        let x = EstimateExplanation(grok, now: now, calendar: F.calendar, locale: Self.locale)
+        #expect(!x.rows.contains { $0.label == "Estimate by reset" })
+        let tellsScenario = x.notes.contains { $0.hasPrefix("If that last") }
+        #expect(!tellsScenario)
+
+        let earlier = K.frame(F.sessionRise.reading(at: F.sessionEarlier), provider: .claude, name: "Claude Code")
+        let frame = K.frame(F.sessionRise, provider: .claude, name: "Claude Code", previous: earlier.states)
+        let sessionNow = F.sessionMeasured.addingTimeInterval(-60)
+        let session = try #require(frame.display(at: sessionNow).ranked.first)
+        #expect(session.crossing == nil)
+        let s = present(session, at: sessionNow)
+        #expect(s.state == .watch)
+        #expect(s.status == "3% left")
+    }
+
     /// Grok Bot after its blended estimate expired: the detail drops the recent-only time as the card does.
     @Test func expiredGrokDetailHidesTheScenario() throws {
         // A stale deadline past the 15-min lifetime, so the reading is still live when the estimate expires.

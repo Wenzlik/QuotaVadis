@@ -74,7 +74,10 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
 
     public var usedText: String { "\(percentText) \(usedSuffix)" }
 
-    public init(_ entry: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) {
+    /// `given` is re-evaluated at `now`: only its limit is read, so an entry kept on screen past its estimate's expiry,
+    /// its stale deadline or its reset still shows the state that holds now.
+    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) {
+        let entry = DisplayFrame.Entry(given.limit, at: now)
         let limit = entry.limit, reading = limit.reading
         func clock(_ date: Date) -> String { date.resetClockLabel(now: now, calendar: calendar, locale: locale) }
         let window = Self.windowName(start: reading.start, reset: reading.reset)
@@ -144,10 +147,12 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
         }
 
         let evidence = limit.evidence
-        let valid = evidence?.estimate.flatMap { now < $0.validUntil ? $0 : nil }
+        // Measured up to 2 min ahead of this clock: "approximate time", predictions held until it catches up (§4.1.2).
+        let early = now < reading.measuredAt
+        let valid = early ? nil : evidence?.estimate.flatMap { now < $0.validUntil ? $0 : nil }
         // Expired by the clock (§4.1.4). `entry.reason` says `.expired` only below 90%: at or above it the measured
         // headroom keeps Watch and the reason is empty, yet the estimate still needs a refresh.
-        let expired = evidence?.estimate.map { now >= $0.validUntil } ?? false
+        let expired = !early && (evidence?.estimate.map { now >= $0.validUntil } ?? false)
         let blended = (evidence?.recentWeight ?? 0) > 0
         let resetPart = reading.reset.map { " · resets \(clock($0))" } ?? ""
 
@@ -186,6 +191,9 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
                 estimate = Line(label: "Estimate", value: value, detail: detail)
                 let short = valid.projectedPercent >= 99.5 ? "Full at reset" : "~\(Self.percent(valid.projectedPercent))"
                 compactEstimate = "\(short) · " + (blended ? "blended" : "\(window?.compact ?? "window") avg")
+            } else if early {
+                estimate = Line(label: "Estimate", value: "Held until the clock catches up", detail: "Approximate time")
+                compactEstimate = "Estimate held · approximate time"
             } else if expired {
                 estimate = Line(label: "Estimate", value: "Needs refresh", detail: "Measured \(clock(reading.measuredAt))")
                 compactEstimate = "Estimate needs refresh"
@@ -198,7 +206,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
 
         // The recent-only scenario on the face only when it changes the decision (§4.4); a confirmed warning or a
         // reached cap keeps it in the detail.
-        if state != .likely, state != .reached, let evidence, let scenario = evidence.scenario, let full = scenario.crossing,
+        if !early, state != .likely, state != .reached, let evidence, let scenario = evidence.scenario, let full = scenario.crossing,
            now < scenario.validUntil, evidence.sampleCount >= 3, let reset = reading.reset {
             let margin = max(900, 0.1 * reset.timeIntervalSince(reading.measuredAt))
             let material = valid?.crossing.map { full <= $0.addingTimeInterval(-margin) } ?? true
@@ -304,7 +312,9 @@ public struct EstimateExplanation: Sendable, Hashable {
     public var rows: [Row] = []
     public var notes: [String] = []
 
-    public init(_ entry: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) {
+    /// Re-evaluates `given` at `now`, as `LimitPresentation` does.
+    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = .autoupdatingCurrent) {
+        let entry = DisplayFrame.Entry(given.limit, at: now)
         let limit = entry.limit, reading = limit.reading
         func clock(_ date: Date) -> String { date.resetClockLabel(now: now, calendar: calendar, locale: locale) }
         func rate(_ value: Double) -> String { "\(value.formatted(.number.precision(.fractionLength(2)).locale(locale))) pts/hour" }
@@ -330,8 +340,9 @@ public struct EstimateExplanation: Sendable, Hashable {
             rows.append(Row(label: "Last \(P.span(evidence.recentSpan))", value: rate(r)))
             rows.append(Row(label: "Readings in that span", value: "\(evidence.sampleCount)"))
         }
-        let valid = evidence?.estimate.flatMap { now < $0.validUntil ? $0 : nil }
-        let expired = evidence?.estimate.map { now >= $0.validUntil } ?? false
+        let early = now < reading.measuredAt
+        let valid = early ? nil : evidence?.estimate.flatMap { now < $0.validUntil ? $0 : nil }
+        let expired = !early && (evidence?.estimate.map { now >= $0.validUntil } ?? false)
         if let valid {
             let value = valid.crossing.map { "Full around \(clock($0))" }
                 ?? (valid.projectedPercent >= 99.5 ? "About full" : "~\(P.percent(valid.projectedPercent))")
@@ -355,6 +366,8 @@ public struct EstimateExplanation: Sendable, Hashable {
             if let valid, valid.projectedPercent > 100.5 {
                 notes.append("Demand equivalent to \(P.percent(valid.projectedPercent)) of allowance.")
             }
+        } else if early {
+            notes.append("Approximate time: this reading is ahead of this device's clock. The estimate waits until it catches up.")
         } else if expired {
             notes.append("This estimate needs a new reading.")
         } else {
@@ -364,7 +377,7 @@ public struct EstimateExplanation: Sendable, Hashable {
             notes.append("One recent increase · waiting for more readings.")
         }
         // An expired scenario hides its time, as on the card (§4.1.4).
-        if let scenario = evidence.scenario, let full = scenario.crossing, now < scenario.validUntil, let reset = reading.reset,
+        if !early, let scenario = evidence.scenario, let full = scenario.crossing, now < scenario.validUntil, let reset = reading.reset,
            entry.severity != .reached {
             let phrase = evidence.recentSpan >= 3_570 ? "hour" : P.span(evidence.recentSpan)
             notes.append("If that last \(phrase) repeated until full, you would hit the limit at \(clock(full)), "
