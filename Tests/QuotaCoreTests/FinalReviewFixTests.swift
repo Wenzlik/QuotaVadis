@@ -89,4 +89,15 @@ struct FinalReviewFixTests {
         restored.restore(from: defaults)
         #expect(restored.accounts == ["claude": "b"])
     }
+
+    /// 7: a pre-role Codex payload's prepaid balance is a balance, not a capped budget in the frame or the picker.
+    @Test func oldCodexBalanceIsNoBudget() throws {
+        let old = #"{"provider":"codex","windows":[],"credits":[{"id":"balance","title":"Credit balance","used":0,"limit":250,"currency":"credits"}],"fetchedAt":"2026-12-13T00:00:00Z","deviceName":"Mac"}"#
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        let s = try decoder.decode(UsageSnapshot.self, from: Data(old.utf8))
+        #expect(s.credits.first?.role == .balance)
+        #expect(UsageHistory.creditSeries(of: s).isEmpty)
+        let frame = AssessmentEngine.ingest([input(s)], deviceID: "mac", history: UsageHistory(), previous: [:])
+        #expect(frame.limits.isEmpty)
+    }
 }

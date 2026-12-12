@@ -161,6 +161,10 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
         seat = try c.decodeIfPresent(String.self, forKey: .seat)
         windows = try c.decodeIfPresent([UsageWindow].self, forKey: .windows) ?? []
         credits = try c.decodeIfPresent([UsageCredits].self, forKey: .credits) ?? []
+        // Before roles, Codex sent its prepaid balance as `used: 0, limit: balance`: a balance, not a capped budget.
+        if provider == .codex {
+            for i in credits.indices where credits[i].role == nil && credits[i].id == "balance" { credits[i].role = .balance }
+        }
         resetCreditsAvailable = try c.decodeIfPresent(Int.self, forKey: .resetCreditsAvailable)
         resetCreditExpiries = try c.decodeIfPresent([Date].self, forKey: .resetCreditExpiries) ?? []
         fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt) ?? .distantPast
