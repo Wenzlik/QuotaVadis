@@ -491,3 +491,224 @@ struct IOSParityTests {
         #expect(Date(timeIntervalSinceReferenceDate: -15).secondsToNextMinute == 15)
     }
 }
+
+// MARK: - Companion (phase D1): the Mac's assessment on the phone, which Mac, failed reads, picks per Mac
+
+extension IOSParityTests {
+    private static let gmt: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "GMT")!
+        return c
+    }()
+
+    /// A Mac's Session reading rising 11.7% → 97% over the last hour of a 5-hour window that resets 36 min after the
+    /// last reading, assessed at the last two readings as a running Mac does: confirmed likely. `shares` attaches the
+    /// Mac's evidence (B4) to the payload.
+    private func workMac(shares: Bool, at t: Date, deviceID: String = "work") -> DevicePayload {
+        let reset = t.addingTimeInterval(36 * 60)
+        func reading(_ used: Double, at date: Date) -> UsageSnapshot {
+            UsageSnapshot(provider: .claude, account: "a", plan: nil, windows: [
+                UsageWindow(id: "five_hour", kind: .session, title: "Session", usedPercent: used, resetsAt: reset,
+                            windowSeconds: 5 * 3_600),
+            ], fetchedAt: date, deviceName: "Work Mac")
+        }
+        var history = UsageHistory()
+        var states: [LimitID: RiskState] = [:]
+        var frame = AssessmentFrame(limits: [], states: [:])
+        var last = reading(0, at: t)
+        for i in 0...12 {
+            let date = t.addingTimeInterval(Double(i - 12) * 300)
+            last = reading(11.7 + (97 - 11.7) * Double(i) / 12, at: date)
+            history.recordMeasurement(last, revised: true)
+            guard i >= 11 else { continue }
+            let input = MeasurementInput(snapshot: last, name: "Claude Code", failed: false,
+                                         staleAt: MeasurementPolicy.staleAt(measuredAt: date, interval: 300))
+            frame = AssessmentEngine.ingest([input], deviceID: deviceID, history: history, previous: states, calendar: Self.gmt)
+            states = frame.states
+        }
+        var payload = DevicePayload(deviceID: deviceID, deviceName: "Work Mac", snapshots: [last], costs: [],
+                                    providerStatuses: [ProviderSyncStatus(instanceID: "claude", provider: .claude, state: .fresh(last),
+                                                                          lastAttemptAt: t, refreshInterval: 300)],
+                                    updatedAt: t)
+        payload.limitEvidence = EvidenceEnvelope.publishable(frame: frame, for: payload, shareEvidence: shares, syncEnabled: true)
+        return payload
+    }
+
+    private func spoken(_ entry: DisplayFrame.Entry, at date: Date) -> LimitPresentation {
+        LimitPresentation(entry, now: date, calendar: Self.gmt, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    @Test func companionTakesTheMacsMatchedEvidence() throws {
+        let mac = workMac(shares: true, at: now)
+        #expect(mac.limitEvidence?.entries.isEmpty == false)
+        let display = AssessmentEngine.companion(mac, now: now, calendar: Self.gmt).display(at: now)
+        let entry = try #require(display.ranked.first)
+        // The Mac confirmed it, so the phone says likely too, with the Mac's crossing and the Mac's device in the id.
+        #expect(entry.severity == .likely)
+        #expect(entry.crossing != nil)
+        #expect(entry.limit.evidence?.isLocal == false)
+        #expect(entry.id == LimitID(deviceID: "work", instanceID: "claude", sourceID: "five_hour"))
+        #expect(display.urgentCount == 1)
+        #expect(display.badge(placement: .bottom) == 1)
+        #expect(display.badge(placement: .hidden) == nil)
+        let p = spoken(entry, at: now)
+        #expect(p.status?.hasPrefix("Likely full around") == true)
+        #expect(p.accessibilityLabel.hasPrefix("Claude Code, Session. 97 percent used. 3 percent left."))
+        #expect(p.accessibilityLabel.contains("Likely full around"))
+    }
+
+    @Test func companionWithoutEvidenceIsALocalEstimateNeverRed() throws {
+        // An older Mac (or evidence kept local): the same reading, assessed on the phone from the reading alone.
+        let mac = workMac(shares: false, at: now)
+        #expect(mac.limitEvidence == nil)
+        let display = AssessmentEngine.companion(mac, now: now, calendar: Self.gmt).display(at: now)
+        let entry = try #require(display.ranked.first)
+        #expect(entry.limit.evidence?.isLocal == true)
+        #expect(entry.limit.evidence?.recentPerHour == nil)
+        #expect(entry.severity == .watch)
+        #expect(display.urgentCount == 0)
+        let p = spoken(entry, at: now)
+        #expect(p.tone == .watch)
+        #expect(p.statusNotes.contains { $0.hasSuffix("local estimate") })
+        // VoiceOver: one grouped reading, units in words, the local basis spoken.
+        #expect(p.accessibilityLabel.hasPrefix("Claude Code, Session. 97 percent used. 3 percent left."))
+        #expect(p.accessibilityLabel.contains("local estimate"))
+        #expect(!p.accessibilityLabel.contains("%"))
+        #expect(!p.accessibilityLabel.contains("~"))
+        #expect(!p.accessibilityLabel.contains(" · "))
+    }
+
+    @Test func localEstimateIsLabelledOnTheCardAndInTheExplanation() throws {
+        // 20% of a weekly window two days in: within estimate, labelled local.
+        let reset = now.addingTimeInterval(5 * 86_400)
+        let snapshot = UsageSnapshot(provider: .codex, account: "a", plan: nil, windows: [
+            UsageWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 20, resetsAt: reset, windowSeconds: 7 * 86_400),
+        ], fetchedAt: now, deviceName: "Mac")
+        let mac = DevicePayload(deviceID: "m", deviceName: "Mac", snapshots: [snapshot], costs: [], updatedAt: now)
+        let entry = try #require(AssessmentEngine.companion(mac, now: now, calendar: Self.gmt).display(at: now).ranked.first)
+        #expect(entry.severity == .within)
+        let p = spoken(entry, at: now)
+        #expect(p.estimate?.detail?.hasPrefix("Local estimate · Window avg") == true)
+        #expect(p.compactEstimate == "~70% · local 7d avg")
+        #expect(p.accessibilityLabel.contains("Local estimate"))
+        let x = EstimateExplanation(entry, now: now, calendar: Self.gmt, locale: Locale(identifier: "en_US_POSIX"))
+        #expect(x.notes.contains { $0.hasPrefix("Local estimate:") })
+    }
+
+    @Test func sceneResumePausesAnAgedReadingInsteadOfPredicting() throws {
+        let mac = workMac(shares: true, at: now)
+        // Back in the foreground 20 min later: past the Mac's 15 min deadline, before the reset.
+        let later = now.addingTimeInterval(20 * 60)
+        let display = AssessmentEngine.companion(mac, now: later, calendar: Self.gmt).display(at: later)
+        #expect(display.ranked.isEmpty)
+        #expect(display.unavailable.count == 1)
+        #expect(display.urgentCount == 0)
+        #expect(display.headline == .checkReadings)
+        let p = spoken(try #require(display.unavailable.first), at: later)
+        #expect(p.state == .unavailable)
+        #expect(p.usedText == "97% then")
+        #expect(p.marker == nil && p.estimate == nil && p.scenario == nil)
+    }
+
+    @Test func minuteBoundaryFlipsAtTheDeadlineItself() {
+        // No status from the Mac: the minimum 15 min deadline, a whole minute like the tab bar's clock.
+        let mac = DevicePayload(deviceID: "m", deviceName: "Mac", snapshots: [snapshot(40, fetchedAt: now)], costs: [], updatedAt: now)
+        let deadline = now.addingTimeInterval(ProviderSyncStatus.minimumStaleAfter)
+        #expect(deadline.secondsToNextMinute == 60)
+        let before = deadline.addingTimeInterval(-60)
+        #expect(AssessmentEngine.companion(mac, now: before).display(at: before).ranked.count == 1)
+        let at = AssessmentEngine.companion(mac, now: deadline).display(at: deadline)
+        #expect(at.ranked.isEmpty)
+        #expect(at.unavailable.first?.reason == .stale)
+    }
+
+    @Test func failedAndUnreadInstancesAreNeverAllClear() {
+        var failed = snapshot(10, fetchedAt: now)
+        failed.instanceID = "claude"
+        let mac = DevicePayload(deviceID: "m", deviceName: "Mac", snapshots: [failed], costs: [], providerStatuses: [
+            ProviderSyncStatus(instanceID: "claude", provider: .claude, state: .failed(.rateLimited, last: failed), lastAttemptAt: now),
+            ProviderSyncStatus(instanceID: "codex", provider: .codex, state: .failed(.notLoggedIn, last: nil), lastAttemptAt: now),
+            ProviderSyncStatus(instanceID: "cursor", provider: .cursor, state: .unavailable, lastAttemptAt: now),
+        ], updatedAt: now)
+        #expect(mac.unreadInstances(now: now) == ["codex"] as [String])
+        let display = AssessmentEngine.companion(mac, now: now).display(at: now)
+        // The cached reading is shown dated, with no estimate; the unread one counts as unknown; Cursor, not installed, not at all.
+        #expect(display.ranked.isEmpty)
+        #expect(display.unavailable.first?.reason == .failed)
+        #expect(display.unavailable.first?.limit.evidence == nil)
+        #expect(display.counts.unavailable == 2)
+        #expect(!display.allClear)
+    }
+
+    @Test func failedReadKeepsTheLastDevicesConfirmedEmptyClearsThem() {
+        let work = workMac(shares: false, at: now)
+        var read = CompanionRead(cached: [work])
+        #expect(read.outcome == .notYet && !read.isConfirmed)
+
+        read.fail("The request timed out.")
+        #expect(read.devices == [work])
+        #expect(read.failure == "The request timed out.")
+        #expect(!read.isConfirmed)
+
+        // iCloud answered, but no record decoded: a failure too, the cache stays.
+        let skipped = read.apply(fetched: [], warning: "Could not read Work Mac. Update QuotaVadis on this device.")
+        #expect(!skipped)
+        #expect(read.devices == [work])
+        #expect(read.failure != nil)
+
+        let same = read.apply(fetched: [work], warning: nil)
+        #expect(!same)
+        #expect(read.outcome == .loaded && read.isConfirmed && read.failure == nil)
+
+        // Only a confirmed empty read clears, once.
+        let cleared = read.apply(fetched: [], warning: nil)
+        #expect(cleared)
+        #expect(read.devices.isEmpty)
+        #expect(read.outcome == .confirmedEmpty && read.isConfirmed)
+        let again = read.apply(fetched: [], warning: nil)
+        #expect(!again)
+    }
+
+    @Test func deviceSwitchKeepsPicksAlertsAndSelectionPerMac() {
+        let work = workMac(shares: false, at: now, deviceID: "work")
+        var home = workMac(shares: false, at: now.addingTimeInterval(-60), deviceID: "home")
+        home.deviceName = "Home Mac"
+
+        // Picks: the pre-0.7 pick is copied to a Mac on first use and stays the fallback elsewhere.
+        var picks = MainBarPicks(legacy: ["claude": "seven_day"])
+        #expect(picks.pick(device: "home", instance: "claude") == "seven_day")
+        let copied = picks.migrate(work), copiedAgain = picks.migrate(work)
+        #expect(copied && !copiedAgain)
+        #expect(picks.scoped == ["work|claude": "seven_day"] as [String: String])
+        picks.set(nil, device: "home", instance: "claude")
+        #expect(picks.pick(device: "home", instance: "claude") == nil)
+        #expect(picks.pick(device: "work", instance: "claude") == "seven_day")
+        #expect(picks.pick(device: "other", instance: "claude") == "seven_day")
+        picks.set("five_hour", device: "work", instance: "claude")
+        #expect(picks.pick(device: "work", instance: "claude") == "five_hour")
+        let homeCopied = picks.migrate(home)
+        #expect(!homeCopied)
+
+        // Selection: no choice shows the newest; a choice shows that Mac; a missing choice shows another, but
+        // notifications and widgets wait for an explicit pick.
+        let devices = [work, home]
+        #expect(CompanionSelection(devices: devices, selectedID: nil).confirmed?.deviceID == "work")
+        let chosen = CompanionSelection(devices: devices, selectedID: "home")
+        #expect(chosen.shown?.deviceID == "home" && chosen.confirmed?.deviceID == "home" && !chosen.selectionMissing)
+        let missing = CompanionSelection(devices: devices, selectedID: "office")
+        #expect(missing.shown?.deviceID == "work")
+        #expect(missing.confirmed == nil && missing.selectionMissing)
+        #expect(missing.missingNotice(selectedName: "Office Mac") == "Office Mac is not sharing right now. Showing Work Mac.")
+        #expect(chosen.missingNotice(selectedName: "Home Mac") == nil)
+        #expect(CompanionSelection(devices: [], selectedID: "office").confirmed == nil)
+
+        // Alerts: the first evaluation of a Mac is seeded, not sent.
+        #expect(CompanionSelection.seedsAlerts(lastAlertedDeviceID: nil, device: work))
+        #expect(CompanionSelection.seedsAlerts(lastAlertedDeviceID: "work", device: home))
+        #expect(!CompanionSelection.seedsAlerts(lastAlertedDeviceID: "home", device: home))
+
+        // Each Mac's limits keep their own identity, so a summary jump or focus never lands on the other Mac.
+        let ids = [work, home].flatMap { AssessmentEngine.companion($0, now: now).limits.map(\.id.deviceID) }
+        #expect(ids == ["work", "home"] as [String])
+    }
+}

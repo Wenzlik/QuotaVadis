@@ -63,6 +63,9 @@ public struct Evidence: Sendable, Hashable {
     /// The only rise in the slice is one jump, and the baseline just before it fit or was unknown: predictive
     /// severity stays at Watch until a second rise or the jump leaves the slice (§4.5).
     public var jumpCapsSeverity: Bool
+    /// Worked out on the reading device from the reading alone, because the publishing Mac's evidence is missing,
+    /// expired or does not match (the iPhone's "Local estimate", §5.3). Window average only, never confirmed.
+    public var isLocal = false
 }
 
 /// The proposed estimator (§4.3–4.4). Pure: same input, same evidence. It runs beside `UsageForecaster` until the

@@ -154,6 +154,8 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
         // headroom keeps Watch and the reason is empty, yet the estimate still needs a refresh.
         let expired = !early && (evidence?.estimate.map { now >= $0.validUntil } ?? false)
         let blended = (evidence?.recentWeight ?? 0) > 0
+        // The phone's own window average when the Mac's evidence is missing or no longer matches (§5.3).
+        let local = evidence?.isLocal == true
         let resetPart = reading.reset.map { " · resets \(clock($0))" } ?? ""
 
         switch state {
@@ -165,7 +167,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
                     : "May fill around \(clock(crossing))" + (entry.cause == .checking ? " · checking" : "")
                 if let reset = reading.reset {
                     statusNotes.append("\(Self.span(reset.timeIntervalSince(crossing))) before reset · "
-                                       + (blended ? "blended estimate" : "window average"))
+                                       + (local ? "local estimate" : blended ? "blended estimate" : "window average"))
                 }
                 if evidence?.confidence == .strong, let evidence, evidence.recentPerHour != nil {
                     statusNotes.append("Sustained rise over \(Self.span(evidence.recentSpan))")
@@ -186,11 +188,13 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
             if let valid {
                 let value = valid.projectedPercent >= 99.5 ? "About full at reset" : "~\(Self.percent(valid.projectedPercent)) at reset"
                 let range = evidence.flatMap { $0.recentPerHour != nil ? "Last \(Self.span($0.recentSpan))" : nil }
-                let detail = [blended ? "Blended" : "Window avg", evidence?.confidence.map(Self.confidenceLabel), range]
+                let parts: [String?] = [local ? "Local estimate" : nil, blended ? "Blended" : "Window avg",
+                                        evidence?.confidence.map(Self.confidenceLabel), range]
+                let detail = parts
                     .compactMap { $0 }.joined(separator: " · ")
                 estimate = Line(label: "Estimate", value: value, detail: detail)
                 let short = valid.projectedPercent >= 99.5 ? "Full at reset" : "~\(Self.percent(valid.projectedPercent))"
-                compactEstimate = "\(short) · " + (blended ? "blended" : "\(window?.compact ?? "window") avg")
+                compactEstimate = "\(short) · " + (blended ? "blended" : "\(local ? "local " : "")\(window?.compact ?? "window") avg")
             } else if early {
                 estimate = Line(label: "Estimate", value: "Held until the clock catches up", detail: "Approximate time")
                 compactEstimate = "Estimate held · approximate time"
@@ -374,6 +378,10 @@ public struct EstimateExplanation: Sendable, Hashable {
                              + "\(window?.label ?? "window") average.")
             } else {
                 notes.append("Based on the average since this window started.")
+            }
+            if evidence.isLocal {
+                notes.append("Local estimate: worked out on this device from the Mac's latest reading, without its recent "
+                             + "activity. It can ask you to watch a limit, never mark it likely to run out.")
             }
             if let valid, valid.projectedPercent > 100.5 {
                 notes.append("Demand equivalent to \(P.percent(valid.projectedPercent)) of allowance.")
