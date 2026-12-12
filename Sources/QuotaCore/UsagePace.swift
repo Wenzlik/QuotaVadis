@@ -399,7 +399,8 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     /// new reading, not a replay. Optional: files written before it decode without it, and then the windows decide.
     private var lastCredits: [String: [String]]?
     /// Revised acceptance (§4.3): the cycle each series was last recorded in, so a moved reset, a changed cap or unit
-    /// or another login starts a new series instead of mixing two. Optional, written by revised acceptance only.
+    /// or another login starts a new series instead of mixing two. Optional, written by revised acceptance and for
+    /// same-id windows ranked by their reset.
     private var cycles: [String: SeriesCycle]?
     /// Unexplained breaks per series (§4.3, §4.7): a reset-sized drop with unchanged dates, or a cap or unit change
     /// within the cycle. Until the origin is known again (a new cycle) no start-based average is taken.
@@ -442,20 +443,27 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     }
 
     /// History key of each window, in order. A unique window id keeps its plain key (older files match it). An id
-    /// repeated within one snapshot (Codex primary and secondary without a length both map to "session") has no stable
-    /// discriminator, so every member is keyed by its position and the size of the group ("session#1of2",
-    /// "session#2of2"): two limits never share a series, and when the group changes nobody inherits another's history
-    /// (§5.1: order is low trust, warm up anew rather than attach unrelated history).
+    /// repeated within one snapshot (Codex primary and secondary without a length both map to "session") is told apart
+    /// by its reset, never by its position (§5.1: order is low trust): with every reset known and more than two minutes
+    /// from the next, members are ranked by reset ("session#reset1of2", "session#reset2of2"). Otherwise the group cannot
+    /// be told apart: each member gets a distinct key that never keeps history ("session#ambiguous1of2"). The group's
+    /// size is part of the key, so a group changing shape starts new series (`record` drops the old ones).
     public static func keys(for snapshot: UsageSnapshot) -> [String] {
-        let counts = Dictionary(snapshot.windows.map { ($0.id, 1) }, uniquingKeysWith: +)
-        var seen: [String: Int] = [:]
-        return snapshot.windows.map { window in
-            let n = (seen[window.id] ?? 0) + 1
-            seen[window.id] = n
-            let total = counts[window.id] ?? 1
-            return key(instanceID: snapshot.instanceID, windowID: total == 1 ? window.id : "\(window.id)#\(n)of\(total)")
+        var keys = snapshot.windows.map { key(instanceID: snapshot.instanceID, windowID: $0.id) }
+        for (id, members) in Dictionary(grouping: snapshot.windows.indices, by: { snapshot.windows[$0].id }) where members.count > 1 {
+            let byReset = members.sorted { (snapshot.windows[$0].resetsAt ?? .distantPast) < (snapshot.windows[$1].resetsAt ?? .distantPast) }
+            let resets = byReset.compactMap { snapshot.windows[$0].resetsAt }
+            let distinct = resets.count == members.count && zip(resets, resets.dropFirst()).allSatisfy { $1.timeIntervalSince($0) > 120 }
+            for (rank, index) in (distinct ? byReset : members).enumerated() {
+                keys[index] = key(instanceID: snapshot.instanceID,
+                                  windowID: "\(id)#\(distinct ? "reset" : Self.ambiguous)\(rank + 1)of\(members.count)")
+            }
         }
+        return keys
     }
+
+    /// Marks a key that cannot be matched to one limit: it never keeps samples.
+    static let ambiguous = "ambiguous"
 
     /// History key of one window of `snapshot`. Found by equality: when several windows are equal in every field the
     /// match is ambiguous and the key has no history (no forecast beats a borrowed one). A window the snapshot does not
@@ -466,7 +474,7 @@ public struct UsageHistory: Codable, Sendable, Hashable {
         if matches.isEmpty, snapshot.windows.filter({ $0.id == window.id }).count == 1 {
             return keys(for: snapshot)[snapshot.windows.firstIndex { $0.id == window.id }!]
         }
-        return key(instanceID: snapshot.instanceID, windowID: matches.isEmpty ? window.id : "\(window.id)#ambiguous")
+        return key(instanceID: snapshot.instanceID, windowID: matches.isEmpty ? window.id : "\(window.id)#\(Self.ambiguous)")
     }
 
     /// Key of a capped credit line's series (revised acceptance records them as percent of cap).
@@ -493,7 +501,21 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     /// `revised` (phase B1, behind `HistoryFeature`): a series also restarts when its reset moves by more than two
     /// minutes or its cap changes, and capped credit lines keep series of their own.
     public mutating func record(_ snapshot: UsageSnapshot, at now: Date = .now, revised: Bool = false) {
-        for (window, key) in zip(snapshot.windows, Self.keys(for: snapshot)) {
+        let keys = Self.keys(for: snapshot)
+        // A reported id whose group changed shape (1 → 2 → 1 windows, a group that became ambiguous): its earlier
+        // series belong to no current limit and are dropped, so none is inherited later.
+        let ids = Set(snapshot.windows.map(\.id)), prefix = snapshot.instanceID + "/"
+        let orphaned = samples.keys.filter { stored in
+            guard stored.hasPrefix(prefix), !keys.contains(stored),
+                  let id = stored.dropFirst(prefix.count).split(separator: "#", maxSplits: 1).first else { return false }
+            return ids.contains(String(id))
+        }
+        for stored in orphaned {
+            samples[stored] = nil
+            cycles?[stored] = nil
+            breaks?[stored] = nil
+        }
+        for (window, key) in zip(snapshot.windows, keys) where !key.contains("#\(Self.ambiguous)") {
             append(window.usedPercent, to: key, at: now, start: window.windowStart(),
                    cycle: SeriesCycle(resetsAt: window.resetsAt, account: snapshot.account), keepSeconds: window.windowLength(),
                    revised: revised)
@@ -512,7 +534,9 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     private mutating func append(_ percent: Double, to key: String, at now: Date, start: Date?, cycle: SeriesCycle,
                                  keepSeconds: TimeInterval?, revised: Bool) {
         var list = samples[key] ?? []
-        if revised {
+        // A same-id window ranked by its reset (see `keys(for:)`) tracks its cycle in either mode: when the ranks
+        // swap, the key now names the other limit and its series starts anew.
+        if revised || key.contains("#reset") {
             // Never combine observations from either side of a reset, a cap or unit change, or a login (§4.3, §4.7).
             if let previous = cycles?[key], !cycle.continues(previous) {
                 list = []

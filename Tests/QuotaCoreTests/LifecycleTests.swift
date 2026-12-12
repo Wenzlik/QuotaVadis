@@ -260,7 +260,7 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
 /// read back from disk, so it looks up to 1 s newer) must be recognised by the whole reading in order; comparing
 /// each window with the key's last sample (20%) let the 10% window pass, re-recorded both and reset the series.
 @Test func replayWithDuplicateWindowIDsIsRecognised() throws {
-    let json = #"{"rate_limit":{"primary_window":{"used_percent":10,"reset_at":1788806972},"secondary_window":{"used_percent":20,"reset_at":1788806972}}}"#
+    let json = #"{"rate_limit":{"primary_window":{"used_percent":10,"reset_at":1788806972},"secondary_window":{"used_percent":20,"reset_at":1788807972}}}"#
     var snapshot = CodexUsageFetcher.snapshot(from: try JSONDecoder().decode(CodexUsageResponse.self, from: Data(json.utf8)),
                                               account: nil, fallbackPlan: nil)
     #expect(snapshot.windows.map(\.id) == ["session", "session"])
@@ -268,7 +268,7 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     var history = UsageHistory()
     let accepted = history.recordMeasurement(snapshot)
     #expect(accepted)
-    let before = history.samples(instanceID: "codex", windowID: "session#1of2")
+    let before = history.samples(instanceID: "codex", windowID: "session#reset1of2")
 
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
     defer { try? FileManager.default.removeItem(at: url) }
@@ -277,7 +277,7 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     let replayed = loaded.recordMeasurement(snapshot)
     #expect(!replayed)
     #expect(before.map(\.percent) == [10])
-    #expect(loaded.samples(instanceID: "codex", windowID: "session#1of2").map(\.percent) == before.map(\.percent))
+    #expect(loaded.samples(instanceID: "codex", windowID: "session#reset1of2").map(\.percent) == before.map(\.percent))
 
     // In memory too, and a genuinely new reading in the same second is still taken.
     let again = history.recordMeasurement(snapshot)

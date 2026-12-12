@@ -414,36 +414,11 @@ struct IOSParityTests {
     }
 
     /// Codex primary and secondary windows without a length both arrive as "session": each keeps its own series, keyed
-    /// by position within the group ("session#1of2", "session#2of2"). Picks still name the window id.
+    /// by its reset within the group ("session#reset1of2", "session#reset2of2"), not by its position. Picks still name
+    /// the window id.
     @Test func windowsSharingAnIDNeverShareASeries() {
-        func codex(_ primary: Double, _ secondary: Double, at offset: TimeInterval) -> UsageSnapshot {
-            let reset = now.addingTimeInterval(4 * 3_600)
-            return UsageSnapshot(provider: .codex, account: nil, plan: nil, windows: [
-                UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: primary, resetsAt: reset),
-                UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: secondary, resetsAt: reset),
-            ], fetchedAt: now.addingTimeInterval(offset), deviceName: "test")
-        }
-        var history = UsageHistory()
-        history.recordMeasurement(codex(10, 60, at: 0))
-        history.recordMeasurement(codex(12, 61, at: 600))
-        let snap = codex(12, 61, at: 600)
-        #expect(UsageHistory.keys(for: snap) == ["codex/session#1of2", "codex/session#2of2"])
-        #expect(history.samples(instanceID: "codex", windowID: "session#1of2").map(\.percent) == [10, 12])
-        #expect(history.samples(instanceID: "codex", windowID: "session#2of2").map(\.percent) == [60, 61])
-        #expect(history.samples(for: snap.windows[1], in: snap).map(\.percent) == [60, 61])
-        #expect(snap.reportedWindowID("session") == "session")
-        // Each window forecasts from its own series: 2 vs 1 point in ten minutes.
-        let first = history.forecast(for: snap.windows[0], in: snap, now: snap.fetchedAt)
-        let second = history.forecast(for: snap.windows[1], in: snap, now: snap.fetchedAt)
-        #expect(abs((first?.ratePerHour ?? 0) - 12) < 0.001)
-        #expect(abs((second?.ratePerHour ?? 0) - 6) < 0.001)
-    }
-
-    /// Order is low trust (§5.1): when one of two same-id windows disappears, the other keeps no one's history; two
-    /// windows equal in every field cannot be told apart, so neither gets one.
-    @Test func sameIDWindowsNeverInheritAnotherSeries() {
-        let reset = now.addingTimeInterval(4 * 3_600)
-        func window(_ used: Double) -> UsageWindow {
+        let sessionReset = now.addingTimeInterval(4 * 3_600), laterReset = now.addingTimeInterval(4.5 * 3_600)
+        func window(_ used: Double, _ reset: Date) -> UsageWindow {
             UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: used, resetsAt: reset)
         }
         func codex(_ windows: [UsageWindow], at offset: TimeInterval) -> UsageSnapshot {
@@ -451,17 +426,61 @@ struct IOSParityTests {
                           fetchedAt: now.addingTimeInterval(offset), deviceName: "test")
         }
         var history = UsageHistory()
-        history.recordMeasurement(codex([window(10), window(60)], at: 0), revised: true)
-        history.recordMeasurement(codex([window(12), window(61)], at: 600), revised: true)
-        // The primary disappears: the secondary is alone, under the plain key, with no borrowed samples.
-        let alone = codex([window(62)], at: 1_200)
-        history.recordMeasurement(alone, revised: true)
-        #expect(UsageHistory.keys(for: alone) == ["codex/session"])
-        #expect(history.samples(for: alone.windows[0], in: alone).map(\.percent) == [62])
-        // Equal in every field: ambiguous, no series.
-        let twins = codex([window(70), window(70)], at: 1_800)
-        #expect(UsageHistory.key(for: twins.windows[0], in: twins) == "codex/session#ambiguous")
-        #expect(history.samples(for: twins.windows[0], in: twins).isEmpty)
+        history.recordMeasurement(codex([window(10, sessionReset), window(60, laterReset)], at: 0))
+        // The provider swaps the order: each series still follows its own limit.
+        let snap = codex([window(61, laterReset), window(12, sessionReset)], at: 600)
+        history.recordMeasurement(snap)
+        #expect(UsageHistory.keys(for: snap) == ["codex/session#reset2of2", "codex/session#reset1of2"])
+        #expect(history.samples(instanceID: "codex", windowID: "session#reset1of2").map(\.percent) == [10, 12])
+        #expect(history.samples(instanceID: "codex", windowID: "session#reset2of2").map(\.percent) == [60, 61])
+        #expect(history.samples(for: snap.windows[0], in: snap).map(\.percent) == [60, 61])
+        #expect(snap.reportedWindowID("session") == "session")
+        // Each window forecasts from its own series: 2 vs 1 point in ten minutes.
+        let session = history.forecast(for: snap.windows[1], in: snap, now: snap.fetchedAt)
+        let later = history.forecast(for: snap.windows[0], in: snap, now: snap.fetchedAt)
+        #expect(abs((session?.ratePerHour ?? 0) - 12) < 0.001)
+        #expect(abs((later?.ratePerHour ?? 0) - 6) < 0.001)
+    }
+
+    /// Order is low trust (§5.1): when one of two same-id windows disappears, the other keeps no one's history, and
+    /// when it comes back neither inherits the earlier series. Windows whose resets cannot be told apart get no series.
+    @Test func sameIDWindowsNeverInheritAnotherSeries() {
+        let sessionReset = now.addingTimeInterval(4 * 3_600), laterReset = now.addingTimeInterval(4.5 * 3_600)
+        func window(_ used: Double, _ reset: Date) -> UsageWindow {
+            UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: used, resetsAt: reset)
+        }
+        func codex(_ windows: [UsageWindow], at offset: TimeInterval) -> UsageSnapshot {
+            UsageSnapshot(provider: .codex, account: nil, plan: nil, windows: windows,
+                          fetchedAt: now.addingTimeInterval(offset), deviceName: "test")
+        }
+        for revised in [false, true] {
+            var history = UsageHistory()
+            history.recordMeasurement(codex([window(5, laterReset)], at: -600), revised: revised)
+            history.recordMeasurement(codex([window(10, sessionReset), window(60, laterReset)], at: 0), revised: revised)
+            // The plain key's series is gone once the id became a group.
+            #expect(history.samples(instanceID: "codex", windowID: "session").isEmpty)
+            history.recordMeasurement(codex([window(12, sessionReset), window(61, laterReset)], at: 600), revised: revised)
+            // The session disappears: the later one is alone, under the plain key, with no borrowed samples.
+            let alone = codex([window(62, laterReset)], at: 1_200)
+            history.recordMeasurement(alone, revised: revised)
+            #expect(UsageHistory.keys(for: alone) == ["codex/session"])
+            #expect(history.samples(for: alone.windows[0], in: alone).map(\.percent) == [62])
+            #expect(history.samples(instanceID: "codex", windowID: "session#reset1of2").isEmpty)
+            // Back to two: neither inherits the group's earlier series.
+            let again = codex([window(14, sessionReset), window(63, laterReset)], at: 1_800)
+            history.recordMeasurement(again, revised: revised)
+            #expect(history.samples(for: again.windows[0], in: again).map(\.percent) == [14])
+            #expect(history.samples(for: again.windows[1], in: again).map(\.percent) == [63])
+            // Same reset (within two minutes): the group cannot be told apart, so no member keeps a series.
+            let twins = codex([window(70, sessionReset), window(20, sessionReset.addingTimeInterval(60))], at: 2_400)
+            history.recordMeasurement(twins, revised: revised)
+            #expect(UsageHistory.keys(for: twins) == ["codex/session#ambiguous1of2", "codex/session#ambiguous2of2"])
+            #expect(history.samples(for: twins.windows[0], in: twins).isEmpty)
+            #expect(history.samples(for: twins.windows[1], in: twins).isEmpty)
+            // Equal in every field: ambiguous too.
+            let equal = codex([window(70, sessionReset), window(70, sessionReset)], at: 3_000)
+            #expect(UsageHistory.key(for: equal.windows[0], in: equal) == "codex/session#ambiguous")
+        }
     }
 
     /// The tab bar's minute clock sleeps to the next whole minute.
