@@ -109,6 +109,10 @@ public struct CompanionSelection: Sendable, Hashable {
     /// Mac already on screen still writes the choice and confirms it.
     public var pickedID: String? { confirmed?.deviceID }
 
+    /// The saved choice after a Mac picker is set to `tag`: a Mac the user picked, or the saved choice unchanged for
+    /// the "Choose a Mac…" placeholder (nil), so a picker never writes a Mac on its own (§3.4).
+    public static func choice(afterPicking tag: String?, saved: String?) -> String? { tag ?? saved }
+
     /// "Work Mac is not sharing right now. Showing Home Mac." while a deliberate choice is missing.
     public func missingNotice(selectedName: String?) -> String? {
         guard selectionMissing, let shown else { return nil }

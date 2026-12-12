@@ -209,6 +209,13 @@ final class DeviceStore {
 
     var selection: CompanionSelection { CompanionSelection(devices: devices, selectedID: selectedDeviceID) }
 
+    /// For a device Picker: the confirmed Mac, nil ("Choose a Mac…") while the choice is missing; only a Mac the user
+    /// picks is written (§3.4).
+    var devicePickBinding: Binding<String?> {
+        Binding(get: { self.selection.pickedID },
+                set: { self.selectedDeviceID = CompanionSelection.choice(afterPicking: $0, saved: self.selectedDeviceID) })
+    }
+
     /// The Mac on screen: the chosen one, or the newest while there is no choice or the choice is missing.
     var selectedDevice: DevicePayload? { selection.shown }
 

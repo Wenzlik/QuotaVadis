@@ -352,13 +352,22 @@ struct OverviewView: View {
 
     private var devicePicker: some View {
         Menu {
-            Picker("Mac", selection: Binding(get: { store.selection.pickedID ?? "" }, set: { store.selectedDeviceID = $0 })) {
-                ForEach(store.devices) { d in Text(d.deviceName).tag(d.deviceID) }
-            }
+            Picker("Mac", selection: store.devicePickBinding) { DeviceOptions(store: store) }
         } label: {
             Label(store.selectedDevice?.deviceName ?? "Mac", systemImage: "desktopcomputer")
         }
         .accessibilityLabel("Mac, \(store.selectedDevice?.deviceName ?? "none")")
+    }
+}
+
+/// The Macs a device picker offers. While no Mac is confirmed (the chosen one is missing) a "Choose a Mac…" row is
+/// the selection, so the picker never writes a Mac the user did not pick (§3.4).
+struct DeviceOptions: View {
+    let store: DeviceStore
+
+    var body: some View {
+        if store.selection.pickedID == nil { Text("Choose a Mac…").tag(String?.none) }
+        ForEach(store.devices) { d in Text(d.deviceName).tag(Optional(d.deviceID)) }
     }
 }
 
@@ -431,9 +440,7 @@ struct IOSSettingsView: View {
                         // Only a confirmed empty read says no Mac; before it, or after a failure, nothing is known yet.
                         Text(store.read.outcome == .confirmedEmpty ? "No Mac found yet." : "No Mac read yet.").foregroundStyle(.secondary)
                     } else {
-                        Picker("Show", selection: Binding(get: { store.selection.pickedID ?? "" }, set: { store.selectedDeviceID = $0 })) {
-                            ForEach(store.devices) { d in Text(d.deviceName).tag(d.deviceID) }
-                        }
+                        Picker("Show", selection: store.devicePickBinding) { DeviceOptions(store: store) }
                     }
                     LabeledContent("Last sync", value: store.lastRefresh.map { $0.formatted(.relative(presentation: .named)) } ?? "never")
                     if let device = store.selectedDevice {
