@@ -355,17 +355,26 @@ private func tempFile(_ name: String = "payload.json") -> URL {
         let crossing = try #require(main.crossing)
         let validUntil = try #require(main.limit.evidence?.estimate?.validUntil)
         let dates = WidgetContent.entryDates(for: mac, now: now)
-        // The timeline has an entry at the moment the time stops being true, and at its stale deadline.
+        // The timeline has an entry at the moment the Mac's time stops being true, and at its stale deadline.
         #expect(dates.contains(crossing))
         #expect(dates.contains(validUntil))
         #expect(dates.contains(main.limit.reading.staleAt))
         #expect(dates.first == now)
         #expect(dates == dates.sorted())
-        // At that entry the same tile shows no time any more, and its text says nothing about "full around".
+        // Whatever time a later entry shows (a local estimate once the Mac's expired) has an entry of its own where it
+        // ends, so no entry outlives its estimate.
+        let end = now.addingTimeInterval(WidgetContent.reloadInterval)
+        for date in dates {
+            guard let shown = try tile(mac, .claude, at: date).main, shown.crossing != nil else { continue }
+            let until = try #require(shown.limit.evidence?.estimate?.validUntil)
+            #expect(until > date)
+            #expect(dates.contains(until) || until >= end)
+        }
+        // At the end of the Mac's estimate its confirmed time is gone: never "Likely full" from it any more.
         let later = try #require(try tile(mac, .claude, at: validUntil).main)
-        #expect(later.crossing == nil)
+        #expect(later.crossing != crossing)
         let text = LimitPresentation(later, now: validUntil, locale: Locale(identifier: "en_US_POSIX"))
-        #expect(text.status?.contains("full around") != true)
+        #expect(text.status?.hasPrefix("Likely full") != true)
     }
 
     @Test func entryDatesIncludeACappedBudgetsReset() {

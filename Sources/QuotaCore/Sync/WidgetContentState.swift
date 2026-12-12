@@ -145,23 +145,34 @@ public enum WidgetContent {
 
     /// Entry dates for one timeline: now, plus every moment before the next reload at which the tile changes by itself
     /// (§3.5): a measurement turns stale, a window or a capped budget resets, an estimate or its scenario expires, a
-    /// crossing time passes, or a reading measured ahead of this clock comes due. So no ETA outlives its estimate.
-    /// Re-reading an unchanged file never rejuvenates a sample. The stale entry sits at the deadline itself, the
-    /// first instant the status reads stale (`now >= staleAt`).
+    /// crossing time passes, or a reading measured ahead of this clock comes due. Each boundary is assessed again,
+    /// because what follows it has boundaries of its own (the Mac's estimate expires and a local one with its own time
+    /// takes over). So no time outlives its estimate. Re-reading an unchanged file never rejuvenates a sample. The
+    /// stale entry sits at the deadline itself, the first instant the status reads stale (`now >= staleAt`).
     public static func entryDates(for payload: DevicePayload?, now: Date) -> [Date] {
         let nextReload = now.addingTimeInterval(reloadInterval)
         guard let payload else { return [now] }
-        var boundaries = payload.snapshots.flatMap { snapshot in
+        let fixed = payload.snapshots.flatMap { snapshot in
             [snapshot.fetchedAt.addingTimeInterval(payload.status(for: snapshot).staleAfter)]
                 + snapshot.windows.compactMap(\.resetsAt) + snapshot.credits.compactMap(\.resetsAt)
         }
-        for limit in AssessmentEngine.companion(payload, now: now).limits {
-            let e = limit.evidence
-            boundaries += [limit.reading.staleAt, limit.reading.reset, limit.reading.measuredAt,
-                           e?.estimate?.validUntil, e?.estimate?.crossing, e?.scenario?.validUntil, e?.scenario?.crossing]
-                .compactMap { $0 }
+        func boundaries(at t: Date) -> [Date] {
+            AssessmentEngine.companion(payload, now: t).limits.flatMap { limit -> [Date] in
+                let e = limit.evidence
+                return [limit.reading.staleAt, limit.reading.reset, limit.reading.measuredAt, e?.estimate?.validUntil,
+                        e?.estimate?.crossing, e?.scenario?.validUntil, e?.scenario?.crossing].compactMap { $0 }
+            }
         }
-        return [now] + Set(boundaries.filter { $0 > now && $0 < nextReload }).sorted()
+        var dates = Set(fixed.filter { $0 > now && $0 < nextReload })
+        var pending = [now]
+        // ponytail: at most 32 re-assessments per timeline; each adds only dates inside the 30 min before the reload.
+        for _ in 0..<32 {
+            guard let t = pending.popLast() else { break }
+            for date in boundaries(at: t) where date > now && date < nextReload && dates.insert(date).inserted {
+                pending.append(date)
+            }
+        }
+        return [now] + dates.sorted()
     }
 
     /// Something to draw: a window, or a credit line (a credits-only snapshot is no empty tile).
