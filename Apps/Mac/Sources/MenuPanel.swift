@@ -273,6 +273,7 @@ struct MenuPanel: View {
             if loading && !collapsed {
                 // First read after setup: a spinner, not "sign in and refresh" for the second the fetch takes.
                 loadingCard(instance)
+                    .contextMenu { Button("Collapse") { toggleCollapsed(instance.id) } }
             } else {
                 let entries = frame.limits.filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: now) }
                 // Compact list: an expanded row restores the full card (§3.1); collapsing it returns to the row.
@@ -324,7 +325,7 @@ struct MenuPanel: View {
 
     /// One line or the card as before (`CollapsedCards`): a view of the list, saved per account.
     private func toggleCollapsed(_ instanceID: String) {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { model.collapsedCards.formSymmetricDifference([instanceID]) }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { CollapsedCards.toggle(instanceID, in: &model.collapsedCards) }
     }
 
     /// Density "Compact list" (§3.1, Decisions 2): per account its main bar, plus every reached or likely limit, which
@@ -390,15 +391,22 @@ struct MenuPanel: View {
 
     private func loadingCard(_ instance: AppModel.Instance) -> some View {
         HStack(spacing: 9) {
-            ProviderMark(provider: instance.provider, size: 26)
-            Text(model.title(for: instance)).font(.headline)
-            Spacer()
-            ProgressView().controlSize(.small)
-            Text("Reading limits…").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 9) {
+                ProviderMark(provider: instance.provider, size: 26)
+                Text(model.title(for: instance)).font(.headline)
+                Spacer()
+                ProgressView().controlSize(.small)
+                Text("Reading limits…").font(.caption).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            // Collapsible from the first read on, like every other card.
+            Button { toggleCollapsed(instance.id) } label: { Image(systemName: "chevron.up") }
+                .buttonStyle(.borderless)
+                .help("Collapse")
+                .accessibilityLabel("Collapse \(model.title(for: instance))")
         }
         .padding(12)
         .themedCard(instance.provider.accent)
-        .accessibilityElement(children: .combine)
     }
 
     /// Reconnect lives on the card it fixes; the flow itself is in Settings ▸ Accounts.
