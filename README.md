@@ -18,8 +18,8 @@ You do not need the DMG again after the first install.
 ## What it shows
 
 - One card per account: a large **main bar** for the limit you care about most, with smaller cards side by side
-  below it for the weekly and other limits. Every limit shows how much is used, when it resets, its **pace** and an
-  **estimate**.
+  below it for the weekly and other limits. Every limit shows how much is used and, when the
+  provider gives its window, when it resets, its **pace** and an **estimate**.
 - **Main bar** is yours to pick from the card's Main menu (or Settings ▸ Limits & appearance ▸ Main bars), e.g.
   Grok Bot instead of Included total on Cursor. Automatic shows the session, else the first limit.
 - **Most at risk** sums up the limit closest to running out ("1 reached · 1 at risk · 2 watching"). It sits at the
