@@ -455,6 +455,16 @@ struct IOSSettingsView: View {
                 } header: { Text("Overview") } footer: {
                     Text("“Most at risk” lists the limits closest to running out and badges the Limits tab with the number reached or likely to run out. The main bar is the limit drawn large on each card; also in the card’s Main menu and long-press menu, kept per Mac on this phone. Estimates come from the Mac when it shares them; otherwise this phone works out a local estimate from the latest reading, which never marks a limit likely to run out.")
                 }
+
+                // Fixed tool widgets: the account for a tool with several on the Mac shown (§3.5).
+                if let device = store.selectedDevice,
+                   ProviderID.allCases.contains(where: { p in device.snapshots.filter { $0.provider == p }.count > 1 }) {
+                    Section {
+                        WidgetAccountPickers(snapshots: device.snapshots) { WidgetCenter.shared.reloadAllTimelines() }
+                    } header: { Text("Widgets") } footer: {
+                        Text("The account a tool’s widget shows when the Mac has several. Most urgent picks the one closest to running out and names it.")
+                    }
+                }
                 
                 Section {
                     Picker("Theme", selection: $appTheme) {

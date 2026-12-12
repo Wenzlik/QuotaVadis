@@ -891,3 +891,33 @@ public struct RiskSummaryPanel: View {
         .accessibilityHint("Shows this limit")
     }
 }
+
+/// Settings ▸ Widgets (§3.5): which account each fixed tool widget shows, for a tool with several accounts in the
+/// reading. "Most urgent" is the default; a chosen account that leaves the reading falls back to it, named by its alias.
+public struct WidgetAccountPickers: View {
+    let snapshots: [UsageSnapshot]
+    /// After a change: the host asks WidgetKit for new timelines.
+    let changed: () -> Void
+    @State private var accounts = SharedStore.widgetAccounts
+
+    public init(snapshots: [UsageSnapshot], changed: @escaping () -> Void) {
+        self.snapshots = snapshots; self.changed = changed
+    }
+
+    public var body: some View {
+        ForEach(ProviderID.allCases.filter { p in snapshots.filter { $0.provider == p }.count > 1 }) { provider in
+            Picker("\(provider.displayName) widget", selection: Binding(
+                get: { accounts[provider.rawValue] },
+                set: {
+                    accounts[provider.rawValue] = $0
+                    SharedStore.widgetAccounts = accounts
+                    changed()
+                })) {
+                Text("Most urgent").tag(String?.none)
+                ForEach(snapshots.filter { $0.provider == provider }) { snapshot in
+                    Text(snapshot.displayTitle).tag(Optional(snapshot.instanceID))
+                }
+            }
+        }
+    }
+}

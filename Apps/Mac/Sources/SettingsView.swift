@@ -1,6 +1,7 @@
 import SwiftUI
 import QuotaCore
 import QuotaUI
+import WidgetKit
 
 /// Settings sidebar sections. Kept on the model so the panel can open Settings straight at Accounts.
 enum SettingsSection: String, CaseIterable, Identifiable {
@@ -458,6 +459,10 @@ struct SettingsView: View {
                 } else {
                     Text("Nothing written for the widgets yet. Refresh once and come back.")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                // Fixed tool widgets: the account for a tool with several (§3.5).
+                WidgetAccountPickers(snapshots: model.visibleInstances.compactMap { model.states[$0.id]?.snapshot }) {
+                    WidgetCenter.shared.reloadAllTimelines()
                 }
                 // After a Sparkle update the old extension process can linger and chronod drops what it draws.
                 if let stale = model.staleWidgetExtensionVersion {
