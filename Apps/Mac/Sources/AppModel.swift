@@ -359,6 +359,12 @@ final class AppModel {
         // First launch reads nothing until the welcome window is finished (see `refresh`).
         if hasOnboarded { Task { await refresh() } }
         claudeSignIn.onConnected = { [weak self] in self?.claudeDidConnect() }
+        // Set before any refresh: a Snooze tapped in Notification Center can relaunch the app and arrive first.
+        notifications.onSnooze = { [weak self] key in
+            guard let self else { return }
+            alerts.snooze(key: key)
+            alerts.save(to: defaults)
+        }
         repairWidgetRegistration()
         syncAppIcon()   // a manual GoodLimits.ai choice applies before the first refresh
     }
@@ -1122,12 +1128,11 @@ final class AppModel {
             QuotaAlert(kind: .likely, key: "test/likely", title: "Claude Code · Session: likely full",
                        body: "97% used. The estimate puts full usage at \(now.addingTimeInterval(20 * 60).formatted(date: .omitted, time: .shortened)). Resets \(soon.resetLabel(now: now))."),
         ]
-        notifications.onSnooze = { _ in }
         notifications.deliver(samples)
     }
 
     /// Threshold crossings, resets, paid growth and (opted in) likely/reached, via the shared alert engine, on the
-    /// panel's frame. Snooze comes back from the notification action and is saved with the rest of the state.
+    /// panel's frame. Snooze comes back from the notification action (`init`) and is saved with the rest of the state.
     private func notifyIfNeeded() {
         var titles: [String: String] = [:]
         for instance in visibleInstances { titles[instance.id] = title(for: instance) }
@@ -1139,11 +1144,6 @@ final class AppModel {
         alerts.save(to: defaults)
         // Threshold/reset alerts respect "Never"; extra-usage and forecast alerts have their own switches.
         let filtered = due.filter { ![.threshold, .reset].contains($0.kind) || warnAtPercent <= 100 }
-        notifications.onSnooze = { [weak self] key in
-            guard let self else { return }
-            alerts.snooze(key: key)
-            alerts.save(to: defaults)
-        }
         guard !filtered.isEmpty else { return }
         notifications.deliver(filtered)
     }
