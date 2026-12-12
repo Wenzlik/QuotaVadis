@@ -98,6 +98,9 @@ public enum SharedStore {
         case .success:
             if let data = try? Data(contentsOf: url), (try? Data(contentsOf: lastKnown)) != data {
                 try? data.write(to: lastKnown, options: .atomic)
+                // The host's `clear` between that read and this write removed the file (it removes the file before the
+                // copy): the copy must not bring a removed Mac back. Checked after the write, so every order ends empty.
+                if !FileManager.default.fileExists(atPath: url.path) { try? FileManager.default.removeItem(at: lastKnown) }
             }
             return WidgetRead(result: current)
         case .failure(let failure):
