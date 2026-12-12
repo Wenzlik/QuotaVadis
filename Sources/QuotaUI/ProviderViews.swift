@@ -547,14 +547,16 @@ public struct ProviderSection: View {
                 }
                 let shown = Set(([layout.main].compactMap { $0 } + layout.cards).filter { $0.limit.kind == .budget }.map(\.limit.sourceKey))
                 // Money already spent stays visible; an included plan is its window, never a second spend line.
-                ForEach(snapshot.credits.filter { $0.used > 0 && $0.role != .includedMirror && !shown.contains($0.id) }) {
-                    CreditsLine(credits: $0)
-                }
-                if layout.more > 0 || isExpanded || showDetails != nil {
+                let spend = snapshot.credits.filter { $0.used > 0 && $0.role != .includedMirror && !shown.contains($0.id) }
+                // A budget waiting behind "+N more" already shows as its spend line: not counted twice.
+                let budgets = Set(entries.filter { $0.limit.kind == .budget }.map(\.limit.sourceKey))
+                let more = max(0, layout.more - spend.filter { budgets.contains($0.id) }.count)
+                ForEach(spend) { CreditsLine(credits: $0) }
+                if more > 0 || isExpanded || showDetails != nil {
                     HStack {
-                        if layout.more > 0 || isExpanded {
-                            Button(isExpanded ? "Show fewer" : "+\(layout.more) more", action: toggle)
-                                .accessibilityLabel(isExpanded ? "Show fewer limits" : "Show \(layout.more) more limits")
+                        if more > 0 || isExpanded {
+                            Button(isExpanded ? "Show fewer" : "+\(more) more", action: toggle)
+                                .accessibilityLabel(isExpanded ? "Show fewer limits" : "Show \(more) more limits")
                         }
                         Spacer(minLength: 8)
                         if let showDetails {
