@@ -2,12 +2,19 @@ import SwiftUI
 import QuotaCore
 import QuotaUI
 
+/// Everything about one provider on the selected Mac (§3.4): every limit with its reset, pace and estimate, credits,
+/// costs with their provenance, and read-only account details. Actions happen on the Mac; this says where.
 struct ProviderDetailView: View {
     let snapshot: UsageSnapshot
+    let status: ProviderSyncStatus
     let cost: CostReport?
     let deviceName: String
-    var forecast: ((UsageWindow, Date) -> UsageForecast?)?
-    var primaryWindowID: String?
+    /// This instance's limits at `now`.
+    let entries: [DisplayFrame.Entry]
+    let now: Date
+    @Binding var pick: String?
+    /// The limit whose estimate explanation is open as a sheet.
+    @State private var explained: LimitID?
 
     var body: some View {
         ScrollView {
@@ -15,12 +22,16 @@ struct ProviderDetailView: View {
                 header
 
                 section("Limits", systemImage: "gauge.with.dots.needle.50percent") {
-                    // The overview's big bar and cards with pace and forecast, then every other window.
-                    let layout = LimitOverview.layout(snapshot, primaryWindowID: primaryWindowID, forecast: forecast)
-                    LimitOverview(main: layout.main, cards: layout.cards, forecast: forecast)
-                    ForEach(snapshot.windows.filter { w in w.id != layout.main?.id && !layout.cards.contains { $0.id == w.id } }) { window in
-                        UsageBar(window: window, compact: true, forecast: { forecast?(window, $0) })
+                    // The main bar first, then every other limit, minor breakdowns included.
+                    let layout = LimitSelection.layout(snapshot, entries: entries, pick: pick, expanded: true)
+                    if let notice = ProviderSection.unavailablePickNotice(snapshot, layout: layout) {
+                        Text(notice).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
+                    if let main = layout.main { limit(main, style: .main) }
+                    if !layout.cards.isEmpty {
+                        SecondaryGrid { ForEach(layout.cards) { limit($0, style: .card) } }
+                    }
+                    if entries.isEmpty { Text("No limits reported").font(.footnote).foregroundStyle(.secondary) }
                 }
 
                 if !snapshot.credits.isEmpty || snapshot.resetCreditsAvailable != nil {
@@ -52,7 +63,15 @@ struct ProviderDetailView: View {
                     if let org = snapshot.organization { DetailLine(title: "Organization", value: org) }
                     if let account = snapshot.account { DetailLine(title: "Account", value: account) }
                     DetailLine(title: "Read on", value: deviceName)
-                    DetailLine(title: "Updated", value: snapshot.fetchedAt.formatted(.relative(presentation: .named)))
+                    DetailLine(title: "Measured", value: snapshot.fetchedAt.formatted(.relative(presentation: .named)))
+                    if status.freshness(now: now) != .fresh {
+                        MeasurementStatusView(status: status)
+                    }
+                    if let failure = status.errorCode {
+                        // Sign-in and permissions live on the Mac that reads the provider.
+                        Text("On \(deviceName): \(failure.nextStep)").font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     HStack(spacing: 12) {
                         Link(destination: snapshot.provider.dashboardURL) {
                             Label("Open provider website", systemImage: "arrow.up.right.square")
@@ -71,6 +90,28 @@ struct ProviderDetailView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle(snapshot.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: Binding(get: { explained != nil }, set: { if !$0 { explained = nil } })) {
+            if let entry = entries.first(where: { $0.id == explained }) {
+                let makeMain: (() -> Void)? = entry.limit.sourceKey == pick ? nil : {
+                    pick = entry.limit.sourceKey
+                    explained = nil
+                }
+                NavigationStack {
+                    EstimateDetail(entry: entry, makeMain: makeMain)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { explained = nil } } }
+                }
+                .presentationDetents([.medium, .large])
+            }
+        }
+    }
+
+    private func limit(_ entry: DisplayFrame.Entry, style: LimitCard.Style) -> some View {
+        LimitCard(entry: entry, style: style, explain: { explained = entry.id })
+            .contextMenu {
+                if entry.limit.sourceKey != pick { Button("Make main bar") { pick = entry.limit.sourceKey } }
+                Button("Explain estimate") { explained = entry.id }
+            }
     }
 
     private var planSubtitle: String? {
@@ -103,6 +144,7 @@ struct ProviderDetailView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .accentCard(snapshot.provider.accent, cornerRadius: 16)
+        // Untinted: warning text keeps the surface `WarningPalette` is checked on (§3.7).
+        .themedCard(snapshot.provider.accent, cornerRadius: 16, tinted: false)
     }
 }

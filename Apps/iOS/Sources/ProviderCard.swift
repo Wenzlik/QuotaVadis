@@ -2,62 +2,42 @@ import SwiftUI
 import QuotaCore
 import QuotaUI
 
-/// Overview card: brand mark, accent chrome, shared usage bars, spend lines — same language as the Mac panel.
+/// One provider on the Limits tab, the Mac panel's `ProviderSection` (§3.4): the chosen limit as the main bar, the
+/// others as two-up cards with reset, pace and estimate, "+N more", paid spend, the Main menu and the detail chevron.
+/// Drawn from the frame's entries only; an info button or VoiceOver action opens the estimate as a sheet.
 struct ProviderCard: View {
     let snapshot: UsageSnapshot
+    /// The health the Mac reported with this reading.
     let status: ProviderSyncStatus
-    /// Forecast for a window at a moment, from the phone's history of this Mac's measurements.
-    var forecast: ((UsageWindow, Date) -> UsageForecast?)?
-    /// The window the user picked for the big bar; nil or no longer reported = the session.
-    var primaryWindowID: String?
-    /// Off where tapping selects in place instead of pushing (two panes).
-    var showsChevron = true
+    /// This instance's limits at `now`, in provider order.
+    let entries: [DisplayFrame.Entry]
+    /// The saved main pick on this Mac; it may name a limit this reading lacks.
+    @Binding var pick: String?
+    @Binding var detail: LimitID?
+    let isExpanded: Bool
+    let now: Date
+    let showsAge: Bool
+    /// The provider shown in the detail pane beside the list.
+    let isSelected: Bool
+    let showDetails: (String?) -> Void
+    let toggle: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                ProviderMark(provider: snapshot.provider, size: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(snapshot.displayTitle).font(.headline)
-                    if let subtitle = snapshot.subtitle {
-                        Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    } else if let plan = snapshot.plan {
-                        Text(plan).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-                if let worst = snapshot.worstWindow {
-                    // Same rule as the bars: the forecast's risk, the usage level without one. Text colour only.
-                    Text("\(Int(worst.usedPercent.rounded()))%")
-                        .font(.title2.weight(.semibold).monospacedDigit())
-                        .riskTextStyle(UsageForecast.Risk(usedPercent: worst.usedPercent, forecast: forecast?(worst, .now)))
-                        .accessibilityLabel("\(Int(worst.usedPercent.rounded())) percent used")
-                }
-                if showsChevron {
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+        ProviderSection(provider: snapshot.provider, title: snapshot.displayTitle, state: .fresh(snapshot), entries: entries,
+                        pick: $pick, detail: $detail, isExpanded: isExpanded, now: now, showsAge: showsAge,
+                        syncStatus: status, showDetails: showDetails, toggle: toggle)
+            .padding(16)
+            // Untinted, as on the Mac: warning text keeps the surface `WarningPalette` is checked on (§3.7).
+            .themedCard(snapshot.provider.accent, cornerRadius: 22, tinted: false)
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(snapshot.provider.accent, lineWidth: 2)
+                        .allowsHitTesting(false)
                 }
             }
-
-            MeasurementStatusView(status: status)
-            if let error = status.errorCode {
-                Text(error.nextStep).font(.caption).foregroundStyle(.orange)
-            }
-            if let notice = snapshot.modelLimitNotice {
-                Label(notice, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.orange)
-            }
-
-            VStack(spacing: 8) {
-                // Claude-style, as in the Mac panel: the session (or the pick) as the big bar, the rest as cards.
-                LimitOverview(snapshot: snapshot, primaryWindowID: primaryWindowID, forecast: forecast)
-                ForEach(snapshot.credits.filter { $0.used > 0 }) { credit in
-                    CreditsLine(credits: credit)
-                }
-            }
-        }
-        .padding(16)
-        .themedCard(snapshot.provider.accent, cornerRadius: 22)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(snapshot.displayTitle)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

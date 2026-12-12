@@ -12,11 +12,18 @@ final class DeviceStore {
     static let shared = DeviceStore()
     enum RefreshResult { case newData, noData, failed }
     private var refreshTask: Task<RefreshResult, Never>?
-    var devices: [DevicePayload] = []
+    /// The last good devices and how the latest iCloud read went: a failed read keeps them, a confirmed empty one
+    /// clears them (`CompanionRead`).
+    private(set) var read = CompanionRead()
+    var devices: [DevicePayload] { read.devices }
     var status: CloudSync.Status = .unknown
     var lastRefresh: Date?
-    var lastError: String?
+    /// Beside data that did arrive: a Mac record that could not be read, or the widget file that could not be written.
+    var note: String?
+    /// What the screen says after a refresh: the failure, else the note.
+    var lastError: String? { read.failure ?? note }
     var isRefreshing = false
+    /// Cards showing every limit ("+N more" opened), by `MainBarPicks` key. Not saved: a view of the list.
     var expanded: Set<String> = []
     /// Samples of what the Macs measured, recorded here as payloads arrive (foreground, push, background refresh).
     /// The Mac's own history is not synced; see `recordHistory`. With revised acceptance (`HistoryFeature`, a local
@@ -26,9 +33,14 @@ final class DeviceStore {
     private let historyWriter = UsageHistoryWriter()
     private let historyStore = HistoryStore()
     @ObservationIgnored private var historyRevision = 0
-    /// Big-bar pick per provider instance, same key and format as the Mac app (its own defaults, not synced).
-    var primaryWindowIDs: [String: String] {
-        didSet { UserDefaults.standard.set(primaryWindowIDs, forKey: "primaryWindowIDs") }
+    /// Main bar pick per Mac and provider instance, local to this phone (§5.3). The pre-0.7 `primaryWindowIDs` stay
+    /// untouched as the fallback.
+    private(set) var picks: MainBarPicks {
+        didSet { if picks != oldValue { UserDefaults.standard.set(picks.scoped, forKey: MainBarPicks.storageKey) } }
+    }
+    /// The Mac whose readings the alert engine last evaluated; another Mac is seeded first, not announced.
+    @ObservationIgnored private var alertedDeviceID: String? {
+        didSet { UserDefaults.standard.set(alertedDeviceID, forKey: "alertedDeviceID") }
     }
 
     // Notifications, evaluated locally whenever new numbers arrive (foreground or silent push).
@@ -43,9 +55,15 @@ final class DeviceStore {
     var notifyExtraUsage: Bool { didSet { UserDefaults.standard.set(notifyExtraUsage, forKey: "notifyExtraUsage"); alerts.notifyExtraUsage = notifyExtraUsage } }
     private var alerts: QuotaAlertEngine
 
-    /// Remembered device choice; falls back to the most recently updated Mac.
+    /// Remembered device choice; without one the most recently updated Mac. Switching hands the new Mac to the widgets
+    /// in the same step (§3.4); its alerts are seeded on the next evaluation.
     var selectedDeviceID: String? {
-        didSet { UserDefaults.standard.set(selectedDeviceID, forKey: "selectedDeviceID"); updateWidgets() }
+        didSet {
+            guard selectedDeviceID != oldValue else { return }
+            UserDefaults.standard.set(selectedDeviceID, forKey: "selectedDeviceID")
+            if let device = selectedDevice { picks.migrate(device) }
+            updateWidgets()
+        }
     }
 
     /// Same samples as the Mac app's Settings button.
@@ -72,11 +90,17 @@ final class DeviceStore {
         }
     }
 
+    /// Only for the Mac the user chose (or the newest, without a choice): never for one shown in place of a missing
+    /// choice. A Mac evaluated for the first time is seeded silently.
     private func evaluateAlerts() async {
-        guard notificationsEnabled, let device = selectedDevice else { return }
+        guard notificationsEnabled, let device = selection.confirmed else { return }
         var titles: [String: String] = [:]
         for s in device.snapshots { titles[s.instanceID] = s.displayTitle }
-        let due = alerts.evaluate(snapshots: device.alertableSnapshots, titles: titles)
+        var due = alerts.evaluate(snapshots: device.alertableSnapshots, titles: titles)
+        if CompanionSelection.seedsAlerts(lastAlertedDeviceID: alertedDeviceID, device: device) {
+            due = []
+            alertedDeviceID = device.deviceID
+        }
         UserDefaults.standard.set(alerts.warned.sorted(), forKey: "warnedKeys")
         UserDefaults.standard.set(alerts.creditBaseline, forKey: "creditBaseline")
         let center = UNUserNotificationCenter.current()
@@ -90,9 +114,12 @@ final class DeviceStore {
         }
     }
 
+    /// The widgets follow the confirmed Mac. A confirmed empty read clears them; a failed read or a missing choice
+    /// leaves the last handoff, which ages to stale on its own rather than showing another Mac.
     private func updateWidgets() {
-        if let device = selectedDevice { SharedStore.write(device) }
-        else { SharedStore.clear() }
+        if let device = selection.confirmed { SharedStore.write(device) }
+        else if read.outcome == .confirmedEmpty { SharedStore.clear() }
+        else { return }
         WidgetCenter.shared.reloadAllTimelines()
     }
 
@@ -113,7 +140,8 @@ final class DeviceStore {
         selectedDeviceID = UserDefaults.standard.string(forKey: "selectedDeviceID")
         // The old Observatory toggle becomes the theme picker's choice; the widgets get a copy in the App Group.
         SharedStore.appTheme = AppTheme.migrate(d)
-        primaryWindowIDs = d.dictionary(forKey: "primaryWindowIDs") as? [String: String] ?? [:]
+        picks = MainBarPicks(defaults: d)
+        alertedDeviceID = d.string(forKey: "alertedDeviceID")
         if revisedHistory {
             let loaded = HistoryStore.load()
             history = loaded.file.history
@@ -124,13 +152,14 @@ final class DeviceStore {
         // Last known payloads so the app opens with content offline.
         if let data = try? Data(contentsOf: Self.cacheURL),
            let cached = try? JSONDecoder.iso.decode([DevicePayload].self, from: data) {
-            devices = cached
+            read = CompanionRead(cached: cached)
         }
     }
 
-    var selectedDevice: DevicePayload? {
-        devices.first { $0.deviceID == selectedDeviceID } ?? devices.first
-    }
+    var selection: CompanionSelection { CompanionSelection(devices: devices, selectedID: selectedDeviceID) }
+
+    /// The Mac on screen: the chosen one, or the newest while there is no choice or the choice is missing.
+    var selectedDevice: DevicePayload? { selection.shown }
 
     func start() async {
         // After an app update the widget file is still there; let the new extension draw it before iCloud answers.
@@ -160,25 +189,26 @@ final class DeviceStore {
         do {
             status = try await withTimeout(seconds: 10) { await self.cloud.accountStatus() }
             guard status == .available else {
-                lastError = "iCloud is unavailable. Check your account and connection, then refresh."
+                read.fail("iCloud is unavailable. Check your account and connection, then refresh.")
                 return .failed
             }
             let fetched = try await withTimeout(seconds: 15) { try await self.cloud.fetchAll() }
-            let changed = devices != fetched
-            // A successful empty response clears the cache; a read failure keeps the last good devices.
-            let data = try JSONEncoder.iso.encode(fetched)
-            try data.write(to: Self.cacheURL, options: .atomic)
-            devices = fetched
+            let readWarning = await cloud.lastReadWarning
+            // A confirmed empty read clears the cache; a failed one (or one that decoded no record) keeps the last
+            // good devices and says so.
+            let changed = read.apply(fetched: fetched, warning: readWarning)
+            guard read.isConfirmed else { return .failed }
+            if changed { try JSONEncoder.iso.encode(fetched).write(to: Self.cacheURL, options: .atomic) }
+            if let device = selectedDevice { picks.migrate(device) }
             await recordHistory()
             updateWidgets()
             await evaluateAlerts()
             lastRefresh = .now
             // Data arrived; a widget-file problem or a skipped Mac record is shown as a note, not as a failed refresh.
-            let readWarning = await cloud.lastReadWarning
-            lastError = SharedStore.lastError.map { "Widgets could not be updated: \($0)" } ?? readWarning
+            note = SharedStore.lastError.map { "Widgets could not be updated: \($0)" } ?? readWarning
             return changed ? .newData : .noData
         } catch {
-            lastError = error.localizedDescription
+            read.fail(error.localizedDescription)
             return .failed
         }
     }
@@ -195,29 +225,34 @@ extension DeviceStore {
         else { try? await historyWriter.save(history, revision: historyRevision) }
     }
 
-    func forecast(_ window: UsageWindow, of snapshot: UsageSnapshot, in device: DevicePayload, now: Date) -> UsageForecast? {
-        history.forecast(for: window, snapshot: snapshot, in: device, now: now)
+    /// One Mac's limits at a viewing instant: the Mac's own estimate where its evidence matches, a local one
+    /// elsewhere (`AssessmentEngine.companion`). Pure, so a view may call it while rendering.
+    func frame(of device: DevicePayload, now: Date) -> AssessmentFrame {
+        AssessmentEngine.companion(device, now: now)
     }
 
-    /// The Mac's own evidence for a window when it matches this exact reading and is still current (phase B4); nil
-    /// means the phone's local estimate applies. Not drawn before phase D.
-    func evidence(_ window: UsageWindow, of snapshot: UsageSnapshot, in device: DevicePayload, now: Date) -> EvidenceEntry? {
-        device.evidence(for: window, in: snapshot, now: now)
+    /// The shown Mac's summary and badge at `now`; nil without a Mac.
+    func display(now: Date) -> DisplayFrame? {
+        selectedDevice.map { frame(of: $0, now: now).display(at: now) }
     }
 
-    /// The overview's "Most at risk" card and the Limits tab badge, for the selected Mac.
-    func riskSummary(now: Date = .now) -> RiskSummary? {
-        guard let device = selectedDevice else { return nil }
-        let items = device.snapshots.flatMap { snapshot in
-            RiskItem.items(for: snapshot, name: snapshot.displayTitle, now: now) { forecast($0, of: snapshot, in: device, now: now) }
-        }
-        return RiskSummary(items: items)
+    /// The saved main pick of an instance on a Mac, as saved: it may name a limit this reading lacks.
+    func pick(_ snapshot: UsageSnapshot, on device: DevicePayload) -> String? {
+        picks.pick(device: device.deviceID, instance: snapshot.instanceID)
     }
 
-    /// Picker binding: a pick the snapshot no longer reports reads as Default but stays saved for its return.
-    func primaryWindowBinding(_ snapshot: UsageSnapshot) -> Binding<String?> {
-        Binding(get: { snapshot.reportedWindowID(self.primaryWindowIDs[snapshot.instanceID]) },
-                set: { self.primaryWindowIDs[snapshot.instanceID] = $0 })
+    func pickBinding(_ snapshot: UsageSnapshot, on device: DevicePayload) -> Binding<String?> {
+        Binding(get: { self.pick(snapshot, on: device) },
+                set: { self.picks.set($0, device: device.deviceID, instance: snapshot.instanceID) })
+    }
+
+    /// For a Picker: the pick while one of `entries` is it, Automatic otherwise (a Picker with no matching tag would
+    /// write its first tag back). A pick this reading lacks stays saved until the user picks again.
+    func reportedPickBinding(_ snapshot: UsageSnapshot, on device: DevicePayload, entries: [LimitAssessment]) -> Binding<String?> {
+        Binding(get: {
+            let pick = self.pick(snapshot, on: device)
+            return entries.contains { $0.sourceKey == pick } ? pick : nil
+        }, set: { self.picks.set($0, device: device.deviceID, instance: snapshot.instanceID) })
     }
 }
 
