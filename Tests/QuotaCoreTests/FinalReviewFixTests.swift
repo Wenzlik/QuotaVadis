@@ -119,4 +119,16 @@ struct FinalReviewFixTests {
         rollover.recordMeasurement(snap(41, at: 6 * 3_600 + 60, reset: reset.addingTimeInterval(18_000)), revised: true)
         #expect(rollover.unexplainedBreak(for: "claude/session") == nil)
     }
+
+    /// 10: a snooze survives switching to another Mac and back (each switch seeds), until it runs out.
+    @Test func snoozeSurvivesADeviceSwitch() {
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        _ = engine.evaluate(snapshots: [snap(50, at: 0)], now: at(0))
+        engine.snooze(key: "claude/session", now: at(0))
+        engine.seed(snapshots: [snap(20, at: 60)], now: at(60))           // Mac B
+        engine.seed(snapshots: [snap(50, at: 120)], now: at(120))         // back to Mac A
+        #expect(engine.evaluate(snapshots: [snap(85, at: 600)], now: at(600)).isEmpty)
+        engine.seed(snapshots: [snap(50, at: 3_700)], now: at(3_700))
+        #expect(engine.snoozed.isEmpty)
+    }
 }

@@ -74,9 +74,10 @@ public struct QuotaAlertEngine: Sendable {
     }
 
     /// Starts over from `snapshots` without raising anything: the state another source left (another Mac, an older
-    /// build) is dropped, so a limit it had warned about can never come back as a reset or a credit jump.
+    /// build) is dropped, so a limit it had warned about can never come back as a reset or a credit jump. The user's
+    /// own snoozes stay until they run out: switching Macs and back never unmutes a limit early.
     public mutating func seed(snapshots: [UsageSnapshot], frame: AssessmentFrame? = nil, now: Date = .now) {
-        warned = []; warnedCycles = [:]; snoozed = [:]; creditBaseline = [:]; creditFingerprints = [:]
+        warned = []; warnedCycles = [:]; snoozed = snoozed.filter { $0.value > now }; creditBaseline = [:]; creditFingerprints = [:]
         forecastHandled = [:]; measuredAt = [:]; growthCooldown = [:]; accounts = [:]
         let forecast = notifyForecast
         notifyForecast = true                       // mark what is already likely or reached as handled
