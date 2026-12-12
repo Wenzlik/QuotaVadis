@@ -220,10 +220,10 @@ public struct MenuBarContext: Sendable {
     public func reading(_ source: MenuBarSource) -> MenuBarReading? {
         switch source {
         case .worst:
-            return highest(applyingExclusions: true).map { MenuBarReading(entry: $0, basis: .highestUsage) }
+            return highest(forHighestUsage: true).map { MenuBarReading(entry: $0, basis: .highestUsage) }
         case .mostAtRisk:
             if let top = ranked.first, top.severity != .uncertain { return MenuBarReading(entry: top, basis: .mostAtRisk) }
-            return highest(applyingExclusions: false).map { MenuBarReading(entry: $0, basis: .highestReading) }
+            return highest(forHighestUsage: false).map { MenuBarReading(entry: $0, basis: .highestReading) }
         case .followMain(let id):
             guard let snapshot = snapshot(id), let key = LimitSelection.main(in: snapshot, pick: mainPicks[id]).sourceKey else { return nil }
             return fixed(id, key)
@@ -251,11 +251,13 @@ public struct MenuBarContext: Sendable {
             .map { MenuBarReading(entry: $0, basis: .selected) }
     }
 
-    /// The highest current window that counts for alerts; exclusions apply to Highest usage only (§3.3).
-    private func highest(applyingExclusions: Bool) -> DisplayFrame.Entry? {
+    /// The highest current reading that counts for alerts (§3.3). Highest usage takes windows only, after the user's
+    /// exclusions; Most at risk's fallback takes every limit its ranking has, capped budgets included (Decisions 3).
+    private func highest(forHighestUsage: Bool) -> DisplayFrame.Entry? {
         entries.filter { entry in
-            entry.severity != nil && entry.limit.kind == .window && !entry.limit.isBreakdown
-                && !(applyingExclusions && excluded.contains("\(entry.id.instanceID)/\(entry.limit.sourceKey)"))
+            entry.severity != nil && !entry.limit.isBreakdown
+                && (!forHighestUsage || entry.limit.kind == .window
+                    && !excluded.contains("\(entry.id.instanceID)/\(entry.limit.sourceKey)"))
         }.max { $0.limit.used < $1.limit.used }
     }
 

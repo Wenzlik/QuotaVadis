@@ -186,12 +186,23 @@ struct MenuBarSelectionTests {
         #expect(top.heading == "Most at risk")
         #expect(top.mark == .reached)
 
-        // Nothing has a prediction: the clearly named highest current reading, exclusions ignored.
+        // Nothing has a prediction: the clearly named highest current reading, exclusions ignored and capped budgets
+        // counted like in the ranking (Cursor on-demand 50% over Claude Session 40%).
         let unassessed = Self.context(Self.both, excluded: ["claude/five_hour"])
         let fallback = try #require(unassessed.reading(.mostAtRisk))
         #expect(fallback.basis == .highestReading)
         #expect(fallback.heading == "Highest reading")
-        #expect(fallback.entry.limit.title == "Claude · Session")
+        #expect(fallback.entry.limit.title == "Cursor · On-demand")
+        var claudeFirst = Self.claude
+        claudeFirst.windows[0].usedPercent = 60
+        let windowFirst = Self.context([(claudeFirst, "Claude", 1_800), (Self.cursor, "Cursor", 1_800)])
+        #expect(windowFirst.reading(.mostAtRisk)?.entry.limit.title == "Claude · Session")
+        // A budget alone is a reading, not a dash; Highest usage still takes windows only.
+        var budgetOnly = Self.cursor
+        budgetOnly.windows = []
+        let onlyBudget = Self.context([(budgetOnly, "Cursor", 1_800)])
+        #expect(onlyBudget.reading(.mostAtRisk)?.entry.limit.title == "Cursor · On-demand")
+        #expect(onlyBudget.reading(.worst) == nil)
     }
 
     // MARK: Follow main and fixed choices
