@@ -49,7 +49,8 @@ public struct CostSection: View {
                 VStack(alignment: .leading, spacing: 2) {
                     if style != .glance {
                         // Local logs cannot be split per account: say whose total this is and whose calendar days (§3.2).
-                        Text("Provider total on this Mac · days in \(report.timeZoneID ?? TimeZone.current.identifier)")
+                        // The phone shows a report synced from a Mac, so "this Mac" is said only on the Mac.
+                        Text("Provider total \(style == .dashboard ? "on this Mac" : "from your Mac") · days in \(report.timeZoneID ?? TimeZone.current.identifier)")
                         Text(report.source)
                     }
                     Text("Computed \(report.generatedAt.formatted(.relative(presentation: .named)))")
