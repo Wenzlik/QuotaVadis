@@ -233,3 +233,25 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     #expect(fresh["claude"]?.snapshot?.account == "new")
     #expect(await newFetches.values == ["fetch"])
 }
+
+/// Claude answers first and is stored; while the refresh still waits for a slow Codex, Claude's login changes.
+/// The old account's entry must not be returned (the Mac would otherwise record it into the new login's history).
+@Test func resultInvalidatedWhileWaitingForSiblingsIsDropped() async throws {
+    let slow = AsyncResult<Void>()
+    let claudeArrived = AsyncResult<Void>()
+    let service = UsageService(fetchers: [
+        FakeFetcher(provider: .claude) { measured(.claude, account: "old") },
+        FakeFetcher(provider: .codex) { try await slow.value(); return measured(.codex) },
+    ])
+    let refresh = Task {
+        await service.refresh(timeout: 5) { id, _ in if id == "claude" { claudeArrived.finish(.success(())) } }
+    }
+    try await withTimeout(seconds: 2) { try await claudeArrived.value() }
+    try await Task.sleep(for: .milliseconds(30))      // let the refresh store Claude's entry and wait for Codex
+    await service.setFetchers([FakeFetcher(provider: .claude) { measured(.claude, account: "new") },
+                               FakeFetcher(provider: .codex) { measured(.codex) }], invalidating: [.claude])
+    slow.finish(.success(()))
+    let result = await refresh.value
+    #expect(result["claude"] == nil)
+    #expect(result["codex"]?.snapshot != nil)
+}

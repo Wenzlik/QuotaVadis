@@ -113,6 +113,8 @@ public actor UsageService {
                 }
             }
             var result: [String: ProviderState] = [:]
+            // Login epoch each result entry was taken under, re-checked once every fetcher has answered.
+            var resultEpochs: [String: (provider: ProviderID, epoch: Int)] = [:]
             for await (fetcherID, provider, epoch, states) in group {
                 // The login changed while this fetch ran: its answer is about the previous account.
                 guard epoch == epochs[provider, default: 0] else { continue }
@@ -125,6 +127,7 @@ public actor UsageService {
                     await onResult(id, state)
                     guard epoch == epochs[provider, default: 0] else { invalidated = true; break }
                     result[id] = state
+                    resultEpochs[id] = (provider, epoch)
                     if case .fresh(let s) = state { freshOnes.append(s); last[id] = s }
                 }
                 if invalidated {
@@ -138,6 +141,9 @@ public actor UsageService {
                     }
                 }
             }
+            // A sign-in may have invalidated a provider while later fetchers were still awaited: an entry stored
+            // before that belongs to the previous account and must not be returned (its caches were already cleared).
+            result = result.filter { entry in resultEpochs[entry.key].map { epochs[$0.provider, default: 0] == $0.epoch } ?? true }
             // Automatic mode: an organization already served by a Claude Code login is not shown twice via the web.
             let covered = Set(result.filter { $0.key == "claude" || $0.key.hasPrefix("claude:") }.compactMap { $0.value.snapshot?.organization })
             for (key, state) in result where key.hasPrefix("claude-web:") {
