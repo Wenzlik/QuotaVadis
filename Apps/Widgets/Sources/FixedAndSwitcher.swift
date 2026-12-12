@@ -21,7 +21,7 @@ struct FixedProviderTimelineProvider: TimelineProvider {
 struct FixedProviderWidget {
     let provider: ProviderID
 
-    var kind: String { "cz.zmrhal.QuotaVadis.fixed.\(provider.rawValue)" }
+    var kind: String { QuotaWidgetKind.fixed(provider) }
 
     @MainActor var configuration: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: FixedProviderTimelineProvider(provider: provider)) { entry in
@@ -88,7 +88,7 @@ struct SwitcherTimelineProvider: TimelineProvider {
 
 struct SwitcherWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "cz.zmrhal.QuotaVadis.switcher", provider: SwitcherTimelineProvider()) { entry in
+        StaticConfiguration(kind: QuotaWidgetKind.switcher, provider: SwitcherTimelineProvider()) { entry in
             SwitcherWidgetView(entry: entry).widgetTheme(entry.payload)
         }
         .configurationDisplayName("Switcher")

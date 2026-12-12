@@ -10,7 +10,7 @@ import QuotaUI
 /// bars the app shows, the most severe account first.
 struct PaceWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "cz.zmrhal.QuotaVadis.pace", provider: OverviewTimelineProvider()) { entry in
+        StaticConfiguration(kind: QuotaWidgetKind.pace, provider: OverviewTimelineProvider()) { entry in
             PaceWidgetView(entry: entry).widgetTheme(entry.payload)
         }
         .configurationDisplayName("Quota pace")

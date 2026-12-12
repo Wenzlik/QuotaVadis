@@ -300,7 +300,7 @@ struct ToolTileView: View {
 /// Single tool: the main limit on small, with two siblings on medium, Lock Screen accessories.
 struct ProviderWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "cz.zmrhal.QuotaVadis.provider", intent: ProviderIntent.self, provider: ProviderTimelineProvider()) { entry in
+        AppIntentConfiguration(kind: QuotaWidgetKind.provider, intent: ProviderIntent.self, provider: ProviderTimelineProvider()) { entry in
             ProviderWidgetView(entry: entry).widgetTheme(entry.payload)
         }
         .configurationDisplayName("Tool usage")
@@ -431,7 +431,7 @@ struct ProviderWidgetView: View {
 /// app; large adds the warning line and the next limits.
 struct OverviewWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "cz.zmrhal.QuotaVadis.overview", provider: OverviewTimelineProvider()) { entry in
+        StaticConfiguration(kind: QuotaWidgetKind.overview, provider: OverviewTimelineProvider()) { entry in
             OverviewWidgetView(entry: entry).widgetTheme(entry.payload)
         }
         .configurationDisplayName("All tools")

@@ -421,4 +421,17 @@ struct HistoryReplayTests {
         #expect(WidgetContent.rows(payload, picks: [:], limit: 4, now: now).rows.count == 1)
         #expect(WidgetContent.entryDates(for: payload, now: now).count > 1)
     }
+
+    /// Widgets placed under 0.6.4 are found again after the update: every kind it registered is still registered,
+    /// spelled the same (WidgetKit matches an installed widget by kind alone).
+    @Test func installedWidgetKindsSurviveTheUpdate() {
+        let shipped064: [String] = [
+            "cz.zmrhal.QuotaVadis.switcher", "cz.zmrhal.QuotaVadis.overview", "cz.zmrhal.QuotaVadis.pace",
+            "cz.zmrhal.QuotaVadis.fixed.claude", "cz.zmrhal.QuotaVadis.fixed.codex", "cz.zmrhal.QuotaVadis.fixed.cursor",
+            "cz.zmrhal.QuotaVadis.fixed.antigravity", "cz.zmrhal.QuotaVadis.provider",
+        ]
+        let registered = QuotaWidgetKind.all
+        #expect(registered == shipped064)
+        #expect(Set(registered).count == registered.count)
+    }
 }

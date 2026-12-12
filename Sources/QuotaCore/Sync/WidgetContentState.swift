@@ -347,3 +347,19 @@ public enum WidgetRoute {
         }
     }
 }
+
+/// The kinds the widget extension registers. WidgetKit finds an installed widget by its kind alone, so a renamed or
+/// dropped kind leaves a tile placed under an older build blank after the update: these never change.
+public enum QuotaWidgetKind {
+    public static let switcher = "cz.zmrhal.QuotaVadis.switcher"
+    public static let overview = "cz.zmrhal.QuotaVadis.overview"
+    public static let pace = "cz.zmrhal.QuotaVadis.pace"
+    public static let provider = "cz.zmrhal.QuotaVadis.provider"
+    /// One fixed widget per tool, named by the provider's raw value.
+    public static func fixed(_ provider: ProviderID) -> String { "cz.zmrhal.QuotaVadis.fixed.\(provider.rawValue)" }
+
+    /// Every kind, in `QuotaWidgetBundle` order.
+    public static var all: [String] {
+        [switcher, overview, pace] + [ProviderID.claude, .codex, .cursor, .gemini].map(fixed) + [provider]
+    }
+}
