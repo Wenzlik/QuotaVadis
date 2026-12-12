@@ -45,6 +45,13 @@ public struct QuotaAlertEngine: Sendable {
         snoozed[key] = now.addingTimeInterval(interval)
     }
 
+    /// Starts over from `snapshots` without raising anything: the state another source left (another Mac, an older
+    /// build) is dropped, so a limit it had warned about can never come back as a reset or a credit jump.
+    public mutating func seed(snapshots: [UsageSnapshot], now: Date = .now) {
+        warned = []; snoozed = [:]; creditBaseline = [:]
+        _ = evaluate(snapshots: snapshots, now: now)
+    }
+
     /// `titles` maps instance id → display title ("Claude Code · GoodData").
     public mutating func evaluate(snapshots: [UsageSnapshot], titles: [String: String] = [:], now: Date = .now) -> [QuotaAlert] {
         var alerts: [QuotaAlert] = []

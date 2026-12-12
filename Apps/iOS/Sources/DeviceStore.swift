@@ -96,10 +96,12 @@ final class DeviceStore {
         guard notificationsEnabled, let device = selection.confirmed else { return }
         var titles: [String: String] = [:]
         for s in device.snapshots { titles[s.instanceID] = s.displayTitle }
-        var due = alerts.evaluate(snapshots: device.alertableSnapshots, titles: titles)
+        var due: [QuotaAlert] = []
         if CompanionSelection.seedsAlerts(lastAlertedDeviceID: alertedDeviceID, device: device) {
-            due = []
+            alerts.seed(snapshots: device.alertableSnapshots)
             alertedDeviceID = device.deviceID
+        } else {
+            due = alerts.evaluate(snapshots: device.alertableSnapshots, titles: titles)
         }
         UserDefaults.standard.set(alerts.warned.sorted(), forKey: "warnedKeys")
         UserDefaults.standard.set(alerts.creditBaseline, forKey: "creditBaseline")

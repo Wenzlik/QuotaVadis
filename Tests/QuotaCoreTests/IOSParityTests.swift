@@ -708,6 +708,19 @@ extension IOSParityTests {
         #expect(CompanionSelection.seedsAlerts(lastAlertedDeviceID: nil, device: work))
         #expect(CompanionSelection.seedsAlerts(lastAlertedDeviceID: "work", device: home))
         #expect(!CompanionSelection.seedsAlerts(lastAlertedDeviceID: "home", device: home))
+        // Seeding starts over: a session the first Mac warned about, absent from the next Mac's first reading,
+        // is no false reset when that Mac later reports it near empty; nor is its credit a jump.
+        func claude(session: Double?, extra: Double?) -> UsageSnapshot {
+            UsageSnapshot(provider: .claude, account: nil, plan: nil,
+                          windows: session.map { [UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: $0, resetsAt: nil)] } ?? [],
+                          credits: extra.map { [UsageCredits(id: "extra", title: "Extra usage", used: $0, limit: nil)] } ?? [])
+        }
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        _ = engine.evaluate(snapshots: [claude(session: 95, extra: 1)])
+        #expect(!engine.warned.isEmpty)
+        engine.seed(snapshots: [claude(session: nil, extra: 30)])
+        #expect(engine.warned.isEmpty)
+        #expect(engine.evaluate(snapshots: [claude(session: 5, extra: 30)]).isEmpty)
 
         // Each Mac's limits keep their own identity, so a summary jump or focus never lands on the other Mac.
         let ids = [work, home].flatMap { AssessmentEngine.companion($0, now: now).limits.map(\.id.deviceID) }
