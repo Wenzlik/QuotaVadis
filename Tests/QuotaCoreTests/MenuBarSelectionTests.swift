@@ -113,18 +113,23 @@ struct MenuBarSelectionTests {
     // MARK: Cap pins
 
     @Test func firstCreditPinBecomesTypedOnlyWhenUnambiguous() {
-        let snapshots = ["cursor": Self.cursor]
-        #expect(MenuBarSource.spend("cursor").concretized(snapshots) == .budget("cursor", creditID: "on-demand"))
+        var claude = Self.claude
+        claude.credits = [UsageCredits(id: "extra", title: "Extra usage", used: 10, limit: 50)]
+        #expect(MenuBarSource.spend("claude").concretized(["claude": claude]) == .budget("claude", creditID: "extra"))
         // Not read yet: kept as stored.
-        #expect(MenuBarSource.spend("cursor").concretized([:]) == .spend("cursor"))
+        #expect(MenuBarSource.spend("claude").concretized([:]) == .spend("claude"))
         // Two capped budgets: which one the old pin meant is a guess, so it stays.
-        var two = Self.cursor
+        var two = claude
         two.credits.append(UsageCredits(id: "team", title: "Team pool", used: 10, limit: 1_000))
-        #expect(MenuBarSource.spend("cursor").concretized(["cursor": two]) == .spend("cursor"))
+        #expect(MenuBarSource.spend("claude").concretized(["claude": two]) == .spend("claude"))
         // The first line is not a capped budget (a balance before the cap): no concrete match.
-        var balanceFirst = Self.cursor
+        var balanceFirst = claude
         balanceFirst.credits.insert(UsageCredits(id: "balance", title: "Balance", used: 5, limit: 20, role: .balance), at: 0)
-        #expect(MenuBarSource.spend("cursor").concretized(["cursor": balanceFirst]) == .spend("cursor"))
+        #expect(MenuBarSource.spend("claude").concretized(["claude": balanceFirst]) == .spend("claude"))
+        // Cursor lists its included mirror first only on some fetches: a reading without it is no proof, so the pin
+        // stays and still shows on-demand now, the plan number once the mirror is back.
+        let snapshots = ["cursor": Self.cursor]
+        #expect(MenuBarSource.spend("cursor").concretized(snapshots) == .spend("cursor"))
         // Other choices never change.
         #expect(MenuBarSource.provider("cursor", secondary: false).concretized(snapshots) == .provider("cursor", secondary: false))
         // A typed pin resolves to the same budget the old one showed.

@@ -58,8 +58,12 @@ public enum MenuBarSource: Hashable, Sendable {
 
     /// A legacy first-credit pin as a typed cap pin, only when the instance has exactly one capped budget and it is
     /// the line the pin showed. Anything else stays as stored (§5.3: never a silent change of a pinned source).
+    /// Cursor's first line is never settled: its included mirror ("Included usage", which the pin showed) is listed
+    /// only on fetches where its dollars agree with the percentage, so one reading without it proves nothing. Such a
+    /// pin stays `.spend` and `MenuBarContext.reading` resolves it per reading.
     public func concretized(_ snapshots: [String: UsageSnapshot]) -> MenuBarSource {
-        guard case .spend(let id) = self, let snapshot = snapshots[id], let first = snapshot.credits.first,
+        guard case .spend(let id) = self, let snapshot = snapshots[id], snapshot.provider != .cursor,
+              let first = snapshot.credits.first,
               LimitSelection.budgets(in: snapshot) == [LimitSelection.budgetKey(first.id)] else { return self }
         return .budget(id, creditID: first.id)
     }
