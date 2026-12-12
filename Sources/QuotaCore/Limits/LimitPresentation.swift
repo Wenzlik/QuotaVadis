@@ -338,7 +338,8 @@ public struct EstimateExplanation: Sendable, Hashable {
         if let b = evidence?.baselinePerHour { rows.append(Row(label: "Window average", value: rate(b))) }
         if let evidence, let r = evidence.recentPerHour {
             rows.append(Row(label: "Last \(P.span(evidence.recentSpan))", value: rate(r)))
-            rows.append(Row(label: "Readings in that span", value: "\(evidence.sampleCount)"))
+            // Today's forecast (switches off) counts no readings: no row rather than "0".
+            if evidence.sampleCount > 0 { rows.append(Row(label: "Readings in that span", value: "\(evidence.sampleCount)")) }
         }
         let early = now < reading.measuredAt
         let valid = early ? nil : evidence?.estimate.flatMap { now < $0.validUntil ? $0 : nil }

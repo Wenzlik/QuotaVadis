@@ -72,6 +72,19 @@ struct PanelFrameTests {
         #expect(frame.display(at: Self.now).headline == .watch)
     }
 
+    /// Today's last-hour forecast is shown as the last hour's rate, never as the average of the whole window (§4.3).
+    @Test func legacyRecentRateIsNotTheWindowAverage() throws {
+        let frame = Self.frame(Self.claude, name: "Claude Code") { window in
+            UsageForecast(projectedPercent: 60, runsOutAt: nil, resetsAt: window.resetsAt!, ratePerHour: 6, basis: .recent, risk: .safe)
+        }
+        let weekly = try #require(Self.entries(frame).last)
+        let evidence = try #require(weekly.limit.evidence)
+        #expect(evidence.recentPerHour == 6)
+        #expect(evidence.baselinePerHour != 6)
+        let p = LimitPresentation(weekly, now: Self.now, calendar: Self.calendar, locale: Self.locale)
+        #expect(p.estimate?.detail?.hasPrefix("Blended") == true)
+    }
+
     /// A failed read keeps its cached values muted and dated, with the estimate paused.
     @Test func legacyFailedReadIsDated() throws {
         let frame = Self.frame(Self.claude, name: "Claude Code", failed: true) { _ in nil }

@@ -107,7 +107,7 @@ public enum AssessmentEngine {
                               forecast: (MeasurementInput, UsageWindow) -> UsageForecast?) -> AssessmentFrame {
         assess(inputs, unread: unread, deviceID: deviceID, previous: [:], policy: .current, calendar: calendar) { measurement, _, rate in
             guard let window = measurement.window, let f = forecast(measurement.input, window) else { return nil }
-            return Evidence(legacy: f, staleAt: rate.staleAt)
+            return Evidence(legacy: f, rate: rate)
         }
     }
 
@@ -199,14 +199,19 @@ public enum AssessmentEngine {
 }
 
 extension Evidence {
-    /// Today's forecast in the new shape: its projection and rate as the window average, valid until the measurement's
-    /// stale deadline or the reset. A window-average forecast is moderate, a last-hour one low confidence (it has no
-    /// sample count or span to show). `jumpCapsSeverity` keeps it from ever confirming a warning.
-    init(legacy f: UsageForecast, staleAt: Date?) {
-        self.init(baselinePerHour: f.ratePerHour, recentPerHour: nil, recentSpan: 0, sampleCount: 0, recentWeight: 0,
-                  confidence: f.basis == .windowAverage ? .moderate : .low, reason: nil, risingIntervals: 0,
+    /// Today's forecast in the new shape, valid until the measurement's stale deadline or the reset. A window-average
+    /// forecast is that average, moderate confidence. A last-hour one is the recent rate, weighted as a blend (today's
+    /// forecaster uses the trailing hour while it rises, else the average), low confidence, with the window average from
+    /// the measured start beside it; it has no sample count to show. `jumpCapsSeverity` keeps it from ever confirming.
+    init(legacy f: UsageForecast, rate: RateInput) {
+        let recent = f.basis == .recent
+        let hours = rate.start.map { rate.measuredAt.timeIntervalSince($0) / 3_600 } ?? 0
+        let average = rate.origin != .unknown && hours > 0 ? rate.used / hours : nil
+        self.init(baselinePerHour: recent ? average : f.ratePerHour, recentPerHour: recent ? f.ratePerHour : nil,
+                  recentSpan: recent ? 3_600 : 0, sampleCount: 0, recentWeight: recent ? 1 : 0,
+                  confidence: recent ? .low : .moderate, reason: nil, risingIntervals: 0,
                   estimate: Projection(projectedPercent: f.projectedPercent, crossing: f.runsOutAt,
-                                       validUntil: min(staleAt ?? f.resetsAt, f.resetsAt)),
+                                       validUntil: min(rate.staleAt ?? f.resetsAt, f.resetsAt)),
                   scenario: nil, baselineCrossing: nil, jumpCapsSeverity: true)
     }
 }
