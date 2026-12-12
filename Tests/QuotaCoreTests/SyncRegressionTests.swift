@@ -296,6 +296,73 @@ private enum EvidenceFixture {
     #expect(!text.contains("\"samples\"") && !text.contains("\"percent\":"))
 }
 
+/// What a 0.6.4 reader (iPhone or widget) decodes: its synthesized shapes, with its strict enums. Unknown keys are
+/// ignored, an unknown enum raw value would fail the whole record.
+private struct Payload064: Decodable {
+    enum Provider: String, Decodable { case claude, codex, cursor, gemini = "antigravity" }
+    enum Kind: String, Decodable { case session, weekly, monthly, model, credits }
+    enum Code: String, Decodable { case loginRequired, keychainDenied, rateLimited, offline, invalidResponse, unavailable }
+    struct Window: Decodable { var id: String; var kind: Kind; var title: String; var usedPercent: Double; var resetsAt: Date?; var prominent: Bool }
+    struct Credits: Decodable {
+        var id: String; var title: String; var used: Double; var limit: Double?; var currency: String; var resetsAt: Date?
+        var approxUSDPerCredit: Double?
+    }
+    struct Snapshot: Decodable { var provider: Provider; var instanceID: String?; var windows: [Window]?; var credits: [Credits]?; var fetchedAt: Date? }
+    struct Status: Decodable {
+        var instanceID: String; var provider: Provider; var lastAttemptAt: Date?; var lastSuccessAt: Date?; var errorCode: Code?
+        var refreshInterval: TimeInterval?
+    }
+    var schemaVersion: Int
+    var deviceID: String
+    var snapshots: [Snapshot]
+    var providerStatuses: [Status]?
+    var updatedAt: Date
+}
+
+/// Golden new → old: a 0.7 Mac's payload with every new optional field and its evidence on (the E1 default) still
+/// decodes whole in the 0.6.4 shapes, so an older iPhone or widget keeps its legacy behaviour; new → new round-trips.
+@Test func goldenNewPayloadDecodesInThe064Shapes() throws {
+    let t = AssessmentFixtures.grokMeasured
+    let cursor = UsageSnapshot(provider: .cursor, account: "a", plan: "Pro", windows: [
+        UsageWindow(id: "grok-bot", kind: .weekly, title: "Grok Bot", usedPercent: 31, resetsAt: AssessmentFixtures.grokReset,
+                    windowSeconds: 604_800, role: .serviceLimit, durationOrigin: .reported),
+        UsageWindow(id: "total", kind: .monthly, title: "Included total", usedPercent: 40, resetsAt: t.addingTimeInterval(9 * 86_400),
+                    durationOrigin: .calendarEstimate),
+    ], credits: [
+        UsageCredits(id: "total", title: "Included usage", used: 8, limit: 20, resetsAt: t.addingTimeInterval(9 * 86_400), role: .includedMirror),
+        UsageCredits(id: "od", title: "On-demand", used: 4, limit: 20, resetsAt: t.addingTimeInterval(9 * 86_400), role: .cappedBudget,
+                     minorUnit: 0.01),
+    ], fetchedAt: t, deviceName: "Mac")
+    let statuses = [
+        ProviderSyncStatus(instanceID: "cursor", provider: .cursor, state: .fresh(cursor), lastAttemptAt: t, refreshInterval: 300),
+        ProviderSyncStatus(instanceID: "claude", provider: .claude, state: .failed(.signInRequired("Sign in"), last: nil), lastAttemptAt: t),
+    ]
+    var payload = DevicePayload(deviceID: "mac", deviceName: "Mac", snapshots: [cursor], costs: [], providerStatuses: statuses,
+                                updatedAt: t.addingTimeInterval(5))
+    let frame = AssessmentEngine.ingest([MeasurementInput(snapshot: cursor, name: "Cursor", failed: false, staleAt: t.addingTimeInterval(900))],
+                                        deviceID: "mac", history: UsageHistory(), previous: [:], calendar: AssessmentFixtures.calendar)
+    payload.limitEvidence = EvidenceEnvelope.publishable(frame: frame, for: payload, shareEvidence: true, syncEnabled: true)
+    #expect(payload.limitEvidence?.entries.isEmpty == false)
+    let data = try payload.encoded()
+
+    let old = try DevicePayload.decoder.decode(Payload064.self, from: data)
+    #expect(old.schemaVersion == 1 && old.deviceID == "mac")
+    #expect(old.snapshots.count == 1)
+    let windows: [String] = (old.snapshots.first?.windows ?? []).map { $0.id }
+    #expect(windows == ["grok-bot", "total"] as [String])
+    let credits: [String] = (old.snapshots.first?.credits ?? []).map { $0.id }
+    #expect(credits == ["total", "od"] as [String])
+    let codes: [String?] = (old.providerStatuses ?? []).map { $0.errorCode?.rawValue }
+    #expect(codes == [nil, "loginRequired"] as [String?])
+
+    let new = try DevicePayload.decode(data)
+    #expect(new.snapshots == payload.snapshots)
+    #expect(new.providerStatuses == payload.providerStatuses)
+    let sources: [String] = (new.limitEvidence?.entries ?? []).map { $0.sourceID }
+    let published: [String] = (payload.limitEvidence?.entries ?? []).map { $0.sourceID }
+    #expect(sources == published)
+}
+
 /// A malformed entry is dropped alone, wherever it sits; a malformed section is dropped without losing the payload.
 @Test func malformedOptionalEvidenceStaysLocal() throws {
     let oneBad = try EvidenceFixture.edited { json in
