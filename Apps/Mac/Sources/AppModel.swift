@@ -712,10 +712,11 @@ final class AppModel {
             if refreshAgain { refreshAgain = false; Task { await ProviderInteractionContext.$userInitiated.withValue(false) { await refresh() } } }
         }
         for instance in visibleInstances { lastAttempts[instance.id] = .now }
-        // The delay expected to follow this refresh, decided once: every measurement it brings freezes this interval
-        // the first time it is seen, so all writes agree on one deadline per fetchedAt. (The timer is still armed
-        // from a fresh decision at the end, exactly as before.)
-        let upcomingDelay = upcomingRefreshDecision().delay
+        // The delay that follows this refresh, decided once: every measurement it brings freezes this interval the
+        // first time it is seen, and the adaptive timer at the end is armed with the same decision. A deadline is
+        // at least 2 × delay + 1 min after the measurement, so it cannot pass before the next scheduled read.
+        let upcoming = upcomingRefreshDecision()
+        let upcomingDelay = upcoming.delay
         let result = await service.refresh(enabled: enabledProviders) { [weak self] id, state in
             await self?.received(id: id, state: state, upcomingDelay: upcomingDelay)
         }
@@ -753,7 +754,13 @@ final class AppModel {
         lastRefresh = .now
         notifyIfNeeded()
         schedulePublish()
-        if isAdaptiveRefresh { scheduleRefresh() }
+        // Never later than the delay frozen above: the timer uses that decision, or a fresh one only when it is
+        // sooner (the panel was opened meanwhile). If the cadence mode was switched meanwhile, the setting's
+        // didSet has already armed the timer.
+        if isAdaptiveRefresh, upcoming.reason != nil {
+            let fresh = upcomingRefreshDecision()
+            scheduleRefresh(decision: fresh.delay < upcoming.delay ? fresh : upcoming)
+        }
         if lastCostRefresh.map({ !Calendar.current.isDateInToday($0) || Date.now.timeIntervalSince($0) > costInterval }) ?? true {
             Task { await refreshCosts() }
         }
@@ -1061,10 +1068,11 @@ final class AppModel {
     }
 
     /// Fixed cadence: repeating timer. Adaptive: one-shot timer re-armed after every tick with the policy's delay.
-    private func scheduleRefresh() {
+    /// `decision`: an adaptive decision already taken (and frozen into measurements) by `refresh()`; nil = decide now.
+    private func scheduleRefresh(decision: (delay: TimeInterval, reason: AdaptiveRefreshPolicy.Reason?)? = nil) {
         timer?.invalidate()
         if isAdaptiveRefresh {
-            let (delay, reason) = upcomingRefreshDecision()
+            let (delay, reason) = decision ?? upcomingRefreshDecision()
             adaptiveReason = reason
             scheduledRefreshDelay = delay
             nextRefreshAt = .now.addingTimeInterval(delay)
