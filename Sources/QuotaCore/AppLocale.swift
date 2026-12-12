@@ -19,7 +19,10 @@ public enum AppLocale {
             .compactMap { Locale.Language(identifier: $0).languageCode?.identifier }
             .first { uiLanguages.contains($0) } ?? "en"
         var components = Locale.Components(locale: system)
-        components.languageComponents = Locale.Language.Components(identifier: language)
+        // The region is named in the language too: a bare "en" lets newer Foundation take the language's default
+        // region (US: "Wednesday 1:32 PM") over the system's.
+        components.languageComponents = Locale.Language.Components(languageCode: Locale.LanguageCode(language), script: nil,
+                                                                   region: system.region)
         return Locale(components: components)
     }
 }
