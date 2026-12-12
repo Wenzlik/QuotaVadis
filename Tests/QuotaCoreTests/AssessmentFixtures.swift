@@ -48,7 +48,7 @@ enum AssessmentFixtures {
     // MARK: Cursor · Grok Bot — Sat 06:23, 31% used, resets Wed 22:57 (7-day window, 112h34 left)
 
     static let grokReset = date(2026, 12, 16, 22, 57)
-    static let grokMeasured = date(2026, 12, 12, 6, 23)
+    static let grokMeasured = AssessmentFixtures.date(2026, 12, 12, 6, 23)
     static func grokWindow(used: Double = 31) -> UsageWindow {
         UsageWindow(id: "grok-bot", kind: .weekly, title: "Grok Bot", usedPercent: used, resetsAt: grokReset, windowSeconds: 604_800)
     }
@@ -66,14 +66,14 @@ enum AssessmentFixtures {
 
     // MARK: Claude Code · Session — 01:03, 97% used, resets 01:39 (5-hour window, 36 min left)
 
-    static let sessionReset = date(2026, 12, 13, 1, 39)
-    static let sessionMeasured = date(2026, 12, 13, 1, 3)
+    static let sessionReset = AssessmentFixtures.date(2026, 12, 13, 1, 39)
+    static let sessionMeasured = AssessmentFixtures.date(2026, 12, 13, 1, 3)
     /// 11.7% at 00:03 → 97% at 01:03; the 00:58 reading is about 89.89%.
     static let sessionRise = Timeline(
         window: UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 97, resetsAt: sessionReset, windowSeconds: 18_000),
         measuredAt: sessionMeasured,
         samples: linear(endingAt: sessionMeasured, from: 11.7, to: 97))
-    static let sessionEarlier = date(2026, 12, 13, 0, 58)
+    static let sessionEarlier = AssessmentFixtures.date(2026, 12, 13, 0, 58)
 
     /// §4.6 outcomes of the proposed policy. Rates in points per hour, times as instants.
     enum Intended {
@@ -85,7 +85,7 @@ enum AssessmentFixtures {
             static let recentPerHour = 5.9654
             static let blendedPerHour = 3.803
             static let blendedAtReset = 97.19       // central estimate
-            static let recentScenarioFull = date(2026, 12, 12, 17, 57)   // "if the last 60 min continue"
+            static let recentScenarioFull = AssessmentFixtures.date(2026, 12, 12, 17, 57)   // "if the last 60 min continue"
             /// Low confidence: divergent recent rate on a long horizon. Score 0, no red, no alert.
             static let severity = "uncertain"
         }
@@ -95,7 +95,7 @@ enum AssessmentFixtures {
             static let baselinePerHour = 22.045
             static let baselineAtReset = 110.23
             static let blendedPerHour = 60.0
-            static let likelyFull = date(2026, 12, 13, 1, 6)            // 33 min before reset
+            static let likelyFull = AssessmentFixtures.date(2026, 12, 13, 1, 6)            // 33 min before reset
             /// Strong evidence, confirmed by the qualifying 00:58 reading. A fresh-only replay from 01:03 is Watch first.
             static let severity = "likely"
             static let freshOnlySeverity = "watch"
