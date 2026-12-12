@@ -11,25 +11,35 @@ public enum LimitSelection {
         public var unavailablePick: String?
     }
 
-    /// The pick while reported; otherwise Automatic: the session, then the first overview window, then the first
-    /// capped budget when there are no windows.
-    public static func main(in snapshot: UsageSnapshot, pick: String?) -> Main {
-        if let pick, snapshot.windows.contains(where: { $0.id == pick }) { return Main(sourceKey: pick, unavailablePick: nil) }
-        let automatic = snapshot.windows.first { $0.kind == .session }?.id ?? snapshot.overviewWindows.first?.id
-            ?? snapshot.windows.first?.id ?? UsageHistory.creditSeries(of: snapshot).first?.credits.id
-        return Main(sourceKey: automatic, unavailablePick: pick)
+    /// Independent capped budgets of `snapshot`, the same set the assessment ranks (`kind == .budget`): never a
+    /// balance, an included mirror or an uncapped meter. Their `sourceKey` is the credit line's id.
+    static func budgets(in snapshot: UsageSnapshot) -> [String] {
+        UsageHistory.creditSeries(of: snapshot).filter { $0.credits.role == nil || $0.credits.role == .cappedBudget }.map(\.credits.id)
     }
 
-    /// Secondary cards: reached and likely first, then watch, then provider order; overview windows always qualify,
-    /// a minor breakdown only at watch or worse. The first `visible` are shown by default, every reached or likely one
-    /// in any case; `more` counts the rest ("+N more").
+    /// The pick while reported (a window or an independent capped budget); otherwise Automatic: the session, then the
+    /// first overview window, then the first capped budget when there are no windows. A pick equal to what Automatic
+    /// shows is never reported as unavailable.
+    public static func main(in snapshot: UsageSnapshot, pick: String?) -> Main {
+        let capped = Self.budgets(in: snapshot)
+        if let pick, snapshot.windows.contains(where: { $0.id == pick }) || capped.contains(pick) {
+            return Main(sourceKey: pick, unavailablePick: nil)
+        }
+        let automatic = snapshot.windows.first { $0.kind == .session }?.id ?? snapshot.overviewWindows.first?.id
+            ?? snapshot.windows.first?.id ?? capped.first
+        return Main(sourceKey: automatic, unavailablePick: pick == automatic ? nil : pick)
+    }
+
+    /// Secondary cards: reached and likely first, then watch, then provider order (windows, then capped budgets);
+    /// overview windows always qualify, a minor breakdown or a budget only at watch or worse. The first `visible` are
+    /// shown by default, every reached or likely one in any case; `more` counts the rest ("+N more").
     public static func secondary(in snapshot: UsageSnapshot, main: String?, severity: (String) -> Severity?,
                                  visible: Int = 2) -> (shown: [String], more: Int) {
         let overview = Set(snapshot.overviewWindows.map(\.id))
         var seen: Set<String> = []
-        let candidates = snapshot.windows.enumerated().filter { _, window in
-            guard window.id != main, seen.insert(window.id).inserted else { return false }
-            return overview.contains(window.id) || (severity(window.id) ?? .uncertain) >= .watch
+        let candidates = (snapshot.windows.map(\.id) + Self.budgets(in: snapshot)).enumerated().filter { _, id in
+            guard id != main, seen.insert(id).inserted else { return false }
+            return overview.contains(id) || (severity(id) ?? .uncertain) >= .watch
         }
         func group(_ id: String) -> Int {
             switch severity(id) {
@@ -39,9 +49,9 @@ public enum LimitSelection {
             }
         }
         let ordered = candidates.sorted { a, b in
-            let ga = group(a.element.id), gb = group(b.element.id)
+            let ga = group(a.element), gb = group(b.element)
             return ga != gb ? ga < gb : a.offset < b.offset
-        }.map(\.element.id)
+        }.map(\.element)
         let urgent = ordered.filter { group($0) == 0 }.count
         let count = min(ordered.count, max(visible, urgent))
         return (Array(ordered.prefix(count)), ordered.count - count)

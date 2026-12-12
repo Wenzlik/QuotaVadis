@@ -710,6 +710,42 @@ struct RiskPolicyTests {
                                       credits: [UsageCredits(id: "extra", title: "Extra usage", used: 1, limit: 5, role: .cappedBudget)],
                                       deviceName: "test")
         #expect(LimitSelection.main(in: spendOnly, pick: nil).sourceKey == "extra")
+        // A pick equal to what Automatic shows is not unavailable.
+        #expect(LimitSelection.main(in: spendOnly, pick: "extra") == .init(sourceKey: "extra", unavailablePick: nil))
+    }
+
+    /// An independent capped budget can be picked as the main bar beside windows; balances and mirrors cannot.
+    @Test func cappedBudgetIsAPickableMain() {
+        let reset = F.grokReset
+        let cursor = UsageSnapshot(provider: .cursor, account: nil, plan: nil, windows: [
+            UsageWindow(id: "plan", kind: .monthly, title: "Included total", usedPercent: 3, resetsAt: reset),
+        ], credits: [
+            UsageCredits(id: "od", title: "On-demand", used: 40, limit: 50, role: .cappedBudget),
+            UsageCredits(id: "balance", title: "Balance", used: 0, limit: 12, role: .balance),
+        ], deviceName: "test")
+        #expect(LimitSelection.main(in: cursor, pick: "od") == .init(sourceKey: "od", unavailablePick: nil))
+        #expect(LimitSelection.main(in: cursor, pick: nil) == .init(sourceKey: "plan", unavailablePick: nil))
+        #expect(LimitSelection.main(in: cursor, pick: "balance") == .init(sourceKey: "plan", unavailablePick: "balance"))
+    }
+
+    /// A reached or likely capped budget is always a visible secondary card; a quiet one waits until watch.
+    @Test func urgentBudgetIsAlwaysASecondaryCard() {
+        let reset = F.grokReset
+        let claude = UsageSnapshot(provider: .claude, account: nil, plan: nil, windows: [
+            UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 10, resetsAt: reset),
+            UsageWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 20, resetsAt: reset),
+            UsageWindow(id: "sonnet", kind: .weekly, title: "Sonnet", usedPercent: 30, resetsAt: reset),
+        ], credits: [
+            UsageCredits(id: "extra", title: "Extra usage", used: 5, limit: 5, role: .cappedBudget),
+        ], deviceName: "test")
+        let reached = LimitSelection.secondary(in: claude, main: "session", severity: { $0 == "extra" ? .reached : .within })
+        #expect(reached.shown.first == "extra")
+        #expect(reached.shown.contains("extra"))
+        let quiet = LimitSelection.secondary(in: claude, main: "session", severity: { _ in .within })
+        #expect(!quiet.shown.contains("extra"))
+        // Picked as main, it is not repeated below.
+        let asMain = LimitSelection.secondary(in: claude, main: "extra", severity: { _ in .reached })
+        #expect(!asMain.shown.contains("extra"))
     }
 
     @Test func secondaryCardsPutUrgentFirstAndKeepThemVisible() {
