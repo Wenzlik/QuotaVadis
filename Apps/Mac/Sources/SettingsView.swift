@@ -457,9 +457,9 @@ struct SettingsView: View {
                         Text("Last attempt \(attempt.relativeLabel)").font(.caption).foregroundStyle(.tertiary)
                     }
                 }
+                // Settable with sync off too, so evidence can be kept on this Mac before the first publish.
                 Toggle("Share estimates with other devices", isOn: $model.shareRateEvidence)
-                    .disabled(!model.syncEnabled)
-                Text(SyncPrivacy.summary(includingRateEvidence: model.syncEnabled && model.shareRateEvidence))
+                Text(SyncPrivacy.summary(includingRateEvidence: model.shareRateEvidence))
                     .font(.caption).foregroundStyle(.secondary)
                 if !model.shareRateEvidence {
                     Text("Rate evidence stays on this Mac. Your iPhone shows measured values with its own local estimate, without predictive warnings.")
