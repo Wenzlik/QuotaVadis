@@ -36,7 +36,7 @@ public struct LimitAssessment: Sendable, Hashable, Identifiable {
     public var provider: ProviderID
     /// "Codex · Weekly".
     public var title: String
-    /// The window id (picks, cards) or credit id this limit comes from.
+    /// The window id, or `LimitSelection.budgetKey` of the credit id, this limit comes from (picks, cards, focus).
     public var sourceKey: String
     public var kind: Kind
     /// A breakdown the provider marks minor (Cursor Auto): ranked only once it is likely or reached.
@@ -150,7 +150,7 @@ public enum AssessmentEngine {
             }
             for (line, percent) in UsageHistory.creditSeries(of: snapshot) where line.role == nil || line.role == .cappedBudget {
                 let cycle = Self.cycle(of: line, in: snapshot, calendar: calendar)
-                let id = LimitID(deviceID: deviceID, instanceID: snapshot.instanceID, sourceID: "credit:\(line.id)")
+                let id = LimitID(deviceID: deviceID, instanceID: snapshot.instanceID, sourceID: LimitSelection.budgetKey(line.id))
                 let reading = LimitReading(used: percent, measuredAt: t, start: cycle?.start, reset: line.resetsAt, staleAt: input.staleAt,
                                            failed: input.failed, isCap: true,
                                            cycleIdentity: Self.identity(account: snapshot.account, cap: line.limit, unit: line.currency))
@@ -161,7 +161,7 @@ public enum AssessmentEngine {
                 let decision = RiskPolicy.decide(reading, evidence: evidence, previous: previous[id], policy: policy)
                 states[id] = decision.state
                 limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(line.title)",
-                                              sourceKey: line.id, kind: .budget, isBreakdown: false, reading: reading,
+                                              sourceKey: LimitSelection.budgetKey(line.id), kind: .budget, isBreakdown: false, reading: reading,
                                               pace: Self.pace(used: percent, start: cycle?.start, reset: line.resetsAt, at: t),
                                               evidence: evidence, decision: decision, unit: line.currency, cap: line.limit))
             }

@@ -11,10 +11,15 @@ public enum LimitSelection {
         public var unavailablePick: String?
     }
 
+    /// A capped budget's key among picks, cards and dashboard focus: "credit:<id>", as its `LimitID.sourceID`. A
+    /// budget never shares a key with a window of the same id (Codex "monthly" window and "monthly" credits).
+    public static func budgetKey(_ creditID: String) -> String { "credit:" + creditID }
+
     /// Independent capped budgets of `snapshot`, the same set the assessment ranks (`kind == .budget`): never a
-    /// balance, an included mirror or an uncapped meter. Their `sourceKey` is the credit line's id.
+    /// balance, an included mirror or an uncapped meter. Keyed by `budgetKey`.
     static func budgets(in snapshot: UsageSnapshot) -> [String] {
-        UsageHistory.creditSeries(of: snapshot).filter { $0.credits.role == nil || $0.credits.role == .cappedBudget }.map(\.credits.id)
+        UsageHistory.creditSeries(of: snapshot).filter { $0.credits.role == nil || $0.credits.role == .cappedBudget }
+            .map { budgetKey($0.credits.id) }
     }
 
     /// The pick while reported (a window or an independent capped budget); otherwise Automatic: the session, then the

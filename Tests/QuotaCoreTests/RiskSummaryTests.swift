@@ -744,9 +744,9 @@ struct RiskPolicyTests {
         let spendOnly = UsageSnapshot(provider: .claude, account: nil, plan: nil, windows: [],
                                       credits: [UsageCredits(id: "extra", title: "Extra usage", used: 1, limit: 5, role: .cappedBudget)],
                                       deviceName: "test")
-        #expect(LimitSelection.main(in: spendOnly, pick: nil).sourceKey == "extra")
+        #expect(LimitSelection.main(in: spendOnly, pick: nil).sourceKey == "credit:extra")
         // A pick equal to what Automatic shows is not unavailable.
-        #expect(LimitSelection.main(in: spendOnly, pick: "extra") == .init(sourceKey: "extra", unavailablePick: nil))
+        #expect(LimitSelection.main(in: spendOnly, pick: "credit:extra") == .init(sourceKey: "credit:extra", unavailablePick: nil))
     }
 
     /// An independent capped budget can be picked as the main bar beside windows; balances and mirrors cannot.
@@ -758,9 +758,9 @@ struct RiskPolicyTests {
             UsageCredits(id: "od", title: "On-demand", used: 40, limit: 50, role: .cappedBudget),
             UsageCredits(id: "balance", title: "Balance", used: 0, limit: 12, role: .balance),
         ], deviceName: "test")
-        #expect(LimitSelection.main(in: cursor, pick: "od") == .init(sourceKey: "od", unavailablePick: nil))
+        #expect(LimitSelection.main(in: cursor, pick: "credit:od") == .init(sourceKey: "credit:od", unavailablePick: nil))
         #expect(LimitSelection.main(in: cursor, pick: nil) == .init(sourceKey: "plan", unavailablePick: nil))
-        #expect(LimitSelection.main(in: cursor, pick: "balance") == .init(sourceKey: "plan", unavailablePick: "balance"))
+        #expect(LimitSelection.main(in: cursor, pick: "credit:balance") == .init(sourceKey: "plan", unavailablePick: "credit:balance"))
     }
 
     /// A reached or likely capped budget is always a visible secondary card; a quiet one waits until watch.
@@ -773,14 +773,14 @@ struct RiskPolicyTests {
         ], credits: [
             UsageCredits(id: "extra", title: "Extra usage", used: 5, limit: 5, role: .cappedBudget),
         ], deviceName: "test")
-        let reached = LimitSelection.secondary(in: claude, main: "session", severity: { $0 == "extra" ? .reached : .within })
-        #expect(reached.shown.first == "extra")
-        #expect(reached.shown.contains("extra"))
+        let reached = LimitSelection.secondary(in: claude, main: "session", severity: { $0 == "credit:extra" ? .reached : .within })
+        #expect(reached.shown.first == "credit:extra")
+        #expect(reached.shown.contains("credit:extra"))
         let quiet = LimitSelection.secondary(in: claude, main: "session", severity: { _ in .within })
-        #expect(!quiet.shown.contains("extra"))
+        #expect(!quiet.shown.contains("credit:extra"))
         // Picked as main, it is not repeated below.
-        let asMain = LimitSelection.secondary(in: claude, main: "extra", severity: { _ in .reached })
-        #expect(!asMain.shown.contains("extra"))
+        let asMain = LimitSelection.secondary(in: claude, main: "credit:extra", severity: { _ in .reached })
+        #expect(!asMain.shown.contains("credit:extra"))
     }
 
     @Test func secondaryCardsPutUrgentFirstAndKeepThemVisible() {
