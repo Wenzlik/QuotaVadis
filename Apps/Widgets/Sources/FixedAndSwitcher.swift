@@ -10,7 +10,7 @@ struct FixedProviderTimelineProvider: TimelineProvider {
     let provider: ProviderID
     func placeholder(in context: Context) -> QuotaEntry { QuotaEntry(date: .now, payload: .preview, provider: provider) }
     func getSnapshot(in context: Context, completion: @escaping (QuotaEntry) -> Void) {
-        completion(.sample(provider: provider))
+        completion(.sample(provider: provider, isPreview: context.isPreview))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<QuotaEntry>) -> Void) {
         completion(Timeline(entries: QuotaEntry.entries(provider: provider), policy: .after(QuotaEntry.nextReload)))
@@ -79,7 +79,7 @@ struct SelectProviderIntent: AppIntent {
 struct SwitcherTimelineProvider: TimelineProvider {
     func placeholder(in context: Context) -> QuotaEntry { QuotaEntry(date: .now, payload: .preview, provider: .claude) }
     func getSnapshot(in context: Context, completion: @escaping (QuotaEntry) -> Void) {
-        completion(.sample(provider: SwitcherSelection.current))
+        completion(.sample(provider: SwitcherSelection.current, isPreview: context.isPreview))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<QuotaEntry>) -> Void) {
         completion(Timeline(entries: QuotaEntry.entries(provider: SwitcherSelection.current), policy: .after(QuotaEntry.nextReload)))
@@ -117,7 +117,9 @@ struct SwitcherWidgetView: View {
             // The same tile as the fixed widgets, for the tool on the selected tab; its own empty state otherwise.
             switch entry.tile(family.size, provider: selected) {
             case .success(let tile):
+                // The tabs are buttons; the rest of the tile opens its main limit, as on the fixed widgets.
                 ToolTileView(tile: tile, entry: entry, size: family.size, header: false)
+                    .widgetURL(WidgetRoute.url(for: tile.main?.id))
             case .failure(let state):
                 Spacer(minLength: 0)
                 WidgetEmptyState(state: state, compact: true)

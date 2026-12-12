@@ -154,9 +154,14 @@ struct QuotaEntry: TimelineEntry {
         }
     }
 
-    /// The gallery and placeholders: the file when there is one, else sample data.
-    static func sample(provider: ProviderID?) -> QuotaEntry {
-        var entry = QuotaEntry(date: .now, payload: SharedStore.read() ?? .preview, provider: provider)
+    /// A snapshot reads as the timeline does: the file, else the last known payload with its date, else the
+    /// placeholder that says why. Only the gallery (`isPreview`) falls back to sample data.
+    static func sample(provider: ProviderID?, pin: WidgetPin = WidgetPin(), isPreview: Bool) -> QuotaEntry {
+        var read = SharedStore.widgetRead()
+        if isPreview, case .failure = read.result { read = SharedStore.WidgetRead(result: .success(.preview)) }
+        var entry = QuotaEntry(date: .now, result: read.result, provider: provider)
+        entry.lastKnown = read.lastKnown
+        entry.pin = pin
         entry.picks = SharedStore.mainPicks
         return entry
     }
@@ -171,9 +176,7 @@ struct QuotaEntry: TimelineEntry {
 struct ProviderTimelineProvider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> QuotaEntry { .placeholder }
     func snapshot(for configuration: ProviderIntent, in context: Context) async -> QuotaEntry {
-        var entry = QuotaEntry.sample(provider: configuration.provider.providerID)
-        entry.pin = configuration.pin
-        return entry
+        .sample(provider: configuration.provider.providerID, pin: configuration.pin, isPreview: context.isPreview)
     }
     func timeline(for configuration: ProviderIntent, in context: Context) async -> Timeline<QuotaEntry> {
         Timeline(entries: QuotaEntry.entries(provider: configuration.provider.providerID, pin: configuration.pin),
@@ -185,7 +188,7 @@ struct ProviderTimelineProvider: AppIntentTimelineProvider {
 struct OverviewTimelineProvider: TimelineProvider {
     func placeholder(in context: Context) -> QuotaEntry { QuotaEntry(date: .now, payload: .preview, provider: nil) }
     func getSnapshot(in context: Context, completion: @escaping (QuotaEntry) -> Void) {
-        completion(.sample(provider: nil))
+        completion(.sample(provider: nil, isPreview: context.isPreview))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<QuotaEntry>) -> Void) {
         completion(Timeline(entries: QuotaEntry.entries(provider: nil), policy: .after(QuotaEntry.nextReload)))
