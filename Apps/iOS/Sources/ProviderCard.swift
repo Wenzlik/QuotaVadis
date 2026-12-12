@@ -36,8 +36,9 @@ struct ProviderCard: View {
                         .allowsHitTesting(false)
                 }
             }
+            // A container with no label of its own: the header already names the tool, and a label here could
+            // collapse the card into one element that hides the limits, the Main menu and the chevron.
             .accessibilityElement(children: .contain)
-            .accessibilityLabel(snapshot.displayTitle)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
