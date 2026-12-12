@@ -152,3 +152,32 @@ private func snapshot(_ provider: ProviderID = .codex, at date: Date = measuredA
     #expect(UsageForecaster.forecast(window: window, samples: [], now: deadline, measuredAt: measuredAt,
                                      staleAfter: s.staleAfter) == nil)
 }
+
+/// A snapshot with credits only has no samples to compare with; the history still recognises its replay, also
+/// after a save and load that keeps whole seconds, and files written before the field existed still load.
+@Test func creditsOnlyReplayIsRecognised() throws {
+    let credits = UsageSnapshot(provider: .codex, account: nil, plan: nil, windows: [],
+                                credits: [UsageCredits(id: "balance", title: "Credit balance", used: 0, limit: 10, currency: UsageCredits.creditUnit)],
+                                fetchedAt: measuredAt, deviceName: "Mac")
+    var history = UsageHistory()
+    let first = history.recordMeasurement(credits)
+    let replay = history.recordMeasurement(credits)
+    var later = credits
+    later.fetchedAt = measuredAt.addingTimeInterval(60.6)
+    let next = history.recordMeasurement(later)
+    #expect(first)
+    #expect(!replay)
+    #expect(next)
+
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try history.save(to: url)
+    var loaded = UsageHistory.load(from: url)
+    let replayAfterLoad = loaded.recordMeasurement(later)
+    #expect(!replayAfterLoad)
+
+    try Data(#"{"samples":{}}"#.utf8).write(to: url)
+    var legacy = UsageHistory.load(from: url)
+    let acceptedByLegacy = legacy.recordMeasurement(credits)
+    #expect(acceptedByLegacy)
+}

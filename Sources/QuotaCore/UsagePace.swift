@@ -329,6 +329,9 @@ public enum UsageForecaster {
 /// Lightweight local sample store persisted to disk.
 public struct UsageHistory: Codable, Sendable, Hashable {
     public private(set) var samples: [String: [UsageSample]] = [:]
+    /// Newest accepted measurement time per instance, so a replay is recognised even for a snapshot without windows
+    /// (credits only). Optional: files written before it existed decode without it.
+    private var measuredAt: [String: Date]?
     public init() {}
 
     public static func key(instanceID: String, windowID: String) -> String {
@@ -370,6 +373,10 @@ public struct UsageHistory: Codable, Sendable, Hashable {
             guard let newest = samples[key]?.last?.at, newest < cutoff else { continue }
             samples.removeValue(forKey: key)
         }
+        // Keep an instance's last measurement time while it has samples or is recent; drop it with the instance.
+        measuredAt = measuredAt?.filter { entry in
+            entry.value >= cutoff || samples.keys.contains { $0.hasPrefix(entry.key + "/") }
+        }
     }
 
     /// Records one measurement at its own time (`fetchedAt`), never at the time it was handed over. A replay — a cached
@@ -378,8 +385,12 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     @discardableResult
     public mutating func recordMeasurement(_ snapshot: UsageSnapshot) -> Bool {
         let keys = snapshot.windows.map { Self.key(instanceID: snapshot.instanceID, windowID: $0.id) }
-        if let newest = keys.compactMap({ samples[$0]?.last?.at }).max(), snapshot.fetchedAt <= newest { return false }
+        let known = keys.compactMap { samples[$0]?.last?.at } + [measuredAt?[snapshot.instanceID]].compactMap { $0 }
+        // Saved files keep whole seconds (ISO 8601), so a replay read back from disk can look up to 1 s newer.
+        // ponytail: 1 s tolerance; real measurements are at least 30 s apart.
+        if let newest = known.max(), snapshot.fetchedAt.timeIntervalSince(newest) < 1 { return false }
         record(snapshot, at: snapshot.fetchedAt)
+        measuredAt = (measuredAt ?? [:]).merging([snapshot.instanceID: snapshot.fetchedAt]) { max($0, $1) }
         return true
     }
 
