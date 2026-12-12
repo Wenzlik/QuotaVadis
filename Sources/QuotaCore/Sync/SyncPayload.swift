@@ -241,7 +241,12 @@ public struct EvidenceEnvelope: Codable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey { case format, policyVersion, entries, omitted }
 
-    private struct Skip: Decodable { init(from decoder: Decoder) throws {} }
+    /// Always decodes, so every array element is consumed exactly once whether or not it is a valid entry; the
+    /// loop never depends on how a failed element decode moves the container.
+    private struct Tolerant: Decodable {
+        let entry: EvidenceEntry?
+        init(from decoder: Decoder) throws { entry = try? EvidenceEntry(from: decoder) }
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -250,11 +255,7 @@ public struct EvidenceEnvelope: Codable, Sendable, Hashable {
         omitted = (try? c.decodeIfPresent(Int.self, forKey: .omitted)) ?? 0
         entries = []
         guard format == Self.currentFormat else { return }       // a newer section: ignored, local fallback
-        var list = try c.nestedUnkeyedContainer(forKey: .entries)
-        while !list.isAtEnd {
-            if let entry = try? list.decode(EvidenceEntry.self) { entries.append(entry) }
-            else { _ = try list.decode(Skip.self) }
-        }
+        entries = try c.decode([Tolerant].self, forKey: .entries).compactMap(\.entry)
     }
 }
 

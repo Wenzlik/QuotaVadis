@@ -292,16 +292,18 @@ private enum EvidenceFixture {
     #expect(!text.contains("\"samples\"") && !text.contains("\"percent\""))
 }
 
-/// A malformed entry is dropped alone; a malformed section is dropped without losing the payload.
+/// A malformed entry is dropped alone, wherever it sits; a malformed section is dropped without losing the payload.
 @Test func malformedOptionalEvidenceStaysLocal() throws {
     let oneBad = try EvidenceFixture.edited { json in
         var envelope = json["limitEvidence"] as! [String: Any]
-        var entries = envelope["entries"] as! [Any]
-        entries.insert(["instanceID": 5, "weight": "heavy"] as [String: Any], at: 0)
-        envelope["entries"] = entries
+        var good = (envelope["entries"] as! [[String: Any]])[0]
+        let first = good
+        good["sourceID"] = "session#2"
+        let bad: [String: Any] = ["instanceID": 5, "weight": "heavy"]
+        envelope["entries"] = [first, bad, good, "not an object"] as [Any]
         json["limitEvidence"] = envelope
     }
-    #expect(oneBad.limitEvidence?.entries.map(\.sourceID) == ["session"])
+    #expect(oneBad.limitEvidence?.entries.map(\.sourceID) == ["session", "session#2"])
     let garbage = try EvidenceFixture.edited { $0["limitEvidence"] = "garbage" }
     #expect(garbage.limitEvidence == nil)
     #expect(garbage.snapshots == [EvidenceFixture.snapshot])
