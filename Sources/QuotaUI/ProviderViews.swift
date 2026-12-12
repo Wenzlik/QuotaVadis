@@ -564,12 +564,12 @@ public struct ProviderSection: View {
                 if more > 0 || isExpanded || showDetails != nil {
                     HStack {
                         if more > 0 || isExpanded {
-                            Button(isExpanded ? "Show fewer" : "+\(more) more", action: toggle)
+                            Button(action: toggle) { Text(isExpanded ? "Show fewer" : "+\(more) more").touchTarget() }
                                 .accessibilityLabel(isExpanded ? "Show fewer limits" : "Show \(more) more limits")
                         }
                         Spacer(minLength: 8)
                         if let showDetails {
-                            Button("All limits & spend") { showDetails(nil) }
+                            Button { showDetails(nil) } label: { Text("All limits & spend").touchTarget() }
                         }
                     }
                     .buttonStyle(.borderless).font(.caption)
@@ -722,6 +722,23 @@ extension View {
     func touchTarget() -> some View {
         #if os(iOS)
         frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        #else
+        self
+        #endif
+    }
+
+    /// iOS: a tap anywhere on a limit opens its explanation, a target well above 44 pt; the small info button stays
+    /// as its sign. On the Mac the info button, Return and the VoiceOver action do it.
+    @ViewBuilder func explainsOnTap(_ explain: (() -> Void)?) -> some View {
+        #if os(iOS)
+        if let explain {
+            contentShape(Rectangle())
+                .onTapGesture(perform: explain)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(.default, explain)
+        } else {
+            self
+        }
         #else
         self
         #endif

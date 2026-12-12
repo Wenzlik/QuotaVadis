@@ -73,6 +73,7 @@ public struct LimitCard: View {
         .accessibilityActions {
             if let explain { Button("Explain estimate", action: explain) }
         }
+        .explainsOnTap(explain)
     }
 
     // MARK: Main bar: 13 pt title, 18 pt percentage, 10 pt track, 12 pt metadata, 13 pt warning.
