@@ -644,7 +644,7 @@ struct RiskPolicyTests {
         let bottom = try #require(display.summary(placement: .bottom))
         let top = try #require(display.summary(placement: .top))
         #expect(bottom.headline == top.headline && bottom.label == top.label && bottom.top == top.top)
-        #expect(display.summary(placement: .hidden) == nil)
+        #expect(display.summary(placement: .hidden).map { _ in true } == nil)
         #expect(display.badge(placement: .bottom) == 1)
         #expect(display.badge(placement: .hidden) == nil)
         // Hidden placement changes nothing about the ranking itself.
