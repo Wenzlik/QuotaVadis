@@ -117,10 +117,19 @@ public actor UsageService {
                 // The login changed while this fetch ran: its answer is about the previous account.
                 guard epoch == epochs[provider, default: 0] else { continue }
                 var freshOnes: [UsageSnapshot] = []
+                var invalidated = false
                 for (id, state) in states {
+                    // Re-checked around every suspension: a sign-in can invalidate this provider while `onResult`
+                    // waits, and nothing of the old account may refill the cache, throttle floor or result after it.
+                    guard epoch == epochs[provider, default: 0] else { invalidated = true; break }
                     await onResult(id, state)
+                    guard epoch == epochs[provider, default: 0] else { invalidated = true; break }
                     result[id] = state
                     if case .fresh(let s) = state { freshOnes.append(s); last[id] = s }
+                }
+                if invalidated {
+                    for (id, _) in states { result[id] = nil }
+                    continue
                 }
                 if !freshOnes.isEmpty {
                     lastByFetcher[fetcherID] = freshOnes

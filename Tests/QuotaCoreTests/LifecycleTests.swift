@@ -217,3 +217,19 @@ private func measured(_ provider: ProviderID, account: String? = nil, percent: D
     #expect(acceptedGood)
     #expect(!acceptedLast)
 }
+
+/// A sign-in that invalidates Claude while the service waits in `onResult` (actor reentrancy): the old account's
+/// answer is dropped from the result and does not refill the cache, so the next refresh inside the 5-minute floor
+/// fetches the new login instead of replaying the old one.
+@Test func invalidationDuringOnResultDoesNotRefillTheCache() async throws {
+    let newFetches = EventLog()
+    let service = UsageService(fetchers: [FakeFetcher(provider: .claude) { measured(.claude, account: "old") }])
+    let newLogin = FakeFetcher(provider: .claude) { await newFetches.append("fetch"); return measured(.claude, account: "new") }
+    let stale = await service.refresh { _, state in
+        if state.snapshot?.account == "old" { await service.setFetchers([newLogin], invalidating: [.claude]) }
+    }
+    #expect(stale["claude"] == nil)
+    let fresh = await service.refresh()
+    #expect(fresh["claude"]?.snapshot?.account == "new")
+    #expect(await newFetches.values == ["fetch"])
+}
