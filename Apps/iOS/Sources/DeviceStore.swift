@@ -55,7 +55,13 @@ final class DeviceStore {
     var notificationsEnabled: Bool {
         didSet {
             UserDefaults.standard.set(notificationsEnabled, forKey: "notificationsEnabled")
-            if notificationsEnabled { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in } }
+            // A refusal shows the way to Settings at once, on the screen that asked.
+            if notificationsEnabled {
+                Task {
+                    _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+                    await self.checkNotificationPermission()
+                }
+            }
         }
     }
     var warnAtPercent: Int { didSet { UserDefaults.standard.set(warnAtPercent, forKey: "warnAtPercent"); alerts.warnAtPercent = warnAtPercent } }
@@ -87,7 +93,7 @@ final class DeviceStore {
             QuotaAlert(kind: .extraUsageUnexpected, key: "test/extra-unexpected", title: "Claude Code: paying extra usage while limits remain",
                        body: "Extra usage grew by $0.42 to $3.17 although no window is exhausted."),
             QuotaAlert(kind: .extraUsageAtLimit, key: "test/extra-limit", title: "Claude Code: paying extra usage, reset in 30 min",
-                       body: "Session is exhausted; further use is billed. Extra usage is at $3.59. Resets \(soon.resetLabel(now: now))."),
+                       body: "Session is exhausted; further use is billed. Extra usage grew by $0.42 to $3.59. Resets \(soon.resetLabel(now: now))."),
             QuotaAlert(kind: .likely, key: "test/likely", title: "Claude Code · Session: likely full",
                        body: "97% used. The estimate puts full usage at \(now.addingTimeInterval(20 * 60).formatted(date: .omitted, time: .shortened)). Resets \(soon.resetLabel(now: now))."),
         ]
@@ -117,10 +123,13 @@ final class DeviceStore {
         let frame = AssessmentEngine.companion(device, now: now)
         var due: [QuotaAlert] = []
         if CompanionSelection.seedsAlerts(lastAlertedDeviceID: alertedDeviceID, device: device) {
+            // Seeding takes every measured limit, stale too, so none of them is announced later.
             alerts.seed(snapshots: device.alertableSnapshots, frame: frame, now: now)
             alertedDeviceID = device.deviceID
         } else {
-            due = alerts.evaluate(snapshots: device.alertableSnapshots, titles: titles, frame: frame, now: now)
+            // Only current measurements raise alerts (§3.6): a stale reading opened hours later stays silent.
+            let current = device.alertableSnapshots.filter { device.status(for: $0).freshness(now: now) == .fresh }
+            due = alerts.evaluate(snapshots: current, titles: titles, frame: frame, now: now)
         }
         alerts.save(to: .standard)
         guard notificationsEnabled else { return }
