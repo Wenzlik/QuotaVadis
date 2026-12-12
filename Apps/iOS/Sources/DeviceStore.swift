@@ -304,8 +304,7 @@ extension DeviceStore {
     /// write its first tag back). A pick this reading lacks stays saved until the user picks again.
     func reportedPickBinding(_ snapshot: UsageSnapshot, on device: DevicePayload, entries: [LimitAssessment]) -> Binding<String?> {
         Binding(get: {
-            let pick = self.pick(snapshot, on: device)
-            return entries.contains { $0.sourceKey == pick } ? pick : nil
+            self.pick(snapshot, on: device).flatMap { LimitSelection.resolve($0, among: entries.map(\.sourceKey)) }
         }, set: { self.picks.set($0, device: device.deviceID, instance: snapshot.instanceID) })
     }
 }

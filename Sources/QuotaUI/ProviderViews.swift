@@ -613,7 +613,8 @@ public struct ProviderSection: View {
     /// "Main ▾" / "Main: Grok Bot ▾": Automatic plus every limit with a reading. A saved pick this reading lacks shows
     /// as Automatic but is not overwritten until the user chooses.
     private var mainMenu: some View {
-        let reported = pick.flatMap { key in entries.first { $0.limit.sourceKey == key } }
+        let keys = entries.map(\.limit.sourceKey)
+        let reported = pick.flatMap { LimitSelection.resolve($0, among: keys) }.flatMap { key in entries.first { $0.limit.sourceKey == key } }
         let selection = Binding<String?>(get: { reported?.limit.sourceKey }, set: { pick = $0 })
         return Menu {
             Picker("Main bar", selection: selection) {

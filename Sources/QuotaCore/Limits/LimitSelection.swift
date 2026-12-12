@@ -50,7 +50,7 @@ public enum LimitSelection {
 
     /// `key` among `keys`: itself, or for a plain id saved before its window shared that id ("session") the first
     /// window with it, which is also the one Automatic shows.
-    static func resolve(_ key: String, among keys: [String]) -> String? {
+    public static func resolve(_ key: String, among keys: [String]) -> String? {
         if keys.contains(key) { return key }
         guard !key.contains("#") else { return nil }
         return keys.first { $0.split(separator: "#", maxSplits: 1).first.map(String.init) == key }

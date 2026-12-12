@@ -290,6 +290,7 @@ public struct MenuBarContext: Sendable {
     /// choice missing from them (`keeping`) is listed too, so a picker never drops or rewrites it.
     public func options(keeping saved: [MenuBarSource] = []) -> [(source: MenuBarSource, label: String)] {
         var out: [(source: MenuBarSource, label: String)] = [(.worst, "Highest usage"), (.mostAtRisk, "Most at risk")]
+        var listed: [LimitID: Int] = [:]
         for instance in instances {
             out.append((.followMain(instance.id), "\(instance.name) · Follow main bar"))
             for entry in entries where entry.id.instanceID == instance.id {
@@ -297,11 +298,17 @@ public struct MenuBarContext: Sendable {
                 let source: MenuBarSource = entry.limit.kind == .budget
                     ? .budget(instance.id, creditID: String(key.dropFirst(LimitSelection.budgetKey("").count)))
                     : .window(instance.id, windowID: key)
+                listed[entry.id] = out.count
                 out.append((source, entry.limit.kind == .budget ? "\(entry.limit.title) (budget)" : entry.limit.title))
             }
         }
         for source in saved where !out.contains(where: { $0.source == source }) {
             if let reading = reading(source) {
+                // A window pin saved by a plain id now shared ("session") is the first window: that option, not a twin.
+                if case .window = source, let index = listed[reading.entry.id], !saved.contains(out[index].source) {
+                    out[index].source = source
+                    continue
+                }
                 out.append((source, reading.entry.limit.title))
             } else {
                 let name = source.instanceID.map { id in instances.first { $0.id == id }?.name ?? id } ?? "Saved choice"

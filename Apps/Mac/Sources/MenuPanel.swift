@@ -355,8 +355,7 @@ struct MenuPanel: View {
     /// it, Automatic otherwise. Like the visible Main menu, a pick this reading lacks is never written back.
     private func reportedPick(_ instanceID: String, entries: [DisplayFrame.Entry]) -> Binding<String?> {
         Binding(get: {
-            let pick = model.primaryWindowIDs[instanceID]
-            return entries.contains { $0.limit.sourceKey == pick } ? pick : nil
+            model.primaryWindowIDs[instanceID].flatMap { LimitSelection.resolve($0, among: entries.map(\.limit.sourceKey)) }
         }, set: { model.primaryWindowIDs[instanceID] = $0 })
     }
 
@@ -452,7 +451,8 @@ extension AppModel {
     func primaryWindowBinding(_ instanceID: String) -> Binding<String?> {
         Binding(get: {
             guard let snapshot = self.states[instanceID]?.snapshot, let pick = self.primaryWindowIDs[instanceID] else { return nil }
-            return LimitSelection.main(in: snapshot, pick: pick).sourceKey == pick ? pick : nil
+            let main = LimitSelection.main(in: snapshot, pick: pick)
+            return main.unavailablePick == nil ? main.sourceKey : nil
         }, set: { self.primaryWindowIDs[instanceID] = $0 })
     }
 }

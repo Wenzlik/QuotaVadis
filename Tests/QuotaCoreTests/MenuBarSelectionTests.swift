@@ -359,6 +359,20 @@ struct MenuBarSelectionTests {
                                              counted: true, windowKeys: ["five_hour", "seven_day"]).isEmpty)
     }
 
+    /// A pin saved as "session" before Codex windows shared it is the first window's option, not a twin of it; the
+    /// picks resolve to the first window's key, so pickers show the saved choice rather than Automatic.
+    @Test func aPinSavedByASharedIDIsTheFirstWindowsOption() {
+        let context = Self.context([(Self.codexPair, "Codex", 1_800)])
+        let legacy = MenuBarSource.window("codex", windowID: "session")
+        let options = context.options(keeping: [legacy]).filter { $0.source.instanceID == "codex" }
+        #expect(options.map { $0.source } == [.followMain("codex"), legacy, .window("codex", windowID: "session#reset2of2")])
+        #expect(Set(options.map { $0.label }).count == options.count)
+        #expect(context.reading(legacy)?.entry.limit.sourceKey == "session#reset1of2")
+        let keys = LimitSelection.windowKeys(Self.codexPair)
+        #expect(LimitSelection.resolve("session", among: keys) == "session#reset1of2")
+        #expect(LimitSelection.main(in: Self.codexPair, pick: "session").unavailablePick == nil)
+    }
+
     /// Two windows sharing an id and title read apart everywhere their titles go: the frame (cards, pickers, menu bar,
     /// VoiceOver), menu bar options and main bar choices. By reset when ranked by it, else by rank.
     @Test func windowsSharingATitleReadApart() {

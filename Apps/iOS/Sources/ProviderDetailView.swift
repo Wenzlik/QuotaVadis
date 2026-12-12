@@ -19,6 +19,9 @@ struct ProviderDetailView: View {
     @State private var explained: LimitID?
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    /// The saved pick as a key of `entries`: a plain id now shared ("session") is its first window.
+    private var pickedKey: String? { pick.flatMap { LimitSelection.resolve($0, among: entries.map(\.limit.sourceKey)) } }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -95,7 +98,7 @@ struct ProviderDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: Binding(get: { explained != nil }, set: { if !$0 { explained = nil } })) {
             if let entry = entries.first(where: { $0.id == explained }) {
-                let makeMain: (() -> Void)? = entry.limit.sourceKey == pick ? nil : {
+                let makeMain: (() -> Void)? = entry.limit.sourceKey == pickedKey ? nil : {
                     pick = entry.limit.sourceKey
                     explained = nil
                 }
@@ -123,7 +126,7 @@ struct ProviderDetailView: View {
     private func limit(_ entry: DisplayFrame.Entry, style: LimitCard.Style) -> some View {
         LimitCard(entry: entry, style: style, now: now, explain: { explained = entry.id })
             .contextMenu {
-                if entry.limit.sourceKey != pick { Button("Make main bar") { pick = entry.limit.sourceKey } }
+                if entry.limit.sourceKey != pickedKey { Button("Make main bar") { pick = entry.limit.sourceKey } }
                 Button("Explain estimate") { explained = entry.id }
             }
     }
