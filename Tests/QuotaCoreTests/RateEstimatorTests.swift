@@ -252,7 +252,7 @@ struct RateEstimatorTests {
                     }
                     let numbers = [e.baselinePerHour, e.recentPerHour, e.recentWeight, e.recentSpan,
                                    e.estimate?.projectedPercent, e.scenario?.projectedPercent].compactMap { $0 }
-                    #expect(numbers.allSatisfy(\.isFinite))
+                    #expect(numbers.allSatisfy { $0.isFinite })
                     #expect((0...0.6).contains(e.recentWeight))
                     for projection in [e.estimate, e.scenario].compactMap({ $0 }) {
                         #expect(projection.projectedPercent >= used - 1e-9)
@@ -278,6 +278,6 @@ struct RateEstimatorTests {
         let e = RateEstimator.evidence(window: big, samples: [UsageSample(at: t.addingTimeInterval(-600), percent: .greatestFiniteMagnitude)],
                                        measuredAt: t)
         let numbers = [e?.baselinePerHour, e?.recentPerHour, e?.estimate?.projectedPercent].compactMap { $0 }
-        #expect(numbers.allSatisfy(\.isFinite))
+        #expect(numbers.allSatisfy { $0.isFinite })
     }
 }
