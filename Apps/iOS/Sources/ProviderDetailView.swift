@@ -105,6 +105,10 @@ struct ProviderDetailView: View {
                 .presentationDetents([.medium, .large])
             }
         }
+        // A limit gone from a new reading closes its explanation instead of leaving an empty sheet.
+        .onChange(of: entries.map(\.id)) { _, ids in
+            if let explained, !ids.contains(explained) { self.explained = nil }
+        }
     }
 
     private func limit(_ entry: DisplayFrame.Entry, style: LimitCard.Style) -> some View {
