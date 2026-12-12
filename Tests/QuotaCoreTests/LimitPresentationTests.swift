@@ -1,0 +1,211 @@
+import Foundation
+import Testing
+@testable import QuotaCore
+
+/// Card and detail texts of the redesign (Docs/redesign-astra-6.3.md §3.1–3.2) from the §4.6 fixtures, and the
+/// warning palette's contrast (§3.7). Phase C1.
+struct LimitPresentationTests {
+    typealias F = AssessmentFixtures
+    typealias K = AssessmentTestKit
+    static let locale = Locale(identifier: "en_US_POSIX")
+
+    func clock(_ date: Date, now: Date) -> String { date.resetClockLabel(now: now, calendar: F.calendar, locale: Self.locale) }
+
+    func present(_ entry: DisplayFrame.Entry, at now: Date) -> LimitPresentation {
+        LimitPresentation(entry, now: now, calendar: F.calendar, locale: Self.locale)
+    }
+
+    /// The Grok Bot card: neutral 31%, near even, ~97% at reset with low confidence, and the recent conditional.
+    @Test func grokBurstCard() throws {
+        let entry = try #require(K.frame(F.grokBurst, provider: .cursor, name: "Cursor").display(at: F.grokMeasured).ranked.first)
+        let p = present(entry, at: F.grokMeasured)
+        #expect(p.title == "Grok Bot")
+        #expect(p.state == .uncertain)
+        #expect(p.tone == .neutral)
+        #expect(p.usedText == "31% used")
+        #expect(p.leftText == nil)
+        #expect(p.status == nil)
+        let marker = try #require(p.marker)
+        #expect(abs(marker - F.Intended.Grok.expectedPercent) < 0.05)
+        #expect(p.pace == LimitPresentation.Line(label: "7-day pace", value: "31% used / 33% elapsed", detail: "Near even"))
+        #expect(p.compactPace == "7d · near even")
+        #expect(p.estimate == LimitPresentation.Line(label: "Estimate", value: "~97% at reset",
+                                                     detail: "Blended · Low confidence · Last 60 min"))
+        #expect(p.compactEstimate == "~97% · blended")
+        let full = try #require(entry.limit.evidence?.scenario?.crossing)
+        #expect(clock(full, now: F.grokMeasured) == clock(F.Intended.Grok.recentScenarioFull, now: F.grokMeasured))
+        #expect(p.scenario == "If the last 60 min continue · full around \(clock(full, now: F.grokMeasured))")
+        #expect(p.reset == "Resets \(clock(F.grokReset, now: F.grokMeasured))")
+        #expect(p.resetCountdown == "in 4d 16h")
+        #expect(p.paceHelp?.hasPrefix("At this reading, 33% of the 7-day window had passed.") == true)
+        #expect(p.accessibilityLabel.hasPrefix("Cursor, Grok Bot. 31 percent used. 33 percent of the 7-day window elapsed. Near even."))
+        #expect(p.accessibilityLabel.contains("Low confidence"))
+        #expect(!p.accessibilityLabel.contains("%"))
+    }
+
+    /// The same 31% after one jump: no numeric time on the face, the jump is named.
+    @Test func grokOneJumpWaitsForMoreReadings() throws {
+        let entry = try #require(K.frame(F.grokOneJump, provider: .cursor, name: "Cursor").display(at: F.grokMeasured).ranked.first)
+        let p = present(entry, at: F.grokMeasured)
+        #expect(p.tone == .neutral)
+        #expect(p.scenario == "Recent jump · waiting for more readings")
+        #expect(p.estimate?.value == "~94% at reset")
+    }
+
+    /// The Session warning once confirmed: red status with the time and its basis; numerals stay ink.
+    @Test func confirmedSessionWarning() throws {
+        let earlier = K.frame(F.sessionRise.reading(at: F.sessionEarlier), provider: .claude, name: "Claude Code")
+        let frame = K.frame(F.sessionRise, provider: .claude, name: "Claude Code", previous: earlier.states)
+        let entry = try #require(frame.display(at: F.sessionMeasured).ranked.first)
+        let p = present(entry, at: F.sessionMeasured)
+        let crossing = try #require(entry.crossing)
+        #expect(p.state == .likely)
+        #expect(p.state.label == "Likely early")
+        #expect(p.tone == .danger)
+        #expect(p.usedText == "97% used")
+        #expect(p.leftText == "3% left")
+        #expect(p.pace == LimitPresentation.Line(label: "5h pace", value: "97% used / 88% elapsed", detail: "9 pts above even"))
+        let full = clock(crossing, now: F.sessionMeasured)
+        #expect(p.status == "Likely full around \(full)")
+        #expect(p.statusNotes.first == "33 min before reset · blended estimate")
+        #expect(p.statusNotes.contains("Sustained rise over 60 min"))
+        #expect(p.estimate == nil)
+        #expect(p.scenario == nil)
+        #expect(p.accessibilityLabel.contains("9 percentage points above even"))
+    }
+
+    /// The first 01:03 reading alone: Watch, checking.
+    @Test func freshSessionIsChecking() throws {
+        let entry = try #require(K.frame(F.sessionRise, provider: .claude, name: "Claude Code").display(at: F.sessionMeasured).ranked.first)
+        let p = present(entry, at: F.sessionMeasured)
+        #expect(p.state == .watch)
+        #expect(p.tone == .watch)
+        let crossing = clock(try #require(entry.crossing), now: F.sessionMeasured)
+        #expect(p.status == "May fill around \(crossing) · checking")
+    }
+
+    @Test func reachedReplacesTheEstimate() throws {
+        let window = UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 100, resetsAt: F.sessionReset)
+        let frame = AssessmentEngine.ingest([K.input(window, at: F.sessionMeasured)], deviceID: "mac", history: UsageHistory(),
+                                            previous: [:], calendar: F.calendar)
+        let p = present(try #require(frame.display(at: F.sessionMeasured).ranked.first), at: F.sessionMeasured)
+        #expect(p.state == .reached)
+        #expect(p.tone == .danger)
+        #expect(p.status == "Limit reached · resets \(clock(F.sessionReset, now: F.sessionMeasured))")
+        #expect(p.estimate == nil)
+        #expect(p.leftText == nil)
+    }
+
+    @Test func staleReadingIsDatedAndMuted() throws {
+        let measured = F.sessionMeasured.addingTimeInterval(-7_200)
+        let window = UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 90, resetsAt: F.sessionReset)
+        let frame = AssessmentEngine.ingest([K.input(window, at: measured)], deviceID: "mac", history: UsageHistory(),
+                                            previous: [:], calendar: F.calendar)
+        let p = present(try #require(frame.display(at: F.sessionMeasured).unavailable.first), at: F.sessionMeasured)
+        #expect(p.state == .unavailable)
+        #expect(p.tone == .muted)
+        #expect(p.usedText == "90% then")
+        #expect(p.status == "Last measured at \(clock(measured, now: F.sessionMeasured))")
+        #expect(p.statusNotes == ["Estimate paused"] as [String])
+        #expect(p.marker == nil)
+        #expect(p.pace == nil)
+        #expect(p.estimate == nil)
+    }
+
+    @Test func justResetOmitsPace() throws {
+        let t = F.sessionMeasured
+        let window = UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 2,
+                                 resetsAt: t.addingTimeInterval(18_000 - 120), windowSeconds: 18_000)
+        let frame = AssessmentEngine.ingest([K.input(window, at: t)], deviceID: "mac", history: UsageHistory(), previous: [:],
+                                            calendar: F.calendar)
+        let p = present(try #require(frame.display(at: t).ranked.first), at: t)
+        #expect(p.pace == LimitPresentation.Line(label: "Just reset", value: "2% used"))
+        #expect(p.marker == nil)
+        #expect(p.estimate?.value == "Learning since reset")
+    }
+
+    /// Watch causes in words, through the display path.
+    @Test func watchCauses() throws {
+        func status(_ cause: WatchCause, used: Double) throws -> LimitPresentation {
+            var state = RiskState()
+            state.severity = .watch
+            state.cause = cause
+            let reading = LimitReading(used: used, measuredAt: K.now, start: nil, reset: F.grokReset, staleAt: .distantFuture)
+            let limit = LimitAssessment(id: LimitID(deviceID: "mac", instanceID: "i", sourceID: "w"), provider: .claude,
+                                        title: "Claude Code · Weekly", sourceKey: "w", kind: .window, isBreakdown: false,
+                                        reading: reading, pace: nil, evidence: nil,
+                                        decision: RiskDecision(severity: .watch, reason: nil, cause: cause, state: state))
+            return present(try #require(K.display([limit]).ranked.first), at: K.now)
+        }
+        let headroom = try status(.headroom, used: 99.6)
+        #expect(headroom.percentText == "99%")
+        #expect(headroom.status == "<1% left")
+        #expect(headroom.leftText == "<1% left")
+        #expect(try status(.closeAtReset, used: 80).status == "Close at reset")
+        #expect(try status(.held, used: 80).status == "Easing after a warning")
+    }
+
+    @Test func formatting() {
+        typealias P = LimitPresentation
+        #expect(P.percent(0) == "0%")
+        #expect(P.percent(0.4) == "<1%")
+        #expect(P.percent(31) == "31%")
+        #expect(P.percent(99.6) == "99%")
+        #expect(P.percent(100) == "100%")
+        #expect(P.percent(115.2) == "115%")
+        #expect(P.percent(.nan) == "–")
+        #expect(P.left(97) == "3% left")
+        #expect(P.left(99.6) == "<1% left")
+        #expect(P.left(120) == "0% left")
+        #expect(P.span(30) == "<1 min")
+        #expect(P.span(23 * 60) == "23 min")
+        #expect(P.span(3_600) == "60 min")
+        #expect(P.span(90 * 60) == "1h 30m")
+        #expect(P.span(5 * 3_600) == "5h")
+        #expect(P.span(101 * 3_600) == "4d 5h")
+        #expect(P.windowName(start: F.grokReset.addingTimeInterval(-604_800), reset: F.grokReset)?.label == "7-day")
+        #expect(P.windowName(start: F.sessionReset.addingTimeInterval(-18_000), reset: F.sessionReset)?.compact == "5h")
+        #expect(P.windowName(start: F.grokReset.addingTimeInterval(-30 * 86_400), reset: F.grokReset)?.label == "Cycle")
+        #expect(P.windowName(start: nil, reset: F.grokReset) == nil)
+        #expect(P.spoken(["Cursor · Grok Bot", "~97% at reset", "9 pts above even"])
+            == "Cursor, Grok Bot. about 97 percent at reset. 9 percentage points above even.")
+    }
+
+    /// The estimate detail for Grok Bot (§3.1 "Open the estimate").
+    @Test func grokEstimateExplanation() throws {
+        let entry = try #require(K.frame(F.grokBurst, provider: .cursor, name: "Cursor").display(at: F.grokMeasured).ranked.first)
+        let x = EstimateExplanation(entry, now: F.grokMeasured, calendar: F.calendar, locale: Self.locale)
+        let full = try #require(entry.limit.evidence?.scenario?.crossing)
+        #expect(x.title == "Grok Bot")
+        #expect(x.summary == "31% used. 69% left.")
+        #expect(x.limitName == "7-day limit")
+        #expect(x.rows.contains(EstimateExplanation.Row(label: "Even use by this reading", value: "33%")))
+        #expect(x.rows.contains(EstimateExplanation.Row(label: "Window average", value: "0.56 pts/hour")))
+        #expect(x.rows.contains(EstimateExplanation.Row(label: "Last 60 min", value: "5.97 pts/hour")))
+        #expect(x.rows.contains(EstimateExplanation.Row(label: "Estimate by reset", value: "~97%")))
+        #expect(x.rows.contains(EstimateExplanation.Row(label: "Confidence", value: "Low")))
+        #expect(x.notes.contains("We give recent activity extra weight for one hour. After that we use the 7-day average."))
+        #expect(x.notes.contains("If that last hour repeated until full, you would hit the limit at \(clock(full, now: F.grokMeasured)), 4d 5h early."))
+        #expect(x.notes.contains("Low confidence. Recent use changed sharply."))
+    }
+
+    // MARK: Palette fixtures (§3.7)
+
+    @Test func contrastFormula() {
+        #expect(abs(WarningPalette.contrast(0x000000, 0xFFFFFF) - 21) < 0.01)
+        #expect(abs(WarningPalette.contrast(0xB42318, 0xF2F2F2) - 5.87) < 0.01)     // the proposal's own figure
+        #expect(abs(WarningPalette.contrast(0x804000, 0xF2F2F2) - 7.075) < 0.01)
+    }
+
+    @Test(arguments: WarningPalette.Role.allCases, [false, true])
+    func warningTextIsLegibleOnEverySurface(role: WarningPalette.Role, increased: Bool) {
+        let colour = WarningPalette.text(role, increasedContrast: increased)
+        let minimum = increased ? 7.0 : 4.5
+        for surface in WarningPalette.lightSurfaces {
+            #expect(WarningPalette.contrast(colour.light, surface) >= minimum, "light \(role) on \(String(surface, radix: 16))")
+        }
+        for surface in WarningPalette.darkSurfaces {
+            #expect(WarningPalette.contrast(colour.dark, surface) >= minimum, "dark \(role) on \(String(surface, radix: 16))")
+        }
+    }
+}
