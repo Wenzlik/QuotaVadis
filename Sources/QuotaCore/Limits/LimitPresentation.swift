@@ -18,6 +18,18 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
             case .unavailable: "Unavailable"
             }
         }
+
+        /// The shape that carries the state where colour cannot (§3.7, tinted and monochrome widgets): stop for
+        /// reached, triangle for likely, diamond for watch, clock for a dated reading; nil for a neutral one.
+        public var symbol: String? {
+            switch self {
+            case .reached: "xmark.octagon.fill"
+            case .likely: "exclamationmark.triangle.fill"
+            case .watch: "diamond.fill"
+            case .unavailable: "clock"
+            case .within, .uncertain: nil
+            }
+        }
     }
 
     /// Semantic colour role. `danger` and `watch` use `WarningPalette`; `neutral` primary ink; `muted` secondary.

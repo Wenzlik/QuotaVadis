@@ -225,13 +225,5 @@ public struct LimitCard: View {
     }
 
     /// Stop for reached, triangle for likely, diamond for watch, clock for a dated reading (§4.5).
-    static func symbol(_ p: LimitPresentation) -> String? {
-        switch p.state {
-        case .reached: "xmark.octagon.fill"
-        case .likely: "exclamationmark.triangle.fill"
-        case .watch: "diamond.fill"
-        case .unavailable: "clock"
-        case .within, .uncertain: nil
-        }
-    }
+    static func symbol(_ p: LimitPresentation) -> String? { p.state.symbol }
 }

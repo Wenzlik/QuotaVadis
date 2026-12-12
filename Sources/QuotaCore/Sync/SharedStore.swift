@@ -49,6 +49,54 @@ public enum SharedStore {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?.appendingPathComponent("payload.json")
     }
 
+    /// The last payload a widget decoded, kept by the extension beside the file: shown, with its measurement dates,
+    /// while the file is missing or unreadable (§3.5 "no blank tile"). `clear()` removes it with the file.
+    static var lastKnownURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?.appendingPathComponent("payload.last-known.json")
+    }
+
+    static let mainPicksKey = "widgetMainPicks"
+
+    /// The host's main bar picks for the payload in the file, instance id → source key (§5.2): what the panel or the
+    /// iPhone shows as each provider's main bar. Local to this device beside the file, never synced. The host writes it
+    /// on every hand-off and on every pick change.
+    public static var mainPicks: [String: String] {
+        get { sharedDefaults.dictionary(forKey: mainPicksKey) as? [String: String] ?? [:] }
+        set { sharedDefaults.set(newValue, forKey: mainPicksKey) }
+    }
+
+    /// A widget's read: the file, or the last payload decoded before when the file is missing or unreadable.
+    public struct WidgetRead: Sendable, Equatable {
+        public var result: Result<DevicePayload, ReadFailure>
+        /// Why the file could not be used, when `result` is the last known payload.
+        public var lastKnown: ReadFailure?
+
+        public init(result: Result<DevicePayload, ReadFailure>, lastKnown: ReadFailure? = nil) {
+            self.result = result; self.lastKnown = lastKnown
+        }
+    }
+
+    public static func widgetRead() -> WidgetRead {
+        guard let url, let lastKnownURL else { return WidgetRead(result: .failure(.noContainer)) }
+        return widgetRead(at: url, lastKnown: lastKnownURL)
+    }
+
+    /// A good read refreshes the last known copy (only when it changed); a failed one falls back to that copy. A
+    /// confirmed empty read (`clear`) removes both, so it shows "No data yet" rather than an old Mac's numbers.
+    static func widgetRead(at url: URL, lastKnown: URL) -> WidgetRead {
+        let current = readResult(at: url)
+        switch current {
+        case .success:
+            if let data = try? Data(contentsOf: url), (try? Data(contentsOf: lastKnown)) != data {
+                try? data.write(to: lastKnown, options: .atomic)
+            }
+            return WidgetRead(result: current)
+        case .failure(let failure):
+            guard case .success(let previous) = readResult(at: lastKnown) else { return WidgetRead(result: current) }
+            return WidgetRead(result: .success(previous), lastKnown: failure)
+        }
+    }
+
     /// Last failure reason, for Settings and `defaults read`. nil after a successful write. Kept in the shared
     /// suite so the widget sees it too, and mirrored into the process's own defaults so
     /// `defaults read cz.zmrhal.QuotaVadis sharedStoreError` keeps working as a diagnostic.
@@ -113,7 +161,11 @@ public enum SharedStore {
 
     public static func clear() {
         guard let url else { lastError = "No App Group container for \(appGroup)"; return }
-        do { try clear(at: url); lastError = nil; lastWriteAt = nil }
+        do {
+            try clear(at: url)
+            if let lastKnownURL { try clear(at: lastKnownURL) }
+            lastError = nil; lastWriteAt = nil
+        }
         catch { lastError = error.localizedDescription }
     }
 

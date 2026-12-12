@@ -206,6 +206,15 @@ public struct MainBarPicks: Sendable, Hashable {
         return value == Self.automatic ? nil : value
     }
 
+    /// The picks of `device`'s instances, instance id → source key, for the widgets' hand-off (Automatic left out).
+    public func picks(for device: DevicePayload) -> [String: String] {
+        var out: [String: String] = [:]
+        for snapshot in device.snapshots {
+            if let pick = pick(device: device.deviceID, instance: snapshot.instanceID) { out[snapshot.instanceID] = pick }
+        }
+        return out
+    }
+
     public mutating func set(_ pick: String?, device: String, instance: String) {
         scoped[Self.key(device: device, instance: instance)] = pick ?? Self.automatic
     }
