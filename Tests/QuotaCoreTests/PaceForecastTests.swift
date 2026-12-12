@@ -58,10 +58,10 @@ struct PaceForecastTests {
     }
 
     @Test func paceExplanationEdges() {
-        // Rounded separately the even pace would read 48% (51 - 48 = 3, not 4): it is derived from used% and the label.
+        // Each number is rounded on its own: 51.4 -> 51, 47.6 -> 48, even though the label rounds 3.8 to 4.
         let mixed = UsagePace(elapsedFraction: 0.476, expectedPercent: 47.6, deltaPercent: 3.8)
         #expect(mixed.label == "4% over pace")
-        #expect(mixed.explanation.hasPrefix("4% over pace: you've used 51%, an even pace would be 47% by now (window elapsed 47%)."))
+        #expect(mixed.explanation.hasPrefix("4% over pace: you've used 51%, an even pace would be 48% by now (window elapsed 48%)."))
         // Window just started.
         #expect(UsagePace(elapsedFraction: 0, expectedPercent: 0, deltaPercent: 5).explanation
                 .hasPrefix("5% over pace: you've used 5%, an even pace would be 0% by now (window elapsed 0%)."))
@@ -75,6 +75,9 @@ struct PaceForecastTests {
                 .hasPrefix("3% over pace: you've used 53%, an even pace would be 50% by now"))
         #expect(UsagePace(elapsedFraction: 0.5, expectedPercent: 50, deltaPercent: -3).explanation
                 .hasPrefix("3% under pace: you've used 47%, an even pace would be 50% by now"))
+        // Out-of-range inputs are clamped to 0...100 for the even pace and elapsed share.
+        #expect(UsagePace(elapsedFraction: 1.006, expectedPercent: 100.6, deltaPercent: -10.6).explanation
+                .hasPrefix("11% under pace: you've used 90%, an even pace would be 100% by now (window elapsed 100%)."))
     }
 
     @Test func forecastRecentRate() throws {
