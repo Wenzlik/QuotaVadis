@@ -225,7 +225,7 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
         guard !windows.isEmpty || !credits.isEmpty || allowUnlimited else {
             throw ProviderError.decoding("No recognized usage limits or credits")
         }
-        guard windows.allSatisfy({ $0.usedPercent.isFinite && $0.usedPercent >= 0 }) else {
+        guard windows.allSatisfy({ UsagePace.measurable($0.usedPercent) }) else {
             throw ProviderError.decoding("Invalid usage percentage")
         }
         return self

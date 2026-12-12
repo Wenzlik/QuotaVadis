@@ -1,0 +1,35 @@
+import Foundation
+import Testing
+@testable import QuotaCore
+
+/// E3 final review fixes: each test fails if its finding comes back.
+struct FinalReviewFixTests {
+    private let t0 = AssessmentFixtures.date(2026, 12, 13, 0, 0)
+    private var reset: Date { t0.addingTimeInterval(6 * 3_600) }
+    private func at(_ offset: TimeInterval) -> Date { t0.addingTimeInterval(offset) }
+
+    private func snap(_ used: Double, at offset: TimeInterval, reset: Date? = nil, credits: [UsageCredits] = [],
+                      account: String = "a") -> UsageSnapshot {
+        UsageSnapshot(provider: .claude, account: account, plan: nil,
+                      windows: [UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: used,
+                                            resetsAt: reset ?? self.reset, windowSeconds: 18_000)],
+                      credits: credits, fetchedAt: at(offset))
+    }
+
+    private func input(_ snapshot: UsageSnapshot) -> MeasurementInput {
+        MeasurementInput(snapshot: snapshot, name: "Claude Code", failed: false, staleAt: snapshot.fetchedAt.addingTimeInterval(900))
+    }
+
+    /// 1: a finite reading beyond `Int` never crashes pace, alerts or the frame; a fetcher rejects it.
+    @Test func hugeReadingDoesNotCrash() throws {
+        let huge = snap(1e30, at: 3_600)
+        #expect(huge.windows[0].pace(now: at(3_600)) == nil)
+        #expect(throws: ProviderError.self) { try huge.validated() }
+        var engine = QuotaAlertEngine(warnAtPercent: 80, notifyOnReset: true)
+        let alerts = engine.evaluate(snapshots: [huge], now: at(3_600))
+        #expect(alerts.map(\.kind) == [.threshold])
+        let frame = AssessmentEngine.ingest([input(huge)], deviceID: "mac", history: UsageHistory(), previous: [:])
+        #expect(frame.limits.first?.pace == nil)
+        _ = frame.limits.map { LimitPresentation(DisplayFrame.Entry($0, at: at(3_600)), now: at(3_600)) }
+    }
+}

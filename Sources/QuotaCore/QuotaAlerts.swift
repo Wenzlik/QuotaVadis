@@ -113,7 +113,7 @@ public struct QuotaAlertEngine: Sendable {
                         if !above, notifyOnReset, snoozed[key] == nil {
                             alerts.append(QuotaAlert(kind: .reset, key: key,
                                                      title: "\(title): \(window.title) reset",
-                                                     body: "Back to \(Int(window.remainingPercent.rounded()))% available."))
+                                                     body: "Back to \(100 - LimitPresentation.wholePercent(window.usedPercent))% available."))
                         }
                     } else {
                         continue                    // same cycle: one event per threshold, a dip is a correction
@@ -126,8 +126,8 @@ public struct QuotaAlertEngine: Sendable {
                         if warnAtPercent <= 100, snoozed[key] == nil {
                             let reset = window.resetsAt.map { " · resets \($0.relativeLabel)" } ?? ""
                             alerts.append(QuotaAlert(kind: .threshold, key: key,
-                                                     title: "\(title): \(window.title) at \(Int(window.usedPercent.rounded()))%",
-                                                     body: "\(Int(window.remainingPercent.rounded()))% left\(reset)" +
+                                                     title: "\(title): \(window.title) at \(LimitPresentation.percent(window.usedPercent))",
+                                                     body: "\(LimitPresentation.left(window.usedPercent))\(reset)" +
                                                         (snapshot.provider == .codex && window.kind == .model ? ". Applies to this model limit only." : "")))
                         }
                     }
@@ -139,7 +139,7 @@ public struct QuotaAlertEngine: Sendable {
                     if notifyOnReset, window.usedPercent < 15, snoozed[key] == nil {
                         alerts.append(QuotaAlert(kind: .reset, key: key,
                                                  title: "\(title): \(window.title) reset",
-                                                 body: "Back to \(Int(window.remainingPercent.rounded()))% available."))
+                                                 body: "Back to \(100 - LimitPresentation.wholePercent(window.usedPercent))% available."))
                     }
                 }
             }
@@ -187,7 +187,7 @@ public struct QuotaAlertEngine: Sendable {
                 mark("reached"); mark("likely")
                 guard snoozed[key] == nil else { continue }
                 alerts.append(QuotaAlert(kind: .reached, key: key, title: "\(limit.title): reached",
-                                         body: "\(Int(limit.used.rounded()))% used.\(resets)\(measured)"))
+                                         body: "\(LimitPresentation.percent(limit.used)) used.\(resets)\(measured)"))
             case .likely?:
                 guard !handled("likely"), !handled("reached"), limit.evidence?.isLocal != true,
                       let crossing = entry.crossing, crossing > now,
@@ -196,7 +196,7 @@ public struct QuotaAlertEngine: Sendable {
                 guard snoozed[key] == nil else { continue }
                 let at = crossing.appFormatted(date: .omitted, time: .shortened)
                 alerts.append(QuotaAlert(kind: .likely, key: key, title: "\(limit.title): likely full",
-                                         body: "\(Int(limit.used.rounded()))% used. The estimate puts full usage at \(at).\(resets)\(measured)"))
+                                         body: "\(LimitPresentation.percent(limit.used)) used. The estimate puts full usage at \(at).\(resets)\(measured)"))
             default:
                 continue
             }

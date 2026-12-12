@@ -22,7 +22,7 @@ public extension UsageWindow {
 
     /// Pace vs even consumption over the window. Nil when the window is not active or has no measurable length.
     func pace(now: Date = .now, calendar: Calendar = .current) -> UsagePace? {
-        guard let resetsAt, let start = windowStart(calendar: calendar), now >= start, now < resetsAt else { return nil }
+        guard UsagePace.measurable(usedPercent), let resetsAt, let start = windowStart(calendar: calendar), now >= start, now < resetsAt else { return nil }
         let length = resetsAt.timeIntervalSince(start)
         guard length > 0 else { return nil }
         let elapsedFraction = min(max((now.timeIntervalSince(start) / length), 0), 1)
@@ -43,6 +43,9 @@ public struct UsagePace: Sendable, Hashable {
         self.expectedPercent = expectedPercent
         self.deltaPercent = deltaPercent
     }
+
+    /// A reading pace can describe: finite and within the estimator's range, so every label stays a whole number.
+    static func measurable(_ used: Double) -> Bool { used.isFinite && used >= 0 && used <= RateEstimator.maxPercent }
 
     public enum Status: Sendable, Hashable {
         case onPace, under, over

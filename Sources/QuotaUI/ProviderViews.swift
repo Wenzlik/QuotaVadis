@@ -199,7 +199,7 @@ public struct RiskSummaryCard: View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(top.risk >= .atRisk ? "Most at risk" : "Closest limit").font(.caption).foregroundStyle(.secondary)
-                Text("\(Int(top.usedPercent.rounded()))%")
+                Text("\(LimitPresentation.wholePercent(top.usedPercent))%")
                     .font(.title.weight(.semibold).monospacedDigit())
                     .riskTextStyle(top.risk)
                 Text(top.title).font(.caption).lineLimit(1)
@@ -269,7 +269,7 @@ public struct LimitBar: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(window.title).font(.callout)
                         Spacer()
-                        Text("\(Int(window.usedPercent.rounded()))%")
+                        Text("\(LimitPresentation.wholePercent(window.usedPercent))%")
                             .font(.callout.weight(.semibold).monospacedDigit())
                             .riskTextStyle(risk)
                     }
@@ -294,7 +294,7 @@ public struct LimitBar: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(window.title).font(.caption)
                         Spacer()
-                        Text("\(Int(window.usedPercent.rounded()))%")
+                        Text("\(LimitPresentation.wholePercent(window.usedPercent))%")
                             .font(.caption.weight(.semibold).monospacedDigit())
                             .riskTextStyle(risk)
                     }
@@ -455,7 +455,7 @@ public struct UsageBar: View {
                         ResetLabel(reset: reset)
                     }
                     // A fixed column: "5%" and "32%" line up, so the reset labels beside them do too.
-                    Text("\(Int(window.usedPercent.rounded()))%")
+                    Text("\(LimitPresentation.wholePercent(window.usedPercent))%")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .riskTextStyle(risk)
                         .frame(minWidth: 34, alignment: .trailing)

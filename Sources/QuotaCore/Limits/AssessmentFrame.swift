@@ -174,7 +174,7 @@ public enum AssessmentEngine {
 
     /// §4.2 pace of a budget whose cycle start is known, from the fifth minute on (as for windows).
     static func pace(used: Double, start: Date?, reset: Date?, at t: Date) -> UsagePace? {
-        guard let start, let reset, t.timeIntervalSince(start) >= 300, t < reset else { return nil }
+        guard UsagePace.measurable(used), let start, let reset, t.timeIntervalSince(start) >= 300, t < reset else { return nil }
         let length = reset.timeIntervalSince(start)
         guard length > 0 else { return nil }
         let expected = min(max(t.timeIntervalSince(start) / length, 0), 1) * 100
