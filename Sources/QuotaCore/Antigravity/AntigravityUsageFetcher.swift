@@ -24,21 +24,29 @@ public struct AntigravityUsageFetcher: UsageFetcher {
 
     static func snapshot(summary: AntigravityQuotaSummary, status: AntigravityUserStatus?) -> UsageSnapshot {
         var windows: [UsageWindow] = []
+        var availability: [String: SourceAvailability] = [:]
         for group in summary.response?.groups ?? [] {
             for (index, bucket) in (group.buckets ?? []).enumerated() {
                 guard let remaining = bucket.remainingFraction else { continue }
-                let kind = UsageWindow.Kind(rawValue: bucket.window ?? "") ?? .weekly
+                let declared = UsageWindow.Kind(rawValue: bucket.window ?? "")
+                // An unknown bucket kind still displays as weekly, but its length is recorded as unknown.
+                let kind = declared ?? .weekly
                 let title = Self.groupTitle(group.displayName ?? bucket.displayName ?? bucket.bucketId ?? "Quota")
                 // Stable across fetches without a bucket id, so a main-bar pick or menu bar choice survives refresh.
-                windows.append(UsageWindow(id: bucket.bucketId ?? "\(title)·\(kind.rawValue)·\(index)", kind: kind, title: title,
+                let id = bucket.bucketId ?? "\(title)·\(kind.rawValue)·\(index)"
+                if !(remaining.isFinite && (0...1).contains(remaining)) { availability[id] = .invalid }
+                windows.append(UsageWindow(id: id, kind: kind, title: title,
                                            usedPercent: (1 - remaining) * 100,
-                                           resetsAt: ISO8601DateFormatter.parseAny(bucket.resetTime)))
+                                           resetsAt: ISO8601DateFormatter.parseAny(bucket.resetTime),
+                                           role: .serviceLimit, durationOrigin: declared == nil ? .unknown : .reported))
             }
         }
         // `planInfo.planName` is legacy Windsurf/Codeium plan data ("Pro" even on a free Google account);
         // the Antigravity tier lives in `userTier`.
         let us = status?.userStatus
-        return UsageSnapshot(provider: .gemini, account: us?.email, plan: Self.tierLabel(us?.userTier), seat: nil, windows: windows)
+        var snapshot = UsageSnapshot(provider: .gemini, account: us?.email, plan: Self.tierLabel(us?.userTier), seat: nil, windows: windows)
+        snapshot.sourceAvailability = availability.isEmpty ? nil : availability
+        return snapshot
     }
 
     static func tierLabel(_ tier: AntigravityUserStatus.Tier?) -> String? {

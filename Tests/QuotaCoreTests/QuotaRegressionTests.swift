@@ -34,3 +34,65 @@ import Testing
         _ = try CodexUsageFetcher.snapshot(from: r, account: nil, fallbackPlan: nil).validated(allowUnlimited: r.credits?.unlimited == true)
     }
 }
+
+// MARK: - A2 · classification is optional semantics: what is shown and alerted stays as it was
+
+private func cursorFixture() throws -> CursorUsageSummary {
+    let url = try #require(Bundle.module.url(forResource: "cursor_usage", withExtension: "json", subdirectory: "Fixtures"))
+    return try JSONDecoder().decode(CursorUsageSummary.self, from: Data(contentsOf: url))
+}
+
+@Test func failedBotLeavesPlanLayoutAndAlertsAsTheyWere() throws {
+    let r = try cursorFixture()
+    let failed = CursorUsageFetcher.snapshot(from: r, bot: nil, account: nil)
+    let none = CursorUsageFetcher.snapshot(from: r, bot: CursorBotUsage(nextResetTimestampUtc: nil, usagePercent: 0, hasNonZeroIncludedLimit: false), account: nil)
+    // Same windows, credits and layout whether the bot read failed or the account has no bot; only the
+    // availability note differs.
+    #expect(failed.windows == none.windows)
+    #expect(failed.credits == none.credits)
+    #expect(failed.overviewLayout().main?.id == "plan")
+    #expect(failed.overviewWindows.map(\.id) == none.overviewWindows.map(\.id))
+    #expect(failed.sourceAvailability != none.sourceAvailability)
+    var a = QuotaAlertEngine(warnAtPercent: 60, notifyOnReset: true)
+    var b = QuotaAlertEngine(warnAtPercent: 60, notifyOnReset: true)
+    #expect(a.evaluate(snapshots: [failed]).map(\.id) == b.evaluate(snapshots: [none]).map(\.id))
+    // A saved Grok Bot pick survives the failed read (the picker shows Default, the stored value stays).
+    #expect(failed.reportedWindowID("grok-bot") == nil)
+}
+
+/// Characterization: alerts do not read `role` yet, so growth of Cursor's included dollars still raises the paid
+/// extra-usage alert (Docs/redesign-astra-6.3.md §2.2). Phase D3 gates growth alerts on `.cappedBudget`/`.paidMeter`.
+@Test func includedMirrorStillEntersGrowthAlertsToday() throws {
+    let r = try cursorFixture()
+    let before = CursorUsageFetcher.snapshot(from: r, bot: nil, account: nil)
+    var after = before
+    after.credits[0].used += 1
+    #expect(after.credits[0].role == .includedMirror)
+    var engine = QuotaAlertEngine(warnAtPercent: 90, notifyOnReset: false)
+    _ = engine.evaluate(snapshots: [before])
+    let alerts = engine.evaluate(snapshots: [after])
+    #expect(alerts.map(\.kind) == [.extraUsageUnexpected])
+    #expect(alerts.first?.key == "cursor/credit/plan")
+}
+
+@Test func unlimitedAndBalanceOnlyCodexStillValidate() throws {
+    let unlimited = try JSONDecoder().decode(CodexUsageResponse.self, from: Data(#"{"credits":{"unlimited":true}}"#.utf8))
+    let u = try CodexUsageFetcher.snapshot(from: unlimited, account: nil, fallbackPlan: nil).validated(allowUnlimited: true)
+    #expect(u.windows.isEmpty && u.credits.isEmpty)
+    #expect(u.sourceAvailability == ["balance": .unlimited])
+    let balance = try JSONDecoder().decode(CodexUsageResponse.self, from: Data(#"{"credits":{"has_credits":true,"balance":10}}"#.utf8))
+    let b = try CodexUsageFetcher.snapshot(from: balance, account: nil, fallbackPlan: nil).validated()
+    #expect(b.credits.map(\.role) == [.balance])
+    #expect(b.credits.first?.usedPercent == 0)          // today's display: "0 / 10 credits"
+}
+
+/// Characterization: an Antigravity answer without usable buckets maps to an empty snapshot that `validated()` would
+/// reject, but the fetcher does not validate yet, so it is shown as an empty success. Left for a later phase.
+@Test func antigravityWithoutBucketsIsNotValidatedYet() throws {
+    for json in [#"{"response":{"groups":[]}}"#, #"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"window":"weekly"}]}]}}"#] {
+        let s = AntigravityUsageFetcher.snapshot(summary: try JSONDecoder().decode(AntigravityQuotaSummary.self, from: Data(json.utf8)), status: nil)
+        #expect(s.windows.isEmpty)
+        #expect(s.sourceAvailability == nil)
+        #expect(throws: ProviderError.self) { try s.validated() }
+    }
+}

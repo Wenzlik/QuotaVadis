@@ -51,7 +51,8 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
     /// Shown in the collapsed row. False for breakdown sub-windows (Cursor Auto/Other, Codex extra limits).
     public var prominent: Bool
 
-    public init(id: String, kind: Kind, title: String, usedPercent: Double, resetsAt: Date?, prominent: Bool = true, windowSeconds: TimeInterval? = nil) {
+    public init(id: String, kind: Kind, title: String, usedPercent: Double, resetsAt: Date?, prominent: Bool = true, windowSeconds: TimeInterval? = nil,
+                role: LimitRole? = nil, durationOrigin: DurationOrigin? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -59,10 +60,33 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
         self.resetsAt = resetsAt
         self.prominent = prominent
         self.windowSeconds = windowSeconds
+        self.role = role
+        self.durationOrigin = durationOrigin
     }
 
     /// Nominal length of the rolling window when the provider reports it; nil = derive from `kind`.
     public var windowSeconds: TimeInterval?
+    /// What this window is (optional semantics, see `LimitRole`); nil from older payloads.
+    public var role: LimitRole?
+    /// Where `windowSeconds` (or the kind-based length) comes from; nil from older payloads.
+    public var durationOrigin: DurationOrigin?
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, usedPercent, resetsAt, prominent, windowSeconds, role, durationOrigin
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        title = try c.decode(String.self, forKey: .title)
+        usedPercent = try c.decode(Double.self, forKey: .usedPercent)
+        resetsAt = try c.decodeIfPresent(Date.self, forKey: .resetsAt)
+        prominent = try c.decode(Bool.self, forKey: .prominent)
+        windowSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .windowSeconds)
+        role = c.decodeSemantic(LimitRole.self, forKey: .role)
+        durationOrigin = c.decodeSemantic(DurationOrigin.self, forKey: .durationOrigin)
+    }
 
     public var remainingPercent: Double { max(0, 100 - usedPercent) }
 
@@ -95,8 +119,17 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
     public var resetCreditExpiries: [Date]
     public var fetchedAt: Date
     public var deviceName: String
+    /// Optional sources of this snapshot without a usable reading (a failed Grok Bot read, an invalid bucket) or with
+    /// an explicit state (unlimited, not allocated), keyed by the window or credit id they feed. nil from older payloads.
+    /// A snapshot with an `.unavailable` or `.invalid` entry is partial: its other readings stay valid.
+    public var sourceAvailability: [String: SourceAvailability]?
 
     public var id: String { "\(deviceName)/\(instanceID)" }
+
+    /// Some optional source of this snapshot failed or answered unusably.
+    public var isPartial: Bool {
+        sourceAvailability?.values.contains { $0 == .unavailable || $0 == .invalid } ?? false
+    }
 
     public init(provider: ProviderID, instanceID: String? = nil, account: String?, organization: String? = nil, plan: String?, seat: String? = nil, windows: [UsageWindow], credits: [UsageCredits] = [], resetCreditsAvailable: Int? = nil, resetCreditExpiries: [Date] = [], fetchedAt: Date = .now, deviceName: String = DeviceInfo.name) {
         self.provider = provider
@@ -115,6 +148,7 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case provider, instanceID, account, organization, plan, seat, windows, credits, resetCreditsAvailable, resetCreditExpiries, fetchedAt, deviceName
+        case sourceAvailability
     }
 
     public init(from decoder: Decoder) throws {
@@ -131,6 +165,7 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
         resetCreditExpiries = try c.decodeIfPresent([Date].self, forKey: .resetCreditExpiries) ?? []
         fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt) ?? .distantPast
         deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
+        sourceAvailability = c.decodeAvailability(forKey: .sourceAvailability)
     }
 
     /// Header subtitle: organization, plan and seat in one line.
@@ -274,9 +309,11 @@ public struct UsageCredits: Codable, Sendable, Hashable, Identifiable {
     public var resetsAt: Date?
     /// Approximate USD value of one credit, for the "(~$…)" hint. nil for money or when no rate is known.
     public var approxUSDPerCredit: Double?
+    /// Budget, meter, balance or a mirror of a window (optional semantics, see `LimitRole`); nil from older payloads.
+    public var role: LimitRole?
 
     public init(id: String, title: String, used: Double, limit: Double?, currency: String = "USD", resetsAt: Date? = nil,
-                approxUSDPerCredit: Double? = nil) {
+                approxUSDPerCredit: Double? = nil, role: LimitRole? = nil) {
         self.id = id
         self.title = title
         self.used = used
@@ -284,6 +321,23 @@ public struct UsageCredits: Codable, Sendable, Hashable, Identifiable {
         self.currency = currency
         self.resetsAt = resetsAt
         self.approxUSDPerCredit = approxUSDPerCredit
+        self.role = role
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, used, limit, currency, resetsAt, approxUSDPerCredit, role
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        used = try c.decode(Double.self, forKey: .used)
+        limit = try c.decodeIfPresent(Double.self, forKey: .limit)
+        currency = try c.decode(String.self, forKey: .currency)
+        resetsAt = try c.decodeIfPresent(Date.self, forKey: .resetsAt)
+        approxUSDPerCredit = try c.decodeIfPresent(Double.self, forKey: .approxUSDPerCredit)
+        role = c.decodeSemantic(LimitRole.self, forKey: .role)
     }
 
     public var isCredits: Bool { currency == Self.creditUnit }

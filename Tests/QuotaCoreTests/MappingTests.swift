@@ -16,7 +16,7 @@ private func fixture(_ name: String) throws -> Data {
     #expect(s.secondaryWindow?.usedPercent == 61)
     #expect(s.primaryWindow?.resetsAt != nil)
     #expect(s.worstWindow?.id == "weekly")
-    #expect(s.credits == [UsageCredits(id: "extra", title: "Extra usage", used: 15.65, limit: 5, currency: "USD")])
+    #expect(s.credits == [UsageCredits(id: "extra", title: "Extra usage", used: 15.65, limit: 5, currency: "USD", role: .cappedBudget)])
 }
 
 @Test func claudeUsageLimitResets() throws {
@@ -418,4 +418,156 @@ private actor Counter { var n = 0; func bump() { n += 1 } }
     #expect(key.count == 16)
     #expect(ChromiumCookieStore.decrypt(Data("v10".utf8), key: key, hostKey: ".claude.ai") == nil)
     #endif
+}
+
+// MARK: - A2 · limit classification (optional semantics; display and alerts unchanged)
+
+@Test func claudeLimitsAreServiceLimitsByContract() throws {
+    let s = ClaudeUsageFetcher.snapshot(from: try JSONDecoder().decode(ClaudeUsageResponse.self, from: fixture("claude_usage")), plan: "max")
+    #expect(s.windows.allSatisfy { $0.role == .serviceLimit && $0.durationOrigin == .providerContract })
+    // Scoped model limits (old per-model keys and the newer `limits` list) are their own weekly limits.
+    #expect(s.windows.filter { $0.kind == .model }.map(\.id) == ["weekly-sonnet", "weekly-fable"])
+    #expect(s.windows.filter { $0.kind == .model }.allSatisfy { $0.windowSeconds == 604_800 })
+    #expect(s.credits.first?.role == .cappedBudget)
+    #expect(s.credits.first?.resetsAt == nil)          // extra usage never borrows the session reset
+    #expect(s.sourceAvailability == nil)
+    #expect(!s.isPartial)
+}
+
+@Test func claudeExtraUsageWithoutCapIsAPaidMeter() throws {
+    for json in [#"{"extra_usage":{"is_enabled":true,"used_credits":250,"currency":"USD"}}"#,
+                 #"{"spend":{"enabled":true,"used":{"amount_minor":250,"currency":"USD","exponent":2}}}"#,
+                 #"{"extra_usage":{"is_enabled":true,"used_credits":250,"monthly_limit":0,"currency":"USD"}}"#] {
+        let s = ClaudeUsageFetcher.snapshot(from: try JSONDecoder().decode(ClaudeUsageResponse.self, from: Data(json.utf8)), plan: nil)
+        #expect(s.credits.map(\.role) == [.paidMeter], "\(json)")
+    }
+}
+
+@Test func codexDurationsBalanceAndUnlimited() throws {
+    let json = #"{"rate_limit":{"primary_window":{"used_percent":10,"reset_at":1788806972},"secondary_window":{"used_percent":20,"reset_at":1789306972,"limit_window_seconds":86400}},"credits":{"has_credits":true,"balance":"120"}}"#
+    let s = CodexUsageFetcher.snapshot(from: try JSONDecoder().decode(CodexUsageResponse.self, from: Data(json.utf8)), account: nil, fallbackPlan: nil)
+    // No length reported: still laid out as a 5 h session, but the length is unknown, not a contract.
+    let primary = try #require(s.windows.first)
+    #expect(primary.kind == .session && primary.windowSeconds == 18_000)
+    #expect(primary.durationOrigin == .unknown)
+    // An exact 1-day length is reported, yet the length classes call it "Weekly": ambiguous, kept as is.
+    let daily = try #require(s.windows.last)
+    #expect(daily.kind == .weekly && daily.title == "Weekly" && daily.windowSeconds == 86_400)
+    #expect(daily.durationOrigin == .reported)
+    #expect(s.windows.allSatisfy { $0.role == .serviceLimit })
+    // A prepaid balance keeps its display (0 used of the balance) but is classified as a balance, not 0% of a cap.
+    let balance = try #require(s.credits.first { $0.id == "balance" })
+    #expect(balance.role == .balance && balance.used == 0 && balance.limit == 120)
+    #expect(s.sourceAvailability == nil)
+
+    let unlimitedJSON = #"{"rate_limit":{"primary_window":{"used_percent":10,"reset_at":1788806972,"limit_window_seconds":18000}},"credits":{"has_credits":true,"unlimited":true,"balance":"0"}}"#
+    let u = CodexUsageFetcher.snapshot(from: try JSONDecoder().decode(CodexUsageResponse.self, from: Data(unlimitedJSON.utf8)), account: nil, fallbackPlan: nil)
+    #expect(u.credits.isEmpty)
+    #expect(u.sourceAvailability == ["balance": .unlimited])
+    #expect(!u.isPartial)
+    #expect(u.windows.first?.durationOrigin == .reported)
+}
+
+@Test func codexWorkspaceCreditCapIsABudget() throws {
+    let capped = #"{"spend_control":{"individual_limit":{"limit":"2500","used":"1240","unit":"credit"}}}"#
+    let open = #"{"spend_control":{"individual_limit":{"used":"1240","unit":"credit"}}}"#
+    func role(_ json: String) throws -> LimitRole? {
+        CodexUsageFetcher.snapshot(from: try JSONDecoder().decode(CodexUsageResponse.self, from: Data(json.utf8)), account: nil, fallbackPlan: nil)
+            .credits.first?.role
+    }
+    #expect(try role(capped) == .cappedBudget)
+    #expect(try role(open) == .paidMeter)
+}
+
+@Test func cursorIncludedDollarsMirrorThePlanWindow() throws {
+    let s = CursorUsageFetcher.snapshot(from: try JSONDecoder().decode(CursorUsageSummary.self, from: fixture("cursor_usage")), account: nil)
+    #expect(s.windows.allSatisfy { $0.role == .serviceLimit && $0.durationOrigin == .calendarEstimate })
+    #expect(s.credits.map(\.role) == [.includedMirror, .cappedBudget])
+    // The mirror shares the window's id: one limit, two views.
+    #expect(s.windows.contains { $0.id == s.credits[0].id })
+}
+
+@Test func cursorPooledSeatHasNoMirror() throws {
+    let json = #"{"billingCycleEnd":"2026-09-22T17:25:37.000Z","membershipType":"enterprise","individualUsage":{"plan":{"enabled":true,"used":713,"limit":2000,"totalPercentUsed":2.852,"autoPercentUsed":2.852,"apiPercentUsed":0},"onDemand":{"enabled":true,"used":40}}}"#
+    let s = CursorUsageFetcher.snapshot(from: try JSONDecoder().decode(CursorUsageSummary.self, from: Data(json.utf8)), account: nil)
+    #expect(s.credits.map(\.id) == ["on-demand"])
+    #expect(s.credits.first?.role == .paidMeter)      // on-demand without a cap
+    #expect(s.windows.map(\.role) == [.serviceLimit, .serviceLimit, .serviceLimit])
+    // Auto equal to the total stays a minor row (not "binding"), but it is still a real allowance.
+    #expect(s.windows.first { $0.id == "auto" }?.prominent == false)
+}
+
+@Test func cursorBotAvailability() throws {
+    let r = try JSONDecoder().decode(CursorUsageSummary.self, from: fixture("cursor_usage"))
+    // Failed bot read: the plan stays, the bot is unknown, the snapshot is partial.
+    let failed = CursorUsageFetcher.snapshot(from: r, bot: nil, account: nil)
+    #expect(failed.sourceAvailability == ["grok-bot": .unavailable])
+    #expect(failed.isPartial)
+    #expect(failed.windows.map(\.id) == ["plan", "auto", "api"])
+    // Answered without a reading: unavailable too.
+    let empty = CursorUsageFetcher.snapshot(from: r, bot: CursorBotUsage(nextResetTimestampUtc: nil, usagePercent: nil, hasNonZeroIncludedLimit: true), account: nil)
+    #expect(empty.sourceAvailability == ["grok-bot": .unavailable])
+    // The provider says there is no bot allocation: explicit, not a failure.
+    let none = CursorUsageFetcher.snapshot(from: r, bot: CursorBotUsage(nextResetTimestampUtc: nil, usagePercent: 0, hasNonZeroIncludedLimit: false), account: nil)
+    #expect(none.sourceAvailability == ["grok-bot": .notAllocated])
+    #expect(!none.isPartial)
+    // Own period reported: length is reported. Reset without start: unknown, though it still lays out as weekly.
+    let dated = try JSONDecoder().decode(CursorBotUsage.self, from: Data(#"{"currentPeriodStart":"2026-09-01T07:33:00.000Z","nextResetTimestampUtc":"2026-09-08T07:33:00.000Z","usagePercent":31,"hasNonZeroIncludedLimit":true}"#.utf8))
+    let bot = try #require(CursorUsageFetcher.snapshot(from: r, bot: dated, account: nil).windows.first { $0.id == "grok-bot" })
+    #expect(bot.role == .serviceLimit && bot.durationOrigin == .reported && bot.windowSeconds == 604_800)
+    let undated = CursorBotUsage(nextResetTimestampUtc: "2026-09-08T07:33:00.000Z", usagePercent: 31, hasNonZeroIncludedLimit: true)
+    let loose = try #require(CursorUsageFetcher.snapshot(from: r, bot: undated, account: nil).windows.first { $0.id == "grok-bot" })
+    #expect(loose.kind == .weekly && loose.durationOrigin == .unknown && loose.windowSeconds == nil)
+    let ok = CursorUsageFetcher.snapshot(from: r, bot: dated, account: nil)
+    #expect(ok.sourceAvailability == nil)
+    // A nonsensical percentage is kept as reported but flagged.
+    let bad = CursorBotUsage(nextResetTimestampUtc: nil, usagePercent: -4, hasNonZeroIncludedLimit: true)
+    #expect(CursorUsageFetcher.snapshot(from: r, bot: bad, account: nil).sourceAvailability == ["grok-bot": .invalid])
+}
+
+@Test func antigravityDurationsAndInvalidBuckets() throws {
+    let summary = #"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"g-week","window":"weekly","remainingFraction":0.75},{"bucketId":"g-odd","window":"daily","remainingFraction":0.5},{"bucketId":"g-bad","window":"weekly","remainingFraction":1.5},{"bucketId":"g-none","window":"weekly"}]}]}}"#
+    let s = AntigravityUsageFetcher.snapshot(summary: try JSONDecoder().decode(AntigravityQuotaSummary.self, from: Data(summary.utf8)), status: nil)
+    // A bucket without a reading is skipped, as before.
+    #expect(s.windows.map(\.id) == ["g-week", "g-odd", "g-bad"])
+    #expect(s.windows.allSatisfy { $0.role == .serviceLimit })
+    // An unknown bucket kind still displays as weekly; its length is unknown.
+    #expect(s.windows.map(\.kind) == [.weekly, .weekly, .weekly])
+    #expect(s.windows.map(\.durationOrigin) == [.reported, .unknown, .reported])
+    // An out-of-range fraction keeps today's (negative) value but is flagged invalid; the snapshot is partial.
+    #expect(abs(s.windows[2].usedPercent - -50) < 0.001)
+    #expect(s.sourceAvailability == ["g-bad": .invalid])
+    #expect(s.isPartial)
+}
+
+@Test func semanticFieldsAreOptionalOnTheWire() throws {
+    // Older payloads (no semantic keys) decode with nil.
+    let oldWindow = #"{"id":"w1","kind":"session","title":"Session","usedPercent":50,"prominent":true}"#
+    let w = try JSONDecoder().decode(UsageWindow.self, from: Data(oldWindow.utf8))
+    #expect(w.role == nil && w.durationOrigin == nil && w.windowSeconds == nil)
+    let oldCredit = #"{"id":"extra","title":"Extra usage","used":1.5,"currency":"USD"}"#
+    let c = try JSONDecoder().decode(UsageCredits.self, from: Data(oldCredit.utf8))
+    #expect(c.role == nil && c.limit == nil)
+    let oldSnapshot = #"{"provider":"cursor","windows":[],"credits":[]}"#
+    #expect(try JSONDecoder().decode(UsageSnapshot.self, from: Data(oldSnapshot.utf8)).sourceAvailability == nil)
+
+    // Values this build does not know decode as nil (or are dropped) instead of failing the snapshot.
+    let future = #"{"provider":"cursor","windows":[{"id":"w1","kind":"session","title":"S","usedPercent":5,"prominent":true,"role":"somethingNew","durationOrigin":"lunar"}],"credits":[{"id":"x","title":"X","used":1,"currency":"USD","role":"futureRole"}],"sourceAvailability":{"grok-bot":"unavailable","other":"futureState"}}"#
+    let f = try JSONDecoder().decode(UsageSnapshot.self, from: Data(future.utf8))
+    #expect(f.windows.first?.role == nil && f.windows.first?.durationOrigin == nil)
+    #expect(f.credits.first?.role == nil)
+    #expect(f.sourceAvailability == ["grok-bot": .unavailable])
+
+    // Without semantics nothing new is written, so older readers see the same shape.
+    let plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(UsageWindow(id: "w", kind: .weekly, title: "W", usedPercent: 1, resetsAt: nil))) as? [String: Any]
+    #expect(plain?.keys.sorted() == ["id", "kind", "prominent", "title", "usedPercent"])
+
+    // With semantics, a round trip keeps them.
+    var snapshot = UsageSnapshot(provider: .cursor, account: nil, plan: nil,
+                                 windows: [UsageWindow(id: "plan", kind: .monthly, title: "Included total", usedPercent: 3, resetsAt: nil,
+                                                       role: .serviceLimit, durationOrigin: .calendarEstimate)],
+                                 credits: [UsageCredits(id: "plan", title: "Included usage", used: 0.6, limit: 20, role: .includedMirror)],
+                                 fetchedAt: Date(timeIntervalSince1970: 1_788_800_000), deviceName: "Mac")
+    snapshot.sourceAvailability = ["grok-bot": .unavailable]
+    #expect(try JSONDecoder().decode(UsageSnapshot.self, from: JSONEncoder().encode(snapshot)) == snapshot)
 }
