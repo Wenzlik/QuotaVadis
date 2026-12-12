@@ -651,6 +651,38 @@ private struct Payload064: Decodable {
     #expect(stripped.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(60)) == nil)
 }
 
+/// The recent scenario's 15 min lifetime ends the scenario, not the Mac's confirmed central prediction: the phone
+/// keeps Likely as long as the Mac does (E3-fix1 #3).
+@Test func expiredScenarioKeepsTheCentralPrediction() throws {
+    let measured = AssessmentFixtures.sessionMeasured
+    let s = EvidenceFixture.snapshot
+    func edit(validUntil: Date?) throws -> DevicePayload {
+        var payload = try EvidenceFixture.edited { json in
+            var envelope = json["limitEvidence"] as! [String: Any]
+            var entry = (envelope["entries"] as! [[String: Any]])[0]
+            entry["weight"] = 0.0
+            entry["baselineRate"] = 8.0       // 97% + 8/h: full at about 01:25, before the 01:39 reset
+            entry["recentRate"] = 20.0        // recent-only: full at about 01:12
+            entry["credibleRise"] = true
+            entry["validUntil"] = validUntil.map { ISO8601DateFormatter().string(from: $0) }
+            entry["staleAt"] = ISO8601DateFormatter().string(from: measured.addingTimeInterval(3_600))
+            envelope["entries"] = [entry]
+            json["limitEvidence"] = envelope
+        }
+        payload.providerStatuses = [ProviderSyncStatus(instanceID: s.instanceID, provider: .claude, state: .fresh(s),
+                                                       lastAttemptAt: nil, refreshInterval: 1_800)]
+        return payload
+    }
+    let central = try #require(edit(validUntil: nil).limitEvidence?.entries.first?.estimate())
+    let payload = try edit(validUntil: central.validUntil)
+    let entry = try #require(payload.evidence(for: s.windows[0], in: s, now: measured.addingTimeInterval(60)))
+    let scenario = try #require(entry.scenario())
+    #expect(scenario.validUntil < central.validUntil)
+    let later = scenario.validUntil.addingTimeInterval(60)
+    #expect(payload.evidence(for: s.windows[0], in: s, now: later)?.severity == .likely)
+    #expect(payload.evidence(for: s.windows[0], in: s, now: central.validUntil) == nil)
+}
+
 /// The phone's local forecast follows the same health check: a status past its own deadline has no prediction,
 /// though the snapshot's `fetchedAt` is recent.
 @Test func localForecastNeedsAHealthyCurrentStatus() throws {

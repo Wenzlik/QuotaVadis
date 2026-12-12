@@ -210,12 +210,12 @@ public struct EvidenceEntry: Codable, Sendable, Hashable {
         return true
     }
 
-    /// When a reader stops using the entry: its stale deadline, and the lifetime of every projection it carries,
-    /// recomputed rather than trusted. Without a central estimate (unknown start, recent-only scenario) the entry
-    /// lasts no longer than a recent estimate would (§4.1.4: `t + 15 min`).
+    /// When a reader stops using the entry: its stale deadline and the central estimate's lifetime, recomputed rather
+    /// than trusted. Without a central estimate (unknown start, recent-only scenario) the entry lasts no longer than a
+    /// recent estimate would (§4.1.4: `t + 15 min`). The recent scenario's own, shorter lifetime ends only the
+    /// scenario (readers check its `validUntil`), never the Mac's still valid central prediction.
     func expiry(policy: ForecastPolicy = .current) -> Date {
-        min(staleAt, estimate(policy: policy)?.validUntil ?? measuredAt.addingTimeInterval(policy.recentLifetime),
-            scenario(policy: policy)?.validUntil ?? .distantFuture)
+        min(staleAt, estimate(policy: policy)?.validUntil ?? measuredAt.addingTimeInterval(policy.recentLifetime))
     }
 
     /// Reached and likely first, then watch, then the rest: what survives the size cap.
