@@ -180,7 +180,7 @@ public struct MenuBarReading: Sendable, Hashable {
         case .uncertain?: "no estimate yet"
         }
         var parts = [(heading.map { "\($0): " } ?? "") + entry.limit.title,
-                     "\(Int(percent.rounded())) percent used", status,
+                     "\(LimitPresentation.wholePercent(percent)) percent used", status,
                      "measured \(relative.localizedString(for: entry.limit.reading.measuredAt, relativeTo: now))"]
         if let reset = entry.limit.reading.reset, reset > now {
             parts.append("resets \(relative.localizedString(for: reset, relativeTo: now))")

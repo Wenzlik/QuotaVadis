@@ -228,15 +228,24 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     static func percent(_ value: Double) -> String {
         guard value.isFinite else { return "–" }
         if value > 0, value < 1 { return "<1%" }
-        var n = Int(min(max(value, 0), 1_000_000).rounded())
-        if value < 100 { n = min(n, 99) }
-        return "\(n)%"
+        return "\(wholePercent(value))%"
     }
 
-    /// "3% left", "<1% left", "0% left".
+    /// A reading as a whole number for every surface (card, menu bar, VoiceOver): rounded, but 99 at most below a
+    /// measured 100 (99.6 is not full), and 0 at least. Raw values above 100 stay visible.
+    public static func wholePercent(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        let n = Int(min(max(value, 0), 1_000_000).rounded())
+        return value < 100 ? min(n, 99) : n
+    }
+
+    /// "3% left", "<1% left", "0% left": what the shown used percentage leaves, so the two add up to 100 (96.5 →
+    /// "97%" and "3% left"). Above 99 and below 100 it is "<1% left" beside "99%".
     static func left(_ used: Double) -> String {
-        let left = max(0, 100 - used)
-        return left > 0 && left < 1 ? "<1% left" : "\(Int(left.rounded()))% left"
+        guard used < 100 else { return "0% left" }
+        if used > 99 { return "<1% left" }
+        // "<1%" used leaves 99%.
+        return "\(100 - max(wholePercent(used), used > 0 ? 1 : 0))% left"
     }
 
     /// "<1 min", "23 min", "60 min", "1h 30m", "4d 5h".
@@ -277,6 +286,8 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
         guard length > 0, length.isFinite else { return nil }
         let days = length / 86_400
         if days >= 27, days <= 32 { return ("Cycle", "Cycle") }
+        // Under an hour in minutes: a 15 or 30 min window is no "0h" or "1h".
+        if length < 3_600 { let m = max(1, Int((length / 60).rounded())); return ("\(m) min", "\(m)m") }
         if length < 48 * 3_600 { let h = "\(Int((length / 3_600).rounded()))h"; return (h, h) }
         let d = Int(days.rounded())
         return ("\(d)-day", "\(d)d")

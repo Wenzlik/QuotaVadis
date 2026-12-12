@@ -104,7 +104,7 @@ struct MenuBarLabelContent: View {
         case .reached: "xmark.octagon.fill"
         case .lastRead: "clock"
         }
-        let number = showsPercent ? (slot?.percent.map { "\(Int($0.rounded()))%" } ?? "–") : nil
+        let number = showsPercent ? (slot?.percent.map { "\(LimitPresentation.wholePercent($0))%" } ?? "–") : nil
         switch (number, symbol) {
         case let (number?, symbol?): return Text("\(number) \(Image(systemName: symbol))")
         case let (number?, nil): return Text(verbatim: number)

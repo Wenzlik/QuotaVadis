@@ -162,6 +162,14 @@ struct MenuBarSelectionTests {
         #expect(reading.percent == 3)
     }
 
+    /// VoiceOver never says 100 percent below a measured 100.
+    @Test func accessibilityLabelNeverRoundsUpToFull() throws {
+        var claude = Self.claude
+        claude.windows[0].usedPercent = 99.6
+        let reading = try #require(Self.context([(claude, "Claude", 1_800)]).reading(.window("claude", windowID: "five_hour")))
+        #expect(reading.accessibilityLabel(now: Self.now).contains("99 percent used"))
+    }
+
     // MARK: Highest usage
 
     @Test func highestUsageTakesTheHighestCurrentCountedWindow() throws {

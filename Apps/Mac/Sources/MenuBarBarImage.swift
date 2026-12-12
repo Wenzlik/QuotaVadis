@@ -59,7 +59,8 @@ enum MenuBarBarImage {
         let texts = bars.map { bar -> String? in
             guard let placement else { return nil }
             guard let percent = bar.percent else { return "–" }
-            return placement == .inside ? "\(Int(percent.rounded()))" : "\(Int(percent.rounded()))%"
+            let whole = LimitPresentation.wholePercent(percent)
+            return placement == .inside ? "\(whole)" : "\(whole)%"
         }
         let besideWidths = texts.map { placement == .beside ? ($0.map { ($0 as NSString).size(withAttributes: [.font: besideFont]).width } ?? 0) : 0 }
         let slotWidths = bars.indices.map { index in
