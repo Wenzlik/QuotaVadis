@@ -19,9 +19,12 @@ final class DeviceStore {
     var isRefreshing = false
     var expanded: Set<String> = []
     /// Samples of what the Macs measured, recorded here as payloads arrive (foreground, push, background refresh).
-    /// The Mac's own history is not synced; see `recordHistory`.
-    private(set) var history = UsageHistory.load()
+    /// The Mac's own history is not synced; see `recordHistory`. With revised acceptance (`HistoryFeature`, a local
+    /// flag) it lives in its own revisioned file; the old one stays for rollback.
+    private(set) var history = UsageHistory()
+    private let revisedHistory = HistoryFeature.revisedAcceptance()
     private let historyWriter = UsageHistoryWriter()
+    private let historyStore = HistoryStore()
     @ObservationIgnored private var historyRevision = 0
     /// Big-bar pick per provider instance, same key and format as the Mac app (its own defaults, not synced).
     var primaryWindowIDs: [String: String] {
@@ -111,6 +114,13 @@ final class DeviceStore {
         // The old Observatory toggle becomes the theme picker's choice; the widgets get a copy in the App Group.
         SharedStore.appTheme = AppTheme.migrate(d)
         primaryWindowIDs = d.dictionary(forKey: "primaryWindowIDs") as? [String: String] ?? [:]
+        if revisedHistory {
+            let loaded = HistoryStore.load()
+            history = loaded.file.history
+            historyRevision = loaded.file.revision
+        } else {
+            history = UsageHistory.load()
+        }
         // Last known payloads so the app opens with content offline.
         if let data = try? Data(contentsOf: Self.cacheURL),
            let cached = try? JSONDecoder.iso.decode([DevicePayload].self, from: data) {
@@ -179,9 +189,10 @@ extension DeviceStore {
     /// the refresh waits for the save, so a background refresh reports completion only once it is on disk. The file
     /// is a few hundred KB at most (600 samples per window, pruned to the window's length).
     private func recordHistory() async {
-        history.record(payloads: devices)
+        history.record(payloads: devices, revised: revisedHistory)
         historyRevision += 1
-        try? await historyWriter.save(history, revision: historyRevision)
+        if revisedHistory { try? await historyStore.save(HistoryFile(revision: historyRevision, history: history)) }
+        else { try? await historyWriter.save(history, revision: historyRevision) }
     }
 
     func forecast(_ window: UsageWindow, of snapshot: UsageSnapshot, in device: DevicePayload, now: Date) -> UsageForecast? {

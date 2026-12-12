@@ -73,8 +73,9 @@ final class AppModel {
     var lastRefresh: Date?
     var isRefreshing = false
     var isRefreshingCosts = false
-    /// Local consumption samples for pace/forecast (~KB, Application Support/QuotaVadis/usage-history.json).
-    private(set) var usageHistory = UsageHistory.load()
+    /// Local consumption samples for pace/forecast (~KB, Application Support/QuotaVadis/usage-history.json), and
+    /// how each new measurement is accepted into them.
+    let measurements = MeasurementCoordinator()
 
     // iCloud sync
     var syncStatus: CloudSync.Status = .unknown
@@ -620,8 +621,7 @@ final class AppModel {
         // ponytail: a failed read keeps forecasting its cached snapshot until that deadline, although the status is
         // stale at once. Pausing it here would drop the card to 50/80 usage colours; phase B3 (RiskPolicy) pauses
         // estimates on failure together with that. Pinned by `failedReadStillForecastsUntilItsDeadline`.
-        return usageHistory.forecast(for: window, instanceID: snapshot?.instanceID ?? instanceID, now: now,
-                                     measuredAt: snapshot?.fetchedAt,
+        return measurements.forecast(for: window, in: snapshot, instanceID: instanceID, now: now,
                                      staleAfter: ProviderSyncStatus.staleAfter(refreshInterval: measurementInterval(for: instanceID)))
     }
 
@@ -723,21 +723,8 @@ final class AppModel {
         let result = await service.refresh(enabled: enabledProviders) { [weak self] id, state in
             await self?.received(id: id, state: state, logins: logins)
         }.filter { loginGenerations.accepts($0.key, since: logins) }
-        // History takes each measurement once, at its own time: a cached Claude result or a reused in-flight
-        // fetch is a replay and adds nothing; a slow sibling no longer moves anyone's sample time.
-        for state in result.values {
-            if case .fresh(let snapshot) = state { usageHistory.recordMeasurement(snapshot) }
-        }
-        var validKeys: Set<String> = []
-        for state in result.values {
-            if case .fresh(let snapshot) = state {
-                for window in snapshot.windows {
-                    validKeys.insert(UsageHistory.key(instanceID: snapshot.instanceID, windowID: window.id))
-                }
-            }
-        }
-        usageHistory.prune(keeping: validKeys)
-        try? usageHistory.save()
+        // History takes each measurement once, at its own time (see `MeasurementCoordinator`).
+        measurements.accept(result.values)
         // claude-web rows were held back in `pendingWebStates` while streaming (see `received`) precisely so
         // they land already deduped, in the same tick as this cleanup — never shown then yanked a moment later.
         for (id, state) in pendingWebStates { states[id] = state }

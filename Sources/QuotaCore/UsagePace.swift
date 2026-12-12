@@ -351,43 +351,122 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     /// whole reading, so two windows sharing an id (Codex primary and secondary without a length are both
     /// "session") cannot pass as a new reading. Optional: older files decode without it.
     private var lastReading: [String: [String]]?
+    /// The credit lines of that reading (`id=used/limit`), so a balance going 10 → 9 within the stored second is a
+    /// new reading, not a replay. Optional: files written before it decode without it, and then the windows decide.
+    private var lastCredits: [String: [String]]?
+    /// Revised acceptance (§4.3): the cycle each series was last recorded in, so a moved reset or a changed cap
+    /// starts a new series instead of mixing two. Optional, written by revised acceptance only.
+    private var cycles: [String: SeriesCycle]?
     public init() {}
+
+    /// What a series was measured against: its reset and, for a capped amount, its cap.
+    struct SeriesCycle: Codable, Sendable, Hashable {
+        var resetsAt: Date?
+        var cap: Double?
+
+        /// Same cycle: the same cap, and resets within two minutes of each other (providers drift a little).
+        func continues(_ previous: SeriesCycle) -> Bool {
+            guard cap == previous.cap else { return false }
+            switch (resetsAt, previous.resetsAt) {
+            case (nil, nil): return true
+            case let (a?, b?): return abs(a.timeIntervalSince(b)) <= 120
+            default: return false
+            }
+        }
+    }
 
     private static func reading(_ snapshot: UsageSnapshot) -> [String] {
         snapshot.windows.map { "\($0.id)=\($0.usedPercent)" }
+    }
+
+    private static func creditReading(_ snapshot: UsageSnapshot) -> [String] {
+        snapshot.credits.map { "\($0.id)=\($0.used)/\($0.limit.map { "\($0)" } ?? "-")" }
     }
 
     public static func key(instanceID: String, windowID: String) -> String {
         "\(instanceID)/\(windowID)"
     }
 
-    public mutating func record(_ snapshot: UsageSnapshot, at now: Date = .now) {
-        for window in snapshot.windows {
-            let key = Self.key(instanceID: snapshot.instanceID, windowID: window.id)
-            var list = samples[key] ?? []
-            if let last = list.last, now.timeIntervalSince(last.at) < 120, abs(last.percent - window.usedPercent) < 0.01 {
-                // skip duplicate
-            } else {
-                list.append(UsageSample(at: now, percent: window.usedPercent))
-            }
-            // Reset detection: samples from before the current window's start (resetsAt moved on),
-            // or, without a known start, a reset-sized drop -> keep only the new sample.
-            if let start = window.windowStart() {
-                list.removeAll { $0.at < start }
-            }
-            if let newest = list.last, let previous = list.dropLast().last,
-               UsageForecaster.isReset(from: previous.percent, to: newest.percent) {
-                list = [newest]
-            }
-            // Prune by window length.
-            let keepSeconds = window.windowLength() ?? 8 * 86400
-            let cutoff = max(keepSeconds, 86400)
-            let oldest = now.addingTimeInterval(-cutoff)
-            list.removeAll { $0.at < oldest }
-            // Cap at newest 600.
-            if list.count > 600 { list = Array(list.suffix(600)) }
-            samples[key] = list
+    /// History key of each window, in order. A window id repeated within one snapshot (Codex primary and secondary
+    /// without a length both map to "session") gets an ordinal from the second one on ("session#2"), so two limits
+    /// never share a series. The first keeps the plain key: older files and the UI's window picks still match it.
+    public static func keys(for snapshot: UsageSnapshot) -> [String] {
+        var seen: [String: Int] = [:]
+        return snapshot.windows.map { window in
+            let n = (seen[window.id] ?? 0) + 1
+            seen[window.id] = n
+            return key(instanceID: snapshot.instanceID, windowID: n == 1 ? window.id : "\(window.id)#\(n)")
         }
+    }
+
+    /// History key of one window of `snapshot`, by its position; the plain key for a window it does not report.
+    public static func key(for window: UsageWindow, in snapshot: UsageSnapshot) -> String {
+        let index = snapshot.windows.firstIndex(of: window) ?? snapshot.windows.firstIndex { $0.id == window.id }
+        return index.map { keys(for: snapshot)[$0] } ?? key(instanceID: snapshot.instanceID, windowID: window.id)
+    }
+
+    /// Key of a capped credit line's series (revised acceptance records them as percent of cap).
+    public static func creditKey(instanceID: String, creditID: String) -> String {
+        key(instanceID: instanceID, windowID: "credit:\(creditID)")
+    }
+
+    /// Credit lines that are limits of their own: a positive cap, not a balance, not a mirror of a window.
+    static func creditSeries(of snapshot: UsageSnapshot) -> [(credits: UsageCredits, percent: Double)] {
+        snapshot.credits.compactMap { line in
+            guard let percent = line.usedPercent, percent.isFinite, line.role != .balance, line.role != .includedMirror,
+                  !snapshot.windows.contains(where: { $0.id == line.id }) else { return nil }
+            return (line, percent)
+        }
+    }
+
+    /// Every series key a snapshot can feed: its windows and its capped credit lines. For pruning.
+    public static func seriesKeys(for snapshot: UsageSnapshot) -> [String] {
+        keys(for: snapshot) + creditSeries(of: snapshot).map { creditKey(instanceID: snapshot.instanceID, creditID: $0.credits.id) }
+    }
+
+    /// `revised` (phase B1, behind `HistoryFeature`): a series also restarts when its reset moves by more than two
+    /// minutes or its cap changes, and capped credit lines keep series of their own.
+    public mutating func record(_ snapshot: UsageSnapshot, at now: Date = .now, revised: Bool = false) {
+        for (window, key) in zip(snapshot.windows, Self.keys(for: snapshot)) {
+            append(window.usedPercent, to: key, at: now, start: window.windowStart(), cycle: SeriesCycle(resetsAt: window.resetsAt),
+                   keepSeconds: window.windowLength(), revised: revised)
+        }
+        guard revised else { return }
+        for (line, percent) in Self.creditSeries(of: snapshot) {
+            append(percent, to: Self.creditKey(instanceID: snapshot.instanceID, creditID: line.id), at: now, start: nil,
+                   cycle: SeriesCycle(resetsAt: line.resetsAt, cap: line.limit), keepSeconds: nil, revised: true)
+        }
+    }
+
+    private mutating func append(_ percent: Double, to key: String, at now: Date, start: Date?, cycle: SeriesCycle,
+                                 keepSeconds: TimeInterval?, revised: Bool) {
+        var list = samples[key] ?? []
+        if revised {
+            // Never combine observations from either side of a reset or a cap change (§4.3, §4.7).
+            if let previous = cycles?[key], !cycle.continues(previous) { list = [] }
+            cycles = (cycles ?? [:]).merging([key: cycle]) { $1 }
+        }
+        if let last = list.last, now.timeIntervalSince(last.at) < 120, abs(last.percent - percent) < 0.01 {
+            // skip duplicate
+        } else {
+            list.append(UsageSample(at: now, percent: percent))
+        }
+        // Reset detection: samples from before the current window's start (resetsAt moved on),
+        // or, without a known start, a reset-sized drop -> keep only the new sample.
+        if let start {
+            list.removeAll { $0.at < start }
+        }
+        if let newest = list.last, let previous = list.dropLast().last,
+           UsageForecaster.isReset(from: previous.percent, to: newest.percent) {
+            list = [newest]
+        }
+        // Prune by window length.
+        let cutoff = max(keepSeconds ?? 8 * 86400, 86400)
+        let oldest = now.addingTimeInterval(-cutoff)
+        list.removeAll { $0.at < oldest }
+        // Cap at newest 600.
+        if list.count > 600 { list = Array(list.suffix(600)) }
+        samples[key] = list
     }
 
     public mutating func prune(keeping validKeys: Set<String>, now: Date = .now) {
@@ -401,35 +480,51 @@ public struct UsageHistory: Codable, Sendable, Hashable {
             entry.value >= cutoff || samples.keys.contains { $0.hasPrefix(entry.key + "/") }
         }
         lastReading = lastReading?.filter { measuredAt?[$0.key] != nil }
+        lastCredits = lastCredits?.filter { measuredAt?[$0.key] != nil }
+        cycles = cycles?.filter { samples[$0.key] != nil }
     }
 
     /// Records one measurement at its own time (`fetchedAt`), never at the time it was handed over. A replay — a cached
     /// result inside the polling floor, the same result given to two refreshes, a payload read twice, an older one
     /// arriving late — is not newer than what is stored and adds nothing. Returns whether it was accepted.
+    ///
+    /// `revised` (phase B1, behind `HistoryFeature`): only a strictly newer measurement is taken. Its store keeps exact
+    /// instants, so an equal timestamp is the same observation (or a duplicate transfer) whatever it reads.
     @discardableResult
-    public mutating func recordMeasurement(_ snapshot: UsageSnapshot) -> Bool {
-        let keys = snapshot.windows.map { Self.key(instanceID: snapshot.instanceID, windowID: $0.id) }
+    public mutating func recordMeasurement(_ snapshot: UsageSnapshot, revised: Bool = false) -> Bool {
+        let keys = Self.keys(for: snapshot)
         let known = keys.compactMap { samples[$0]?.last?.at } + [measuredAt?[snapshot.instanceID]].compactMap { $0 }
         if let newest = known.max() {
-            // Older than what is stored: a late answer or a repeated older payload.
-            if snapshot.fetchedAt < newest { return false }
-            // Saved files keep whole seconds (ISO 8601), so a replay read back from disk can look up to 1 s newer.
-            // Within that second it is a replay only if it also reads the same; a new reading is kept.
-            let sameSecond = snapshot.fetchedAt.timeIntervalSince1970.rounded(.down) == newest.timeIntervalSince1970.rounded(.down)
-            let sameReading = lastReading?[snapshot.instanceID].map { $0 == Self.reading(snapshot) }
-                ?? snapshot.windows.allSatisfy { window in      // files written before `lastReading`
-                    samples[Self.key(instanceID: snapshot.instanceID, windowID: window.id)]?.last?.percent == window.usedPercent
-                }
-            if sameSecond, sameReading { return false }
+            if revised {
+                if snapshot.fetchedAt <= newest { return false }
+            } else {
+                // Older than what is stored: a late answer or a repeated older payload.
+                if snapshot.fetchedAt < newest { return false }
+                // Saved files keep whole seconds (ISO 8601), so a replay read back from disk can look up to 1 s newer.
+                // Within that second it is a replay only if it also reads the same; a new reading is kept.
+                let sameSecond = snapshot.fetchedAt.timeIntervalSince1970.rounded(.down) == newest.timeIntervalSince1970.rounded(.down)
+                let sameWindows = lastReading?[snapshot.instanceID].map { $0 == Self.reading(snapshot) }
+                    ?? zip(snapshot.windows, keys).allSatisfy { window, key in   // files written before `lastReading`
+                        samples[key]?.last?.percent == window.usedPercent
+                    }
+                let sameCredits = lastCredits?[snapshot.instanceID].map { $0 == Self.creditReading(snapshot) } ?? true
+                if sameSecond, sameWindows, sameCredits { return false }
+            }
         }
-        record(snapshot, at: snapshot.fetchedAt)
+        record(snapshot, at: snapshot.fetchedAt, revised: revised)
         measuredAt = (measuredAt ?? [:]).merging([snapshot.instanceID: snapshot.fetchedAt]) { max($0, $1) }
         lastReading = (lastReading ?? [:]).merging([snapshot.instanceID: Self.reading(snapshot)]) { $1 }
+        lastCredits = (lastCredits ?? [:]).merging([snapshot.instanceID: Self.creditReading(snapshot)]) { $1 }
         return true
     }
 
     public func samples(instanceID: String, windowID: String) -> [UsageSample] {
         samples[Self.key(instanceID: instanceID, windowID: windowID)] ?? []
+    }
+
+    /// Samples of one window of `snapshot`, by its own series (see `keys(for:)`).
+    public func samples(for window: UsageWindow, in snapshot: UsageSnapshot) -> [UsageSample] {
+        samples[Self.key(for: window, in: snapshot)] ?? []
     }
 
     public func forecast(for window: UsageWindow, instanceID: String, now: Date = .now, measuredAt: Date? = nil,
@@ -438,18 +533,32 @@ public struct UsageHistory: Codable, Sendable, Hashable {
                                  measuredAt: measuredAt, staleAfter: staleAfter)
     }
 
+    /// Forecast for one window of `snapshot` from that window's own series, measured at the snapshot's `fetchedAt`.
+    public func forecast(for window: UsageWindow, in snapshot: UsageSnapshot, now: Date = .now,
+                         staleAfter: TimeInterval = ProviderSyncStatus.minimumStaleAfter) -> UsageForecast? {
+        UsageForecaster.forecast(window: window, samples: samples(for: window, in: snapshot), now: now,
+                                 measuredAt: snapshot.fetchedAt, staleAfter: staleAfter)
+    }
+
     /// History identity of a snapshot received from a Mac (iOS): two Macs reporting the same instance keep apart.
     public static func instanceID(deviceID: String, instanceID: String) -> String { "\(deviceID)/\(instanceID)" }
 
+    /// A Mac's snapshot under its history identity on the phone.
+    static func scoped(_ snapshot: UsageSnapshot, in payload: DevicePayload) -> UsageSnapshot {
+        var scoped = snapshot
+        scoped.instanceID = instanceID(deviceID: payload.deviceID, instanceID: snapshot.instanceID)
+        return scoped
+    }
+
     /// iOS: records every received snapshot at its measurement time (`fetchedAt`, not arrival), so a payload read
     /// twice or an older one arriving late adds nothing. Windows no longer reported are pruned as on the Mac.
-    public mutating func record(payloads: [DevicePayload]) {
+    public mutating func record(payloads: [DevicePayload], revised: Bool = false) {
         var validKeys: Set<String> = []
         for payload in payloads {
-            for var snapshot in payload.snapshots {
-                snapshot.instanceID = Self.instanceID(deviceID: payload.deviceID, instanceID: snapshot.instanceID)
-                validKeys.formUnion(snapshot.windows.map { Self.key(instanceID: snapshot.instanceID, windowID: $0.id) })
-                recordMeasurement(snapshot)
+            for snapshot in payload.snapshots {
+                let scoped = Self.scoped(snapshot, in: payload)
+                validKeys.formUnion(Self.seriesKeys(for: scoped))
+                recordMeasurement(scoped, revised: revised)
             }
         }
         prune(keeping: validKeys)
@@ -460,8 +569,8 @@ public struct UsageHistory: Codable, Sendable, Hashable {
     /// (phase B3, see `failedReadStillForecastsUntilItsDeadline`).
     public func forecast(for window: UsageWindow, snapshot: UsageSnapshot, in payload: DevicePayload,
                          now: Date = .now) -> UsageForecast? {
-        forecast(for: window, instanceID: Self.instanceID(deviceID: payload.deviceID, instanceID: snapshot.instanceID),
-                 now: now, measuredAt: snapshot.fetchedAt, staleAfter: payload.status(for: snapshot).staleAfter)
+        forecast(for: window, in: Self.scoped(snapshot, in: payload), now: now,
+                 staleAfter: payload.status(for: snapshot).staleAfter)
     }
 
     public static var defaultURL: URL {
