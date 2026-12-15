@@ -144,7 +144,8 @@ enum Preview {
     }
 
     /// The Mac panel through `PanelCard`, as `MenuPanel` draws it. Claude's main bar is Weekly, so its likely Session is a
-    /// small card, or an extra line in Simple. `open`: the account whose inline detail is open (without a cost report).
+    /// small card, or an extra line in Simple. The menu bar shows Claude's Weekly (a main bar) and Codex's Weekly (a small
+    /// card), so in Standard those two carry the mark. `open`: the account whose inline detail is open (without a cost report).
     static func panel(now: Date, dark: Bool, density: PanelDensity, open: String? = nil) -> some View {
         let (measured, assessed) = fixtures(now: now)
         let codex = Self.codex(now: now)
@@ -156,11 +157,26 @@ enum Preview {
         if density == .simple {
             accounts.append(("gemini", .gemini, "Gemini", .failed(.signInRequired("Sign in again"), last: nil)))
         }
+        func limits(of id: String) -> [DisplayFrame.Entry] {
+            frame.limits.filter { $0.id.instanceID == id }.map { DisplayFrame.Entry($0, at: now) }
+        }
+        func cardForm(of id: String) -> PanelCard.Form {
+            PanelCard.form(density: density, expanded: id == open, collapsed: false, loading: false)
+        }
+        let bars: [String: String] = ["claude": "seven_day", "codex": "weekly"]
+        let sources: Set<LimitID> = Set(frame.limits.map { $0.id }.filter { bars[$0.instanceID] == $0.sourceID })
+        let listed = accounts.flatMap { account -> [LimitID] in
+            let form = cardForm(of: account.id)
+            guard form == .face || form == .detail, let snapshot = account.state.snapshot else { return [] }
+            return LimitSelection.layout(snapshot, entries: limits(of: account.id), pick: picks[account.id],
+                                         expanded: form == .detail, menuBarSources: sources).cardIDs
+        }
+        let marks = MenuBarMarks.marked(sources: sources, listed: listed)
         let card = dark ? Color(red: 0.17, green: 0.17, blue: 0.18) : Color.white
         return VStack(alignment: .leading, spacing: 8) {
             ForEach(accounts, id: \.id) { account in
-                let entries = frame.limits.filter { $0.id.instanceID == account.id }.map { DisplayFrame.Entry($0, at: now) }
-                let form = PanelCard.form(density: density, expanded: account.id == open, collapsed: false, loading: false)
+                let entries = limits(of: account.id)
+                let form = cardForm(of: account.id)
                 Group {
                     if case .line(let extras) = form {
                         CollapsedProviderRow(provider: account.provider, title: account.title, state: account.state, entries: entries,
@@ -169,6 +185,7 @@ enum Preview {
                     } else {
                         ProviderSection(provider: account.provider, title: account.title, state: account.state, entries: entries,
                                         pick: .constant(picks[account.id]), detail: .constant(nil), isExpanded: form == .detail, now: now,
+                                        menuBarSources: sources, menuBarMarks: marks,
                                         inline: InlineDetail(cost: nil, openWindow: { _ in }),
                                         collapse: density == .standard ? {} : nil, toggle: {})
                             .padding(12)

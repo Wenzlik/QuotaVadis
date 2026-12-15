@@ -117,7 +117,7 @@ extension LimitSelection {
     /// `entries`: this instance's limits at the viewing instant. Expanded shows every limit, minor breakdowns included,
     /// in `secondary` order first; collapsed shows the first pair (topped up with the remaining windows in provider
     /// order) plus every reached or likely one, and counts the rest. `keeping` (source keys, the limits the status
-    /// item shows) is never left behind "+N more", so opening the panel can outline it in place (§3.3).
+    /// item shows) is never left behind "+N more", so the open panel always has its card (§3.3).
     public static func layout(_ snapshot: UsageSnapshot, entries: [DisplayFrame.Entry], pick: String?,
                               expanded: Bool, keeping kept: Set<String> = []) -> Layout {
         let byKey = Dictionary(entries.map { ($0.limit.sourceKey, $0) }, uniquingKeysWith: { first, _ in first })

@@ -535,8 +535,10 @@ public struct ProviderSection: View {
     let now: Date
     /// Shows "Measured 3 min ago" in the header when the panel's rows were not measured in the same minute.
     let showsAge: Bool
-    /// The limits the status item shows now, outlined in place (§3.3).
+    /// The limits the status item shows now, never left behind "+N more" (§3.3).
     let menuBarSources: Set<LimitID>
+    /// The cards that carry the menu bar mark (`MenuBarMarks.marked` over the whole panel); empty marks none.
+    let menuBarMarks: Set<LimitID>
     let statusInterval: TimeInterval?
     /// The health the publishing Mac reported (iPhone); nil derives it from `state`, as on the Mac.
     let syncStatus: ProviderSyncStatus?
@@ -556,12 +558,13 @@ public struct ProviderSection: View {
 
     public init(provider: ProviderID, title: String, state: ProviderState, entries: [DisplayFrame.Entry], pick: Binding<String?>,
                 detail: Binding<LimitID?>, isExpanded: Bool, now: Date, showsAge: Bool = false, menuBarSources: Set<LimitID> = [],
-                statusInterval: TimeInterval? = nil, syncStatus: ProviderSyncStatus? = nil, action: ProviderRowAction? = nil,
-                showDetails: ((String?) -> Void)? = nil, inline: InlineDetail? = nil, collapse: (() -> Void)? = nil,
+                menuBarMarks: Set<LimitID> = [], statusInterval: TimeInterval? = nil, syncStatus: ProviderSyncStatus? = nil,
+                action: ProviderRowAction? = nil, showDetails: ((String?) -> Void)? = nil, inline: InlineDetail? = nil, collapse: (() -> Void)? = nil,
                 toggle: @escaping () -> Void) {
         self.provider = provider; self.title = title; self.state = state; self.entries = entries
         _pick = pick; _detail = detail
         self.isExpanded = isExpanded; self.now = now; self.showsAge = showsAge; self.menuBarSources = menuBarSources
+        self.menuBarMarks = menuBarMarks
         self.statusInterval = statusInterval; self.syncStatus = syncStatus; self.action = action; self.showDetails = showDetails
         self.inline = inline; self.collapse = collapse; self.toggle = toggle
     }
@@ -790,8 +793,8 @@ public struct ProviderSection: View {
             detail = nil
         }
         let face: LimitCard.Face = content.glance ? .glance : .full
-        return LimitCard(entry: entry, style: style, face: face, now: now, alwaysLeft: isMain && content.mainLeft, explain: { detail = entry.id })
-            .menuBarSourceHighlight(menuBarSources.contains(entry.id))
+        return LimitCard(entry: entry, style: style, face: face, now: now, alwaysLeft: isMain && content.mainLeft,
+                         inMenuBar: menuBarMarks.contains(entry.id), explain: { detail = entry.id })
             .focusable()
             .focused($focused, equals: entry.id)
             .onKeyPress(.return) {

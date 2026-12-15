@@ -18,7 +18,7 @@ public struct CollapsedProviderRow: View {
     let isLoading: Bool
     /// Simple: lines for the account's other urgent limits.
     let extras: Bool
-    /// The limits the status item shows now, outlined in place (§3.3).
+    /// The limits the status item shows now: in Simple each gets a line (§3.3). Lines carry no mark.
     let menuBarSources: Set<LimitID>
     let expand: () -> Void
     @Environment(\.appTheme) private var theme
@@ -89,7 +89,6 @@ public struct CollapsedProviderRow: View {
         .help(notice ?? actionLabel)
         .accessibilityLabel(actionLabel)
         .accessibilityValue(spoken)
-        .menuBarSourceHighlight(lines?.main.map { menuBarSources.contains($0.id) } ?? false)
     }
 
     /// "Session  97%  ▬▬  full ~22:57", indented under the account's name.
@@ -107,7 +106,6 @@ public struct CollapsedProviderRow: View {
         .buttonStyle(.plain)
         .help(actionLabel)
         .accessibilityLabel(reading.glance(isMain: true).accessibilityLabel)
-        .menuBarSourceHighlight(menuBarSources.contains(entry.id))
     }
 
     /// "97%" in its risk tone, a 4 pt bar in the same tone, then the state's symbol and "full ~22:57" or the reset.

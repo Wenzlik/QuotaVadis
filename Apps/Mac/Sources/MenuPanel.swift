@@ -277,15 +277,36 @@ struct MenuPanel: View {
                        collapsed: model.collapsedCards.contains(instanceID), loading: isLoading(instanceID))
     }
 
-    /// The limits the status item shows are outlined in place (§3.3): nothing moves.
+    /// The limits the status item shows (§3.3): each keeps its card, and `menuBarMarks` says which cards carry the mark.
     private func menuBarSources(now: Date) -> Set<LimitID> { Set(model.menuBarReadings(now: now).compactMap { $0?.entry.id }) }
 
     private func entries(of instanceID: String, in frame: AssessmentFrame, now: Date) -> [DisplayFrame.Entry] {
         frame.limits.filter { $0.id.instanceID == instanceID }.map { DisplayFrame.Entry($0, at: now) }
     }
 
+    /// One account's card as `ProviderSection` lays it out, by the same rule; nil without a reading.
+    private func layout(of instanceID: String, in frame: AssessmentFrame, now: Date, expanded: Bool,
+                        menuBarSources: Set<LimitID>) -> LimitSelection.Layout? {
+        model.states[instanceID]?.snapshot.map {
+            LimitSelection.layout($0, entries: entries(of: instanceID, in: frame, now: now), pick: model.primaryWindowIDs[instanceID],
+                                  expanded: expanded, menuBarSources: menuBarSources)
+        }
+    }
+
+    /// Decided once for the whole list: whether a mark tells anything depends on every card drawn, not on one account.
+    private func menuBarMarks(_ instances: [AppModel.Instance], frame: AssessmentFrame, now: Date,
+                              menuBarSources: Set<LimitID>) -> Set<LimitID> {
+        let listed = instances.flatMap { instance -> [LimitID] in
+            let form = self.form(of: instance.id)
+            guard form == .face || form == .detail else { return [] }
+            return layout(of: instance.id, in: frame, now: now, expanded: form == .detail, menuBarSources: menuBarSources)?.cardIDs ?? []
+        }
+        return MenuBarMarks.marked(sources: menuBarSources, listed: listed)
+    }
+
     private func providerRows(_ instances: [AppModel.Instance], frame: AssessmentFrame, now: Date, showsAge: Bool) -> some View {
         let menuBarSources = self.menuBarSources(now: now)
+        let marks = menuBarMarks(instances, frame: frame, now: now, menuBarSources: menuBarSources)
         return ForEach(instances) { instance in
             let entries = self.entries(of: instance.id, in: frame, now: now)
             let form = self.form(of: instance.id)
@@ -305,7 +326,8 @@ struct MenuPanel: View {
                     }
                     .padding(9)
                 case .face, .detail:
-                    section(instance, entries: entries, isOpen: form == .detail, now: now, showsAge: showsAge, menuBarSources: menuBarSources)
+                    section(instance, entries: entries, isOpen: form == .detail, now: now, showsAge: showsAge,
+                            menuBarSources: menuBarSources, menuBarMarks: marks)
                         .padding(12)
                 }
             }
@@ -329,7 +351,7 @@ struct MenuPanel: View {
     /// The card, the same view at a glance and with its detail open, in both densities. Costs are a provider total, so only
     /// the account that carries them shows them.
     private func section(_ instance: AppModel.Instance, entries: [DisplayFrame.Entry], isOpen: Bool, now: Date, showsAge: Bool,
-                         menuBarSources: Set<LimitID>) -> some View {
+                         menuBarSources: Set<LimitID>, menuBarMarks: Set<LimitID>) -> some View {
         let inline = InlineDetail(cost: model.isPrimary(instance) ? model.costs[instance.provider] : nil,
                                   openWindow: { openDashboard(instance.id, at: $0) })
         // Simple has no collapse of its own: closing the detail returns to the line.
@@ -337,8 +359,9 @@ struct MenuPanel: View {
         return ProviderSection(provider: instance.provider, title: model.title(for: instance),
                                state: model.states[instance.id] ?? .unavailable, entries: entries,
                                pick: pickBinding(instance.id), detail: $detail, isExpanded: isOpen, now: now, showsAge: showsAge,
-                               menuBarSources: menuBarSources, statusInterval: model.measurementInterval(for: instance.id),
-                               action: action(for: instance), inline: inline, collapse: collapse) {
+                               menuBarSources: menuBarSources, menuBarMarks: menuBarMarks,
+                               statusInterval: model.measurementInterval(for: instance.id), action: action(for: instance),
+                               inline: inline, collapse: collapse) {
             animated { CollapsedCards.toggle(instance.id, in: &model.expanded) }
         }
     }
@@ -419,11 +442,8 @@ struct MenuPanel: View {
             query = ""
         }
         // What the closed card shows, by the card's own rule.
-        let face = model.states[id.instanceID]?.snapshot.map {
-            LimitSelection.layout($0, entries: entries(of: id.instanceID, in: frame, now: now), pick: model.primaryWindowIDs[id.instanceID],
-                                  expanded: false, menuBarSources: menuBarSources(now: now))
-        }
-        let onFace = face.map { $0.main?.id == id || $0.cards.contains { $0.id == id } } ?? true
+        let face = layout(of: id.instanceID, in: frame, now: now, expanded: false, menuBarSources: menuBarSources(now: now))
+        let onFace = face.map { $0.cardIDs.contains(id) } ?? true
         PanelCard.reveal(id.instanceID, onFace: onFace, density: model.panelDensity, expanded: &model.expanded,
                          collapsed: &model.collapsedCards)
         // After the card has laid out, so the target exists to scroll to.
