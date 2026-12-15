@@ -16,47 +16,56 @@ public enum CostSectionStyle: Sendable {
 public struct CostSection: View {
     let report: CostReport
     let style: CostSectionStyle
+    /// The caller's clock (the Mac panel's minute); nil ticks the section's own minute.
+    let now: Date?
     @AppStorage("costChartMetric") private var metric: CostMetric = .cost
 
-    public init(report: CostReport, style: CostSectionStyle = .compact) { self.report = report; self.style = style }
+    public init(report: CostReport, style: CostSectionStyle = .compact, now: Date? = nil) {
+        self.report = report; self.style = style; self.now = now
+    }
 
     public var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            VStack(alignment: .leading, spacing: style == .dashboard ? 16 : 10) {
-                CostSummaryCards(report: report, now: context.date, style: style)
-                HStack {
-                    Text("Last \(report.days.count) days").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("Chart shows", selection: $metric) {
-                        Text("Cost").tag(CostMetric.cost)
-                        Text("Tokens").tag(CostMetric.tokens)
-                    }
-                    .pickerStyle(.segmented).controlSize(.small).frame(width: 130).labelsHidden()
-                    .accessibilityLabel("Chart shows cost or tokens")
+        if let now {
+            content(now)
+        } else {
+            TimelineView(.periodic(from: .now, by: 60)) { content($0.date) }
+        }
+    }
+
+    private func content(_ clock: Date) -> some View {
+        VStack(alignment: .leading, spacing: style == .dashboard ? 16 : 10) {
+            CostSummaryCards(report: report, now: clock, style: style)
+            HStack {
+                Text("Last \(report.days.count) days").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                Picker("Chart shows", selection: $metric) {
+                    Text("Cost").tag(CostMetric.cost)
+                    Text("Tokens").tag(CostMetric.tokens)
                 }
-                UsageHistoryChart(report: report, metric: metric, now: context.date,
-                                  height: style == .dashboard ? 200 : (style == .glance ? 84 : 100))
-                if style != .glance {
-                    TokenCompositionBar(tokens: report.tokenComposition)
-                    CostBreakdownView(title: "By model", buckets: report.byModel, metric: metric,
-                                      top: style == .dashboard ? 8 : 5, accent: report.provider.accent)
-                    if !report.byProject.isEmpty {
-                        CostBreakdownView(title: "By project", buckets: report.byProject, metric: metric,
-                                          top: style == .dashboard ? 8 : 5, accent: report.provider.accent,
-                                          shareCaption: "share of tracked projects")
-                    }
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    if style != .glance {
-                        // Local logs cannot be split per account: say whose total this is and whose calendar days (§3.2).
-                        // The phone shows a report synced from a Mac, so "this Mac" is said only on the Mac.
-                        Text("Provider total \(style == .dashboard ? "on this Mac" : "from your Mac") · days in \(report.timeZoneID ?? TimeZone.current.identifier)")
-                        Text(report.source)
-                    }
-                    Text("Computed \(report.generatedAt.relativeLabel)")
-                }
-                .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                .pickerStyle(.segmented).controlSize(.small).frame(width: 130).labelsHidden()
+                .accessibilityLabel("Chart shows cost or tokens")
             }
+            UsageHistoryChart(report: report, metric: metric, now: clock, height: style == .dashboard ? 200 : (style == .glance ? 84 : 100))
+            if style != .glance {
+                TokenCompositionBar(tokens: report.tokenComposition)
+                CostBreakdownView(title: "By model", buckets: report.byModel, metric: metric,
+                                  top: style == .dashboard ? 8 : 5, accent: report.provider.accent)
+                if !report.byProject.isEmpty {
+                    CostBreakdownView(title: "By project", buckets: report.byProject, metric: metric,
+                                      top: style == .dashboard ? 8 : 5, accent: report.provider.accent,
+                                      shareCaption: "share of tracked projects")
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                if style != .glance {
+                    // Local logs cannot be split per account: say whose total this is and whose calendar days (§3.2).
+                    // The phone shows a report synced from a Mac, so "this Mac" is said only on the Mac.
+                    Text("Provider total \(style == .dashboard ? "on this Mac" : "from your Mac") · days in \(report.timeZoneID ?? TimeZone.current.identifier)")
+                    Text(report.source)
+                }
+                Text("Computed \(now.map { report.generatedAt.relativeLabel(now: $0) } ?? report.generatedAt.relativeLabel)")
+            }
+            .font(.caption2).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

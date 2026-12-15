@@ -34,4 +34,41 @@ import Testing
             }
         }
     }
+
+    static let uiSources = macSources.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Sources/QuotaUI")
+
+    /// The source of one top-level type, from its declaration to the closing brace in column 0.
+    static func source(of declaration: String, in file: String) throws -> [String] {
+        let lines = try String(contentsOf: uiSources.appendingPathComponent(file), encoding: .utf8).components(separatedBy: .newlines)
+        let declared = lines.firstIndex { $0.contains(declaration) }
+        let start = try #require(declared, "\(declaration) is not in \(file)")
+        let closed = lines[start...].firstIndex(of: "}")
+        let end = try #require(closed)
+        return Array(lines[start...end])
+    }
+
+    /// `CostSection`, `CreditsLine` and `ResetLabel` tick on their own `.periodic(from: .now …)` only when no clock is
+    /// given. The panel's card has one, so it must hand it on, down to the last label.
+    @Test func panelCardsHandTheirClockDown() throws {
+        func calls(_ name: String, in lines: [String]) -> [String] { lines.filter { $0.contains(name + "(") && !$0.contains("func ") } }
+        let section = try Self.source(of: "public struct ProviderSection: View", in: "ProviderViews.swift")
+        for name in ["CreditsLine", "CostSection", "LimitCard"] {
+            let found = calls(name, in: section)
+            #expect(!found.isEmpty)
+            for call in found { #expect(call.contains("now: now"), "\(call)") }
+        }
+        let resets = calls("ResetLabel", in: try Self.source(of: "public struct CreditsLine: View", in: "ProviderViews.swift"))
+        #expect(!resets.isEmpty)
+        for call in resets { #expect(call.contains("now: now"), "\(call)") }
+        let cost = try Self.source(of: "public struct CostSection: View", in: "CostCharts.swift")
+        for name in ["CostSummaryCards", "UsageHistoryChart"] {
+            let found = calls(name, in: cost)
+            #expect(!found.isEmpty)
+            for call in found { #expect(call.contains("now: clock"), "\(call)") }
+        }
+        // One self-ticking fallback each, for hosts without a clock.
+        let fallbacks = cost.filter { $0.contains("TimelineView(") }
+        #expect(fallbacks.count == 1)
+    }
 }
