@@ -520,6 +520,8 @@ public struct ProviderSection: View {
     let action: ProviderRowAction?
     /// Opens the dashboard, at a limit's source key or at the top.
     let showDetails: ((String?) -> Void)?
+    /// Collapses the card to `CollapsedProviderRow`; nil hides the header button.
+    let collapse: (() -> Void)?
     let toggle: () -> Void
     @FocusState private var focused: LimitID?
     @Environment(\.appTheme) private var theme
@@ -529,11 +531,12 @@ public struct ProviderSection: View {
     public init(provider: ProviderID, title: String, state: ProviderState, entries: [DisplayFrame.Entry], pick: Binding<String?>,
                 detail: Binding<LimitID?>, isExpanded: Bool, now: Date, showsAge: Bool = false, menuBarSources: Set<LimitID> = [],
                 statusInterval: TimeInterval? = nil, syncStatus: ProviderSyncStatus? = nil, action: ProviderRowAction? = nil,
-                showDetails: ((String?) -> Void)? = nil, toggle: @escaping () -> Void) {
+                showDetails: ((String?) -> Void)? = nil, collapse: (() -> Void)? = nil, toggle: @escaping () -> Void) {
         self.provider = provider; self.title = title; self.state = state; self.entries = entries
         _pick = pick; _detail = detail
         self.isExpanded = isExpanded; self.now = now; self.showsAge = showsAge; self.menuBarSources = menuBarSources
-        self.statusInterval = statusInterval; self.syncStatus = syncStatus; self.action = action; self.showDetails = showDetails; self.toggle = toggle
+        self.statusInterval = statusInterval; self.syncStatus = syncStatus; self.action = action; self.showDetails = showDetails
+        self.collapse = collapse; self.toggle = toggle
     }
 
     public var body: some View {
@@ -602,6 +605,16 @@ public struct ProviderSection: View {
             }
             Spacer(minLength: 6)
             if entries.count > 1 { mainMenu }
+            if let collapse {
+                Button(action: collapse) {
+                    Image(systemName: "chevron.up").font(.caption.weight(.semibold))
+                        .touchTarget()
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Collapse")
+                .accessibilityLabel("Collapse \(title)")
+            }
             if let showDetails {
                 Button { showDetails(nil) } label: {
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold))

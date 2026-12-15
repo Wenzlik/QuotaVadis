@@ -197,6 +197,11 @@ final class AppModel {
     var expanded: Set<String> {
         didSet { defaults.set(expanded.sorted(), forKey: "expandedInstances") }
     }
+    /// Instances whose panel card is collapsed to one line, by instance id. Presentation only (`CollapsedCards`):
+    /// it wins over `expanded` and the compact density while set, and never reaches the frame, alerts or widgets.
+    var collapsedCards: Set<String> {
+        didSet { CollapsedCards.save(collapsedCards, to: defaults) }
+    }
     /// The window drawn as the big bar on a card, instance id → window id. No entry = the default (session, else first).
     var primaryWindowIDs: [String: String] {
         didSet {
@@ -360,6 +365,7 @@ final class AppModel {
         lastSyncPush = defaults.object(forKey: "lastSyncPush") as? Date
         lastSyncError = defaults.string(forKey: "lastSyncError")
         expanded = Set(defaults.stringArray(forKey: "expandedInstances") ?? [])
+        collapsedCards = CollapsedCards.load(from: defaults)
         primaryWindowIDs = defaults.dictionary(forKey: "primaryWindowIDs") as? [String: String] ?? [:]
         extraClaudeServices = defaults.stringArray(forKey: "extraClaudeServices") ?? []
         claudeSource = UsageService.ClaudeSource(rawValue: defaults.string(forKey: "claudeSource") ?? "") ?? .automatic
