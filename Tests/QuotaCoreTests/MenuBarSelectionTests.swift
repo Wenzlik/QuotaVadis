@@ -81,11 +81,17 @@ struct MenuBarSelectionTests {
         #expect(RiskSummaryPlacement(storedValue: defaults.string(forKey: "riskSummaryPlacement")) == .hidden)
     }
 
-    @Test func densityDefaultsToFullCards() {
-        #expect(PanelDensity(storedValue: nil) == .full)
-        #expect(PanelDensity(storedValue: "dense") == .full)
-        #expect(PanelDensity(storedValue: "compact") == .compact)
-        #expect(PanelDensity.allCases.map(\.rawValue) == ["full", "compact"])
+    /// The compact list of 0.7.0-beta becomes Simple; its full cards, a missing and an unknown value are Standard.
+    @Test func densityDefaultsToStandardAndCompactReadsAsSimple() {
+        #expect(PanelDensity(storedValue: nil) == .standard)
+        #expect(PanelDensity(storedValue: "full") == .standard)
+        #expect(PanelDensity(storedValue: "dense") == .standard)
+        #expect(PanelDensity(storedValue: "compact") == .simple)
+        let stored = PanelDensity.allCases.map { $0.rawValue }
+        #expect(stored == ["standard", "simple"] as [String])
+        for density in PanelDensity.allCases {
+            #expect(PanelDensity(storedValue: density.rawValue) == density)
+        }
     }
 
     // MARK: Four slots and their order

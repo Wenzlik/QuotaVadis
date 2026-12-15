@@ -117,7 +117,7 @@ final class AppModel {
     var riskSummaryPlacement: RiskSummaryPlacement {
         didSet { defaults.set(riskSummaryPlacement.rawValue, forKey: "riskSummaryPlacement") }
     }
-    /// Full cards (default) or a compact list of each account's main bar.
+    /// Standard cards (default) or Simple, one line per account.
     var panelDensity: PanelDensity {
         didSet { defaults.set(panelDensity.rawValue, forKey: PanelDensity.storageKey) }
     }
@@ -193,12 +193,12 @@ final class AppModel {
             if syncEnabled { requestSync() }   // publish at once: evidence already in iCloud leaves with the next record
         }
     }
-    /// Instances whose row is expanded to the full detail. Remembered across launches.
+    /// Instances whose card has its inline detail open. Remembered across launches.
     var expanded: Set<String> {
         didSet { defaults.set(expanded.sorted(), forKey: "expandedInstances") }
     }
     /// Instances whose panel card is collapsed to one line, by instance id. Presentation only (`CollapsedCards`):
-    /// it wins over `expanded` and the compact density while set, and never reaches the frame, alerts or widgets.
+    /// it never reaches the frame, alerts or widgets. Standard only, where it wins over `expanded` (`PanelCard.form`).
     var collapsedCards: Set<String> {
         didSet { CollapsedCards.save(collapsedCards, to: defaults) }
     }

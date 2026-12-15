@@ -329,13 +329,16 @@ extension LimitSelection {
     }
 }
 
-/// How the panel draws each account (§3.1, Decisions 2): full cards by default, or a compact list of main bars.
+/// How the panel draws each account: a card (the default), or one line with its main limit and when it runs out.
 public enum PanelDensity: String, CaseIterable, Sendable {
-    case full, compact
+    case standard, simple
     public static let storageKey = "panelDensity"
 
-    /// Stored value, or `.full` when missing or unknown.
+    /// The stored value; "compact" (0.7.0-beta's compact list) reads as Simple, missing or unknown as Standard.
     public init(storedValue: String?) {
-        self = storedValue.flatMap(Self.init(rawValue:)) ?? .full
+        switch storedValue {
+        case "simple", "compact": self = .simple
+        default: self = .standard
+        }
     }
 }

@@ -278,7 +278,7 @@ struct MenuPanel: View {
                 let entries = frame.limits.filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: now) }
                 // Compact list: an expanded row restores the full card (§3.1); collapsing it returns to the row.
                 // A collapsed card is one line whatever the density or expansion; expanding it restores either.
-                let compact = !collapsed && model.panelDensity == .compact && !model.expanded.contains(instance.id)
+                let compact = !collapsed && model.panelDensity == .simple && !model.expanded.contains(instance.id)
                     ? model.states[instance.id]?.snapshot : nil
                 Group {
                     if collapsed {
@@ -442,7 +442,7 @@ struct MenuPanel: View {
         if let snapshot = model.states[id.instanceID]?.snapshot, !model.expanded.contains(id.instanceID) {
             let entries = frame.limits.filter { $0.id.instanceID == id.instanceID }.map { DisplayFrame.Entry($0, at: .now) }
             let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[id.instanceID], expanded: false)
-            if model.panelDensity == .compact || (layout.main?.id != id && !layout.cards.contains(where: { $0.id == id })) {
+            if model.panelDensity == .simple || (layout.main?.id != id && !layout.cards.contains(where: { $0.id == id })) {
                 model.expanded.insert(id.instanceID)
             }
         }

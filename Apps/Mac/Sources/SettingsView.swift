@@ -260,7 +260,7 @@ struct SettingsView: View {
         }
     }
 
-    /// Per account, one line in the panel or the card as the density draws it; the card's chevron and right-click menu
+    /// Per account, one line in the Standard panel or the card; the card's chevron and right-click menu
     /// change the same choice.
     private var collapsedCardsSection: some View {
         Section {
@@ -274,7 +274,7 @@ struct SettingsView: View {
         } header: {
             Text("Collapsed cards")
         } footer: {
-            Text("A collapsed card is one line in the panel: the account’s main limit, its percentage and reset. It still counts in Most at risk, notifications, the menu bar and widgets. Also from the card’s chevron or right-click menu.")
+            Text("A collapsed card is one line in the panel: the account’s main limit, its percentage and when it runs out or resets. It still counts in Most at risk, notifications, the menu bar and widgets. Also from the card’s chevron or right-click menu.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -306,16 +306,17 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 Picker("Density", selection: $model.panelDensity) {
-                    Text("Full cards").tag(PanelDensity.full)
-                    Text("Compact list").tag(PanelDensity.compact)
+                    Text("Standard").tag(PanelDensity.standard)
+                    Text("Simple").tag(PanelDensity.simple)
                 }
             } header: {
                 Text("Panel")
             } footer: {
-                Text("Most at risk sums up the limit closest to running out, with the “1 reached · 1 at risk” count. Hidden removes the summary only: warnings on the cards and notifications stay. The compact list shows each account’s main bar; open an account for the rest.")
+                Text("Most at risk sums up the limit closest to running out, with the “1 reached · 1 at risk” count. Hidden removes the summary only: warnings on the cards and notifications stay. Standard shows a card per account. Simple shows one line: the main limit, its percentage and when it runs out or resets; click it for the card.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if !model.visibleInstances.isEmpty {
+            // Simple is all lines: the choice waits, unchanged, for Standard.
+            if model.panelDensity == .standard, !model.visibleInstances.isEmpty {
                 collapsedCardsSection
             }
             if !pickable.isEmpty {
