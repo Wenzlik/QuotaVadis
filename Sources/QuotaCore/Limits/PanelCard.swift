@@ -68,6 +68,9 @@ public enum PanelCard {
         public var detailOpen: Bool
         /// Limits draw `LimitPresentation.Glance` instead of their full text.
         public var glance: Bool
+        /// The main bar says "54% used · 46% left" for every live reading, at a glance and in full: opening the detail
+        /// never takes away what the closed card shows. Without an inline detail only a warning says what is left.
+        public var mainLeft: Bool
         /// Spend lines, money spent first.
         public var spend: [UsageCredits]
         /// "2 limit resets available", with their expiries while the detail is open.
@@ -81,7 +84,7 @@ public enum PanelCard {
                                locale: Locale = AppLocale.current) -> Content {
         let open = inline && expanded
         let credits = (snapshot?.credits ?? []).filter { $0.role != .includedMirror }
-        return Content(detailOpen: open, glance: inline && !expanded,
+        return Content(detailOpen: open, glance: inline && !expanded, mainLeft: inline,
                        spend: credits.filter { $0.used > 0 } + (open ? credits.filter { $0.used == 0 } : []),
                        resets: inline ? snapshot.flatMap { resets($0, expiries: open, calendar: calendar, locale: locale) } : nil)
     }

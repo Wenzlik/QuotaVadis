@@ -70,7 +70,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     public var percentText: String
     /// "used", or "then" for a dated reading that is no longer current.
     public var usedSuffix: String
-    /// "3% left" / "<1% left" beside a warning.
+    /// "3% left" / "<1% left" beside a warning; with `alwaysLeft` beside every live reading.
     public var leftText: String?
     /// Even pace at the measurement, for the neutral tick.
     public var marker: Double?
@@ -115,10 +115,14 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     public var accessibilityLabel: String
 
     public var usedText: String { "\(percentText) \(usedSuffix)" }
+    /// What the full main bar says after the percentage: "used", "used · 46% left", "then".
+    public var mainSuffix: String { [usedSuffix, leftText].compactMap { $0 }.joined(separator: " · ") }
 
     /// `given` is re-evaluated at `now`: only its limit is read, so an entry kept on screen past its estimate's expiry,
-    /// its stale deadline or its reset still shows the state that holds now.
-    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = AppLocale.current) {
+    /// its stale deadline or its reset still shows the state that holds now. `alwaysLeft` (`PanelCard.Content.mainLeft`)
+    /// says what is left, shown and spoken, whatever the risk; a dated reading still has none.
+    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = AppLocale.current,
+                alwaysLeft: Bool = false) {
         let entry = DisplayFrame.Entry(given.limit, at: now)
         let limit = entry.limit, reading = limit.reading
         func clock(_ date: Date) -> String { date.resetClockLabel(now: now, calendar: calendar, locale: locale) }
@@ -175,7 +179,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
         case .within: state = .within; tone = .neutral
         case .uncertain: state = .uncertain; tone = .neutral
         }
-        if tone != .neutral, state != .reached { leftText = Self.left(reading.used) }
+        if alwaysLeft || (tone != .neutral && state != .reached) { leftText = Self.left(reading.used) }
         marker = limit.pace?.expectedPercent
 
         // Pace: the whole window so far (§4.2); "Just reset" for the first five minutes.

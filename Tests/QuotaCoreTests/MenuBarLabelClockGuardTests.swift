@@ -58,6 +58,8 @@ import Testing
             #expect(!found.isEmpty)
             for call in found { #expect(call.contains("now: now"), "\(call)") }
         }
+        // The same call carries the main bar's "% left" into the open detail (`PanelCard.Content.mainLeft`).
+        for call in calls("LimitCard", in: section) { #expect(call.contains("alwaysLeft: isMain && content.mainLeft"), "\(call)") }
         let resets = calls("ResetLabel", in: try Self.source(of: "public struct CreditsLine: View", in: "ProviderViews.swift"))
         #expect(!resets.isEmpty)
         for call in resets { #expect(call.contains("now: now"), "\(call)") }

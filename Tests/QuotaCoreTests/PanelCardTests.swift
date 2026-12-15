@@ -124,6 +124,7 @@ import Testing
         let closed = Self.content(Self.codex(resets: 2, expiries: Self.expiries), expanded: false)
         #expect(closed.resets == "2 limit resets available")
         #expect(closed.glance)
+        #expect(closed.mainLeft)
         #expect(!closed.detailOpen)
         #expect(Self.ids(closed) == ["monthly"] as [String])
     }
@@ -132,6 +133,7 @@ import Testing
         let open = Self.content(Self.codex(resets: 2, expiries: Self.expiries), expanded: true)
         #expect(open.resets == "2 limit resets available · expire 20 Dec, 3 Jan")
         #expect(!open.glance)
+        #expect(open.mainLeft)
         #expect(open.detailOpen)
         // An included plan is its window, open or closed.
         #expect(Self.ids(open) == ["monthly", "balance"] as [String])
@@ -151,6 +153,7 @@ import Testing
             let phone = Self.content(Self.codex(resets: 2, expiries: Self.expiries), inline: false, expanded: expanded)
             #expect(phone.resets == nil)
             #expect(!phone.glance)
+            #expect(!phone.mainLeft)
             #expect(!phone.detailOpen)
             #expect(Self.ids(phone) == ["monthly"] as [String])
         }

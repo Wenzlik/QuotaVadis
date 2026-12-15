@@ -38,14 +38,17 @@ public struct LimitCard: View {
     /// The caller's clock, so the card, the badge and Most at risk cross a minute or a deadline together; nil ticks
     /// the card's own minute.
     let now: Date?
+    /// The full text says what is left whatever the risk, as the glance does on a main bar.
+    let alwaysLeft: Bool
     @Environment(\.appTheme) private var theme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.calendar) private var calendar
     private var locale: Locale { AppLocale.current }
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    public init(entry: DisplayFrame.Entry, style: Style = .main, face: Face = .full, now: Date? = nil, explain: (() -> Void)? = nil) {
-        self.entry = entry; self.style = style; self.face = face; self.now = now; self.explain = explain
+    public init(entry: DisplayFrame.Entry, style: Style = .main, face: Face = .full, now: Date? = nil, alwaysLeft: Bool = false,
+                explain: (() -> Void)? = nil) {
+        self.entry = entry; self.style = style; self.face = face; self.now = now; self.alwaysLeft = alwaysLeft; self.explain = explain
     }
 
     public var body: some View {
@@ -58,7 +61,7 @@ public struct LimitCard: View {
     }
 
     private func content(_ now: Date) -> some View {
-        let p = LimitPresentation(entry, now: now, calendar: calendar, locale: locale)
+        let p = LimitPresentation(entry, now: now, calendar: calendar, locale: locale, alwaysLeft: alwaysLeft)
         let glance = face == .glance ? p.glance(isMain: style == .main) : nil
         return Group {
             switch style {
@@ -89,7 +92,7 @@ public struct LimitCard: View {
 
     private func mainBar(_ p: LimitPresentation) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            mainHeader(p, suffix: p.leftText.map { "\(p.usedSuffix) · \($0)" } ?? p.usedSuffix)
+            mainHeader(p, suffix: p.mainSuffix)
             bar(p, height: 10)
             resetRow(p.reset, countdown: p.resetCountdown)
             if let pace = p.pace { row(pace, help: p.paceHelp) }

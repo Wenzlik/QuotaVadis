@@ -11,8 +11,8 @@ struct LimitPresentationTests {
 
     func clock(_ date: Date, now: Date) -> String { date.resetClockLabel(now: now, calendar: F.calendar, locale: Self.locale) }
 
-    func present(_ entry: DisplayFrame.Entry, at now: Date) -> LimitPresentation {
-        LimitPresentation(entry, now: now, calendar: F.calendar, locale: Self.locale)
+    func present(_ entry: DisplayFrame.Entry, at now: Date, alwaysLeft: Bool = false) -> LimitPresentation {
+        LimitPresentation(entry, now: now, calendar: F.calendar, locale: Self.locale, alwaysLeft: alwaysLeft)
     }
 
     /// The Grok Bot card: neutral 31%, near even, ~97% at reset with low confidence, and the recent conditional.
@@ -324,6 +324,34 @@ struct LimitPresentationTests {
         let label = p.glance(isMain: true).accessibilityLabel
         let reset = try #require(p.reset)
         #expect(label == "Cursor, Grok Bot. 31 percent used. 69 percent left. \(reset).")
+    }
+
+    /// Opening the inline detail swaps the glance for the full text; the main bar's "% used · % left" stays, for every
+    /// state. Without an inline detail (iPhone) the full text keeps it for a warning only.
+    @Test func openingTheDetailKeepsWhatIsLeftOnTheMainBar() {
+        func full(_ entry: DisplayFrame.Entry, at now: Date, inline: Bool) -> LimitPresentation {
+            let content = PanelCard.content(nil, inline: inline, expanded: true)
+            return present(entry, at: now, alwaysLeft: content.mainLeft)
+        }
+        let entries: [DisplayFrame.Entry] = [limit(.within, used: 54), limit(.uncertain, used: 2), limit(.watch, used: 85),
+                                             limit(.likely, used: 60, crossing: K.now.addingTimeInterval(3_600)), limit(.reached, used: 100)]
+        for entry in entries {
+            let closed = present(entry, at: K.now).glance(isMain: true)
+            let open = full(entry, at: K.now, inline: true)
+            #expect(open.mainSuffix == closed.suffix)
+            #expect(open.leftText != nil)
+        }
+        let safe = full(entries[0], at: K.now, inline: true)
+        #expect(safe.mainSuffix == "used · 46% left")
+        #expect(safe.accessibilityLabel.contains("54 percent used. 46 percent left."))
+
+        // A dated value has no "% left", open or closed.
+        let stale = limit(.within, used: 54, staleAt: K.now.addingTimeInterval(60))
+        #expect(full(stale, at: K.now.addingTimeInterval(120), inline: true).mainSuffix == "then")
+
+        #expect(full(entries[0], at: K.now, inline: false).mainSuffix == "used")
+        #expect(full(entries[4], at: K.now, inline: false).mainSuffix == "used")
+        #expect(full(entries[3], at: K.now, inline: false).mainSuffix == "used · 40% left")
     }
 
     /// A dated value is "then", has no "% left", and VoiceOver hears why on a small card too.

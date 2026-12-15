@@ -577,17 +577,16 @@ public struct ProviderSection: View {
             header
             status
             if let snapshot = state.snapshot, let layout {
-                let face: LimitCard.Face = content.glance ? .glance : .full
                 if let notice = snapshot.modelLimitNotice {
                     Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if let main = layout.main { limit(main, style: .main, face: face, isMain: true) }
+                if let main = layout.main { limit(main, style: .main, content: content, isMain: true) }
                 ForEach(gaps(snapshot, layout: layout), id: \.self) { line in
                     Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if !layout.cards.isEmpty {
                     SecondaryGrid(singleColumn: typeSize >= .stacksLimitCards) {
-                        ForEach(layout.cards) { limit($0, style: .card, face: face, isMain: false) }
+                        ForEach(layout.cards) { limit($0, style: .card, content: content, isMain: false) }
                     }
                 }
                 // Money already spent stays visible as its own line (§3.2), also beside its budget's card, which shows
@@ -783,14 +782,15 @@ public struct ProviderSection: View {
         return lines
     }
 
-    private func limit(_ entry: DisplayFrame.Entry, style: LimitCard.Style, face: LimitCard.Face, isMain: Bool) -> some View {
+    private func limit(_ entry: DisplayFrame.Entry, style: LimitCard.Style, content: PanelCard.Content, isMain: Bool) -> some View {
         let open = Binding<Bool>(get: { detail == entry.id }, set: { if !$0, detail == entry.id { detail = nil } })
         let showMeasurements: (() -> Void)? = (inline?.openWindow ?? showDetails).map { show in { show(entry.limit.sourceKey) } }
         let makeMain: (() -> Void)? = isMain ? nil : {
             pick = entry.limit.sourceKey
             detail = nil
         }
-        return LimitCard(entry: entry, style: style, face: face, now: now, explain: { detail = entry.id })
+        let face: LimitCard.Face = content.glance ? .glance : .full
+        return LimitCard(entry: entry, style: style, face: face, now: now, alwaysLeft: isMain && content.mainLeft, explain: { detail = entry.id })
             .menuBarSourceHighlight(menuBarSources.contains(entry.id))
             .focusable()
             .focused($focused, equals: entry.id)
