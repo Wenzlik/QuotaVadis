@@ -18,14 +18,18 @@ You do not need the DMG again after the first install.
 ## What it shows
 
 - One card per account: a large **main bar** for the limit you care about most, with smaller cards side by side
-  below it for the weekly and other limits. Every limit shows how much is used and, when the
-  provider gives its window, when it resets, its **pace** and an **estimate**.
+  below it for the weekly and other limits. At a glance: how much is used, when it resets, how many limit resets you
+  have left, and a short warning when a limit will fill early.
+- **Details** (the chevron or the card's footer) opens the rest in place: every limit with its **pace** and
+  **estimate**, reset expiries, account, costs and links.
+- **Simple** (Settings ▸ Limits & appearance ▸ Density) is one line per account: the main limit and when it runs out or
+  resets. Click a line for the card.
 - **Main bar** is yours to pick from the card's Main menu (or Settings ▸ Limits & appearance ▸ Main bars), e.g.
   Grok Bot instead of Included total on Cursor. Automatic shows the session, else the first limit.
 - **Most at risk** sums up the limit closest to running out ("1 reached · 1 at risk · 2 watching"). It sits at the
   bottom by default; move it to the top or hide it in Settings ▸ Limits & appearance. Hiding it keeps the warnings
   on the cards and the notifications.
-- The chevron opens a resizable dashboard per account: limit history with an even-use guide and the estimate,
+- **Open in window**, in a card's details or right-click menu, opens a resizable dashboard per account: limit history with an even-use guide and the estimate,
   costs and tokens for today and the last 30 days by model and project, and account details.
 - Menu bar number: Highest usage (default), Most at risk, Follow main bar, or one specific limit. The fill shows
   usage; a diamond, triangle or stop mark shows watch, likely full or reached.

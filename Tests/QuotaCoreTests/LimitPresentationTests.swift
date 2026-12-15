@@ -11,8 +11,8 @@ struct LimitPresentationTests {
 
     func clock(_ date: Date, now: Date) -> String { date.resetClockLabel(now: now, calendar: F.calendar, locale: Self.locale) }
 
-    func present(_ entry: DisplayFrame.Entry, at now: Date) -> LimitPresentation {
-        LimitPresentation(entry, now: now, calendar: F.calendar, locale: Self.locale)
+    func present(_ entry: DisplayFrame.Entry, at now: Date, alwaysLeft: Bool = false) -> LimitPresentation {
+        LimitPresentation(entry, now: now, calendar: F.calendar, locale: Self.locale, alwaysLeft: alwaysLeft)
     }
 
     /// The Grok Bot card: neutral 31%, near even, ~97% at reset with low confidence, and the recent conditional.
@@ -230,6 +230,149 @@ struct LimitPresentationTests {
         #expect(headroom.accessibilityLabel.components(separatedBy: "less than 1 percent left").count == 2)
         #expect(try status(.closeAtReset, used: 80).status == "Close at reset")
         #expect(try status(.held, used: 80).status == "Easing after a warning")
+    }
+
+    // MARK: The glance card and the one-line account
+
+    /// One limit in a given state, "Claude Code · Weekly", resetting at `F.grokReset` (Wed 22:57, in 4d 16h).
+    func limit(_ severity: Severity?, used: Double, cause: WatchCause? = nil, crossing: Date? = nil, reset: Date? = F.grokReset,
+               kind: LimitAssessment.Kind = .window, staleAt: Date = .distantFuture) -> DisplayFrame.Entry {
+        var limit = K.entry("w", used: used, severity: severity, crossing: crossing, reset: reset, staleAt: staleAt)
+        limit.title = "Claude Code · Weekly"
+        limit.kind = kind
+        limit.decision.cause = cause
+        return DisplayFrame.Entry(limit, at: K.now)
+    }
+
+    /// Each state's three texts: the full card's status, the glance card's warning and the line's "when".
+    @Test func statusWarningAndWhenAgree() {
+        let full = K.now.addingTimeInterval(86_400)
+        let time = clock(full, now: K.now)
+        let resets = "resets in 4d 16h"
+        typealias Row = (entry: DisplayFrame.Entry, status: String?, warning: String?, when: String, tone: LimitPresentation.Tone)
+        let rows: [Row] = [
+            (limit(.reached, used: 100), "Limit reached · resets \(clock(F.grokReset, now: K.now))", "Limit reached", "Limit reached", .danger),
+            (limit(.reached, used: 100, kind: .budget), "Budget reached · resets \(clock(F.grokReset, now: K.now))", "Budget reached",
+             "Limit reached", .danger),
+            (limit(.likely, used: 60, crossing: full), "Likely full around \(time)", "Full ~\(time)", "full ~\(time)", .danger),
+            (limit(.watch, used: 60, cause: .earlyCrossing, crossing: full), "May fill around \(time)", "May fill ~\(time)",
+             "full ~\(time)", .watch),
+            (limit(.watch, used: 60, cause: .checking, crossing: full), "May fill around \(time) · checking", "May fill ~\(time)",
+             "full ~\(time)", .watch),
+            (limit(.watch, used: 97, cause: .headroom), "3% left", "Almost full", resets, .muted),
+            (limit(.watch, used: 80, cause: .closeAtReset), "Close at reset", "Close at reset", resets, .muted),
+            (limit(.watch, used: 80, cause: .held), "Easing after a warning", "Easing after a warning", resets, .muted),
+            (limit(.watch, used: 80), "May fill early", "May fill early", resets, .muted),
+            (limit(.within, used: 20), nil, nil, resets, .muted),
+            (limit(.uncertain, used: 20), nil, nil, resets, .muted),
+            (limit(.uncertain, used: 20, reset: nil), nil, nil, "Reset time unknown", .muted),
+        ]
+        for row in rows {
+            let p = present(row.entry, at: K.now)
+            #expect(p.status == row.status)
+            #expect(p.warning == row.warning)
+            #expect(p.when == LimitPresentation.When(text: row.when, tone: row.tone))
+        }
+    }
+
+    /// A dated reading keeps the reset, muted, and never a warning; past its reset the line waits for a new window.
+    @Test func datedLineShowsTheReset() {
+        let stale = limit(.likely, used: 90, crossing: K.now.addingTimeInterval(86_400), staleAt: K.now.addingTimeInterval(60))
+        let p = present(stale, at: K.now.addingTimeInterval(120))
+        #expect(p.state == .unavailable)
+        #expect(p.warning == nil)
+        #expect(p.when == LimitPresentation.When(text: "resets in 4d 16h", tone: .muted))
+        #expect(present(stale, at: F.grokReset).when == LimitPresentation.When(text: "Waiting for a new window", tone: .muted))
+    }
+
+    /// The line follows the caller's clock: its countdown moves and an expired time gives way to the reset.
+    @Test func whenFollowsTheClock() {
+        let full = K.now.addingTimeInterval(3_600)
+        let entry = limit(.likely, used: 60, crossing: full)
+        #expect(present(entry, at: K.now).when.text == "full ~\(clock(full, now: K.now))")
+        #expect(present(entry, at: full).when == LimitPresentation.When(text: "resets in 4d 15h", tone: .muted))
+    }
+
+    /// The main bar always says what is left, also for a limit that is not at risk; a small card only the percentage.
+    @Test func glanceSaysUsedLeftAndReset() {
+        let p = present(limit(.within, used: 54), at: K.now)
+        #expect(p.leftText == nil)
+        let main = p.glance(isMain: true)
+        #expect(main.used == "54% used · 46% left")
+        #expect(main.reset == "Resets \(clock(F.grokReset, now: K.now))")
+        #expect(main.countdown == "in 4d 16h")
+        #expect(main.warning == nil)
+        #expect(main.accessibilityLabel.hasPrefix("Claude Code, Weekly. 54 percent used. 46 percent left. Resets "))
+        let small = p.glance(isMain: false)
+        #expect(small.used == "54%")
+        #expect(small.reset == "\(clock(F.grokReset, now: K.now)) · 4d")
+        #expect(small.countdown == nil)
+        #expect(small.warning == nil)
+        // Without a known reset the small card still says so.
+        #expect(present(limit(.uncertain, used: 5, reset: nil), at: K.now).glance(isMain: false).reset == "Reset time unknown")
+        let reached = present(limit(.reached, used: 100), at: K.now).glance(isMain: true)
+        #expect(reached.used == "100% used · 0% left")
+        #expect(reached.warning == "Limit reached")
+        #expect(reached.accessibilityLabel.contains("Limit reached"))
+    }
+
+    /// The Grok Bot reading has a pace, an estimate and a scenario; none of them reaches the glance, also not spoken.
+    @Test func glanceLeavesPaceAndEstimateToTheDetail() throws {
+        let entry = try #require(K.frame(F.grokBurst, provider: .cursor, name: "Cursor").display(at: F.grokMeasured).ranked.first)
+        let p = present(entry, at: F.grokMeasured)
+        #expect(p.pace != nil && p.estimate != nil && p.scenario != nil)
+        let label = p.glance(isMain: true).accessibilityLabel
+        let reset = try #require(p.reset)
+        #expect(label == "Cursor, Grok Bot. 31 percent used. 69 percent left. \(reset).")
+    }
+
+    /// Opening the inline detail swaps the glance for the full text; the main bar's "% used · % left" stays, for every
+    /// state. Without an inline detail (iPhone) the full text keeps it for a warning only.
+    @Test func openingTheDetailKeepsWhatIsLeftOnTheMainBar() {
+        func full(_ entry: DisplayFrame.Entry, at now: Date, inline: Bool) -> LimitPresentation {
+            let content = PanelCard.content(nil, inline: inline, expanded: true)
+            return present(entry, at: now, alwaysLeft: content.mainLeft)
+        }
+        let entries: [DisplayFrame.Entry] = [limit(.within, used: 54), limit(.uncertain, used: 2), limit(.watch, used: 85),
+                                             limit(.likely, used: 60, crossing: K.now.addingTimeInterval(3_600)), limit(.reached, used: 100)]
+        for entry in entries {
+            let closed = present(entry, at: K.now).glance(isMain: true)
+            let open = full(entry, at: K.now, inline: true)
+            #expect(open.mainSuffix == closed.suffix)
+            #expect(open.leftText != nil)
+        }
+        let safe = full(entries[0], at: K.now, inline: true)
+        #expect(safe.mainSuffix == "used · 46% left")
+        #expect(safe.accessibilityLabel.contains("54 percent used. 46 percent left."))
+
+        // A dated value has no "% left", open or closed.
+        let stale = limit(.within, used: 54, staleAt: K.now.addingTimeInterval(60))
+        #expect(full(stale, at: K.now.addingTimeInterval(120), inline: true).mainSuffix == "then")
+
+        #expect(full(entries[0], at: K.now, inline: false).mainSuffix == "used")
+        #expect(full(entries[4], at: K.now, inline: false).mainSuffix == "used")
+        #expect(full(entries[3], at: K.now, inline: false).mainSuffix == "used · 40% left")
+    }
+
+    /// A dated value is "then", has no "% left", and VoiceOver hears why on a small card too.
+    @Test func glanceOfADatedReading() {
+        let stale = limit(.within, used: 54, staleAt: K.now.addingTimeInterval(60))
+        let p = present(stale, at: K.now.addingTimeInterval(120))
+        #expect(p.glance(isMain: true).used == "54% then")
+        let small = p.glance(isMain: false)
+        #expect(small.used == "54%")
+        #expect(small.warning == nil)
+        #expect(small.accessibilityLabel.contains("54 percent then. Last measured at \(clock(K.now, now: K.now))"))
+        // More than two minutes ahead of this clock.
+        let ahead = present(limit(.within, used: 54), at: K.now.addingTimeInterval(-300)).glance(isMain: false)
+        #expect(ahead.accessibilityLabel.contains("Clock mismatch"))
+    }
+
+    /// Relative times against the panel's clock; a reading just after it is never in the future.
+    @Test func relativeLabelFollowsTheGivenClock() {
+        #expect(K.now.relativeLabel(now: K.now.addingTimeInterval(180), locale: Self.locale) == "3 minutes ago")
+        #expect(K.now.relativeLabel(now: K.now.addingTimeInterval(-20), locale: Self.locale)
+            == K.now.relativeLabel(now: K.now, locale: Self.locale))
     }
 
     /// Dates follow the app's language, not the system's: an English UI on a Czech system says "30 seconds ago" and

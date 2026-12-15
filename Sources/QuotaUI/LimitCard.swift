@@ -27,22 +27,28 @@ extension DynamicTypeSize {
 
 public struct LimitCard: View {
     public enum Style: Sendable { case main, card }
+    /// Everything about the limit, or only what `LimitPresentation.Glance` holds (the Mac panel with its detail closed).
+    public enum Face: Sendable { case full, glance }
 
     let entry: DisplayFrame.Entry
     let style: Style
+    let face: Face
     /// Opens the estimate's explanation (info button, VoiceOver action); nil hides both.
     let explain: (() -> Void)?
     /// The caller's clock, so the card, the badge and Most at risk cross a minute or a deadline together; nil ticks
     /// the card's own minute.
     let now: Date?
+    /// The full text says what is left whatever the risk, as the glance does on a main bar.
+    let alwaysLeft: Bool
     @Environment(\.appTheme) private var theme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.calendar) private var calendar
     private var locale: Locale { AppLocale.current }
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    public init(entry: DisplayFrame.Entry, style: Style = .main, now: Date? = nil, explain: (() -> Void)? = nil) {
-        self.entry = entry; self.style = style; self.now = now; self.explain = explain
+    public init(entry: DisplayFrame.Entry, style: Style = .main, face: Face = .full, now: Date? = nil, alwaysLeft: Bool = false,
+                explain: (() -> Void)? = nil) {
+        self.entry = entry; self.style = style; self.face = face; self.now = now; self.alwaysLeft = alwaysLeft; self.explain = explain
     }
 
     public var body: some View {
@@ -55,23 +61,27 @@ public struct LimitCard: View {
     }
 
     private func content(_ now: Date) -> some View {
-        let p = LimitPresentation(entry, now: now, calendar: calendar, locale: locale)
+        let p = LimitPresentation(entry, now: now, calendar: calendar, locale: locale, alwaysLeft: alwaysLeft)
+        let glance = face == .glance ? p.glance(isMain: style == .main) : nil
         return Group {
             switch style {
-            case .main: mainBar(p)
+            case .main:
+                if let glance { mainGlance(p, glance) } else { mainBar(p) }
             case .card:
-                card(p)
-                    .padding(8)
-                    // Fills the row `SecondaryGrid` gives it, so cards side by side share one height.
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    // A hairline, not a tint: warning text keeps the surface `WarningPalette` is checked on (§3.7).
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.12)))
+                Group {
+                    if let glance { cardGlance(p, glance) } else { card(p) }
+                }
+                .padding(8)
+                // Fills the row `SecondaryGrid` gives it, so cards side by side share one height.
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                // A hairline, not a tint: warning text keeps the surface `WarningPalette` is checked on (§3.7).
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.primary.opacity(0.12)))
             }
         }
         // Every text level on the card, `.secondary` included, in ink checked on the card's real surface (§3.7).
         .foregroundStyle(paletteColor(WarningPalette.primaryText, theme: theme), paletteColor(WarningPalette.secondaryText, theme: theme))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(p.accessibilityLabel)
+        .accessibilityLabel(glance?.accessibilityLabel ?? p.accessibilityLabel)
         .accessibilityActions {
             if let explain { Button("Explain estimate", action: explain) }
         }
@@ -82,22 +92,9 @@ public struct LimitCard: View {
 
     private func mainBar(_ p: LimitPresentation) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(p.title).font(Self.font(13)).lineLimit(wraps ? nil : 1)
-                Spacer(minLength: 6)
-                Text(p.percentText)
-                    .font(Self.font(18, weight: .semibold, monospaced: true))
-                    .foregroundStyle(p.tone == .muted ? HierarchicalShapeStyle.secondary : .primary)
-                Text(p.leftText.map { "\(p.usedSuffix) · \($0)" } ?? p.usedSuffix)
-                    .font(Self.font(12)).foregroundStyle(.secondary)
-            }
+            mainHeader(p, suffix: p.mainSuffix)
             bar(p, height: 10)
-            HStack(alignment: .firstTextBaseline) {
-                if let reset = p.reset { Text(reset) }
-                Spacer(minLength: 6)
-                if let countdown = p.resetCountdown { Text(countdown).monospacedDigit() }
-            }
-            .font(Self.font(12)).foregroundStyle(.secondary).lineLimit(wraps ? nil : 1)
+            resetRow(p.reset, countdown: p.resetCountdown)
             if let pace = p.pace { row(pace, help: p.paceHelp) }
             if let status = p.status { statusBlock(p, status: status, size: 13) }
             if let estimate = p.estimate { row(estimate, info: true) }
@@ -105,17 +102,54 @@ public struct LimitCard: View {
         }
     }
 
+    private func mainHeader(_ p: LimitPresentation, suffix: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(p.title).font(Self.font(13)).lineLimit(wraps ? nil : 1)
+            Spacer(minLength: 6)
+            Text(p.percentText)
+                .font(Self.font(18, weight: .semibold, monospaced: true))
+                .foregroundStyle(p.tone == .muted ? HierarchicalShapeStyle.secondary : .primary)
+            Text(suffix).font(Self.font(12)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func resetRow(_ reset: String?, countdown: String?) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            if let reset { Text(reset) }
+            Spacer(minLength: 6)
+            if let countdown { Text(countdown).monospacedDigit() }
+        }
+        .font(Self.font(12)).foregroundStyle(.secondary).lineLimit(wraps ? nil : 1)
+    }
+
+    // MARK: Glance: what `Glance` holds and the bar, nothing else.
+
+    private func mainGlance(_ p: LimitPresentation, _ glance: LimitPresentation.Glance) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            mainHeader(p, suffix: glance.suffix ?? "")
+            bar(p, height: 10)
+            resetRow(glance.reset, countdown: glance.countdown)
+            if let warning = glance.warning { warningLine(p, warning, size: 13) }
+        }
+    }
+
+    private func cardGlance(_ p: LimitPresentation, _ glance: LimitPresentation.Glance) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            cardHeader(p)
+            bar(p, height: 6)
+            if let reset = glance.reset {
+                Text(reset).font(Self.font(11)).foregroundStyle(.secondary)
+                    .lineLimit(wraps ? nil : 2).fixedSize(horizontal: false, vertical: true)
+            }
+            if let warning = glance.warning { warningLine(p, warning, size: 11) }
+        }
+    }
+
     // MARK: Secondary card: 13 pt value, 6 pt track, 11 pt supporting text.
 
     private func card(_ p: LimitPresentation) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(p.title).font(Self.font(11)).lineLimit(wraps ? nil : 2)
-                Spacer(minLength: 4)
-                Text(p.percentText)
-                    .font(Self.font(13, weight: .semibold, monospaced: true))
-                    .foregroundStyle(p.tone == .muted ? HierarchicalShapeStyle.secondary : .primary)
-            }
+            cardHeader(p)
             bar(p, height: 6)
             Group {
                 if let reset = p.compactReset ?? p.reset { Text(reset) }
@@ -131,6 +165,16 @@ public struct LimitCard: View {
             }
             .font(Self.font(11)).foregroundStyle(.secondary)
             .lineLimit(wraps ? nil : 3).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func cardHeader(_ p: LimitPresentation) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(p.title).font(Self.font(11)).lineLimit(wraps ? nil : 2)
+            Spacer(minLength: 4)
+            Text(p.percentText)
+                .font(Self.font(13, weight: .semibold, monospaced: true))
+                .foregroundStyle(p.tone == .muted ? HierarchicalShapeStyle.secondary : .primary)
         }
     }
 
@@ -173,19 +217,24 @@ public struct LimitCard: View {
 
     private func statusLines(_ p: LimitPresentation, status: String, size: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Label {
-                Text(status)
-            } icon: {
-                if let symbol = Self.symbol(p) { Image(systemName: symbol) }
-            }
-            .font(Self.font(size, weight: p.tone == .danger ? .semibold : .regular))
-            .limitToneStyle(p.tone)
+            warningLine(p, status, size: size)
             ForEach(p.statusNotes, id: \.self) { note in
                 Text(note).font(Self.font(max(11, size - 1))).limitToneStyle(p.tone == .muted ? .muted : p.tone)
             }
         }
         // A warning is never cut off, whatever line limit the card gives its other text (§3.1).
         .lineLimit(nil)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func warningLine(_ p: LimitPresentation, _ text: String, size: CGFloat) -> some View {
+        Label {
+            Text(text)
+        } icon: {
+            if let symbol = Self.symbol(p) { Image(systemName: symbol) }
+        }
+        .font(Self.font(size, weight: p.tone == .danger ? .semibold : .regular))
+        .limitToneStyle(p.tone)
         .fixedSize(horizontal: false, vertical: true)
     }
 

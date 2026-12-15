@@ -386,10 +386,14 @@ public struct CreditsLine: View {
     let credits: UsageCredits
     /// The budget's assessed limit on a redesigned card; nil elsewhere (measured headroom only).
     let entry: DisplayFrame.Entry?
+    /// The caller's clock for the reset; nil ticks the label's own minute.
+    let now: Date?
     @Environment(\.appTheme) private var theme
     @Environment(\.colorSchemeContrast) private var contrast
 
-    public init(credits: UsageCredits, entry: DisplayFrame.Entry? = nil) { self.credits = credits; self.entry = entry }
+    public init(credits: UsageCredits, entry: DisplayFrame.Entry? = nil, now: Date? = nil) {
+        self.credits = credits; self.entry = entry; self.now = now
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -397,7 +401,7 @@ public struct CreditsLine: View {
                 Text(credits.title).font(.caption)
                 Spacer()
                 if let reset = credits.resetsAt, credits.usedPercent != nil {
-                    ResetLabel(reset: reset)
+                    ResetLabel(reset: reset, now: now)
                 }
                 if credits.usedPercent == nil {
                     Text(credits.valueLabel()).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
@@ -422,17 +426,24 @@ public struct CreditsLine: View {
 /// The "Resets in 2 hours · 13:30" line next to a bar. A plain `Text` of the formatted string goes stale:
 /// SwiftUI only re-evaluates a row whose data changed, so a window sitting at the same percentage for hours
 /// keeps the relative distance it was first drawn with (a 13:30 reset still claiming "in 5 hours"). The
-/// timeline makes the clock, not the usage numbers, the thing that drives this label.
+/// timeline makes the clock, not the usage numbers, the thing that drives this label; a caller with a clock passes it.
 struct ResetLabel: View {
     let reset: Date
+    var now: Date? = nil
 
     var body: some View {
-        // "Resets in 5d 4h · 13:30"; the tooltip shows the full date/time.
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            Text(reset <= context.date ? "Reset passed" : "Resets \(reset.resetLabel(now: context.date))")
-                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                .help(reset.appFormatted(date: .complete, time: .shortened))
+        if let now {
+            label(now)
+        } else {
+            TimelineView(.periodic(from: .now, by: 60)) { label($0.date) }
         }
+    }
+
+    /// "Resets in 5d 4h · 13:30"; the tooltip shows the full date/time.
+    private func label(_ now: Date) -> some View {
+        Text(reset <= now ? "Reset passed" : "Resets \(reset.resetLabel(now: now))")
+            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            .help(reset.appFormatted(date: .complete, time: .shortened))
     }
 }
 
@@ -494,10 +505,22 @@ public extension ProviderID {
 
 // MARK: - Redesigned panel (Docs/redesign-astra-6.3.md §3.1–3.2, phase C2)
 
+/// What the Mac panel's card opens in place, and the way out of it. With one, the card is a glance until its detail is
+/// open, and only `openWindow` (a button in the detail, "Show measurements") leaves the panel.
+public struct InlineDetail {
+    /// The provider's cost report, on the account that carries it; nil shows no cost block.
+    public let cost: CostReport?
+    /// Opens the dashboard, at a limit's source key or at the top.
+    public let openWindow: (String?) -> Void
+    public init(cost: CostReport?, openWindow: @escaping (String?) -> Void) { self.cost = cost; self.openWindow = openWindow }
+}
+
 /// One provider in the redesigned panel: a header with a visible "Main" menu and the detail chevron, the chosen limit
-/// as the large bar, the other limits as two-up cards (each with reset, pace and estimate), "+N more", and paid spend
-/// as a concise line. Draws `DisplayFrame.Entry` values through `LimitCard`; it never calls a forecaster. Return on a
-/// focused limit, or its info button, opens the estimate's explanation in a popover anchored to that limit.
+/// as the large bar, the other limits as two-up cards, and paid spend as a concise line. On the Mac (`inline`) limits
+/// are a glance and the chevron opens everything else in place; on the iPhone each has its pace and estimate, with
+/// "+N more", and the chevron pushes the detail (`PanelCard`). Draws `DisplayFrame.Entry` values through `LimitCard`; it
+/// never calls a forecaster. Return on a focused limit, or its info button, opens the estimate's explanation in a popover
+/// anchored to that limit.
 public struct ProviderSection: View {
     let provider: ProviderID
     let title: String
@@ -518,10 +541,13 @@ public struct ProviderSection: View {
     /// The health the publishing Mac reported (iPhone); nil derives it from `state`, as on the Mac.
     let syncStatus: ProviderSyncStatus?
     let action: ProviderRowAction?
-    /// Opens the dashboard, at a limit's source key or at the top.
+    /// Pushes the detail screen (iPhone).
     let showDetails: ((String?) -> Void)?
+    /// Opens the detail in the card instead (Mac).
+    let inline: InlineDetail?
     /// Collapses the card to `CollapsedProviderRow`; nil hides the header button.
     let collapse: (() -> Void)?
+    /// Opens or closes the inline detail, or the limits behind "+N more" without one.
     let toggle: () -> Void
     @FocusState private var focused: LimitID?
     @Environment(\.appTheme) private var theme
@@ -531,66 +557,120 @@ public struct ProviderSection: View {
     public init(provider: ProviderID, title: String, state: ProviderState, entries: [DisplayFrame.Entry], pick: Binding<String?>,
                 detail: Binding<LimitID?>, isExpanded: Bool, now: Date, showsAge: Bool = false, menuBarSources: Set<LimitID> = [],
                 statusInterval: TimeInterval? = nil, syncStatus: ProviderSyncStatus? = nil, action: ProviderRowAction? = nil,
-                showDetails: ((String?) -> Void)? = nil, collapse: (() -> Void)? = nil, toggle: @escaping () -> Void) {
+                showDetails: ((String?) -> Void)? = nil, inline: InlineDetail? = nil, collapse: (() -> Void)? = nil,
+                toggle: @escaping () -> Void) {
         self.provider = provider; self.title = title; self.state = state; self.entries = entries
         _pick = pick; _detail = detail
         self.isExpanded = isExpanded; self.now = now; self.showsAge = showsAge; self.menuBarSources = menuBarSources
         self.statusInterval = statusInterval; self.syncStatus = syncStatus; self.action = action; self.showDetails = showDetails
-        self.collapse = collapse; self.toggle = toggle
+        self.inline = inline; self.collapse = collapse; self.toggle = toggle
     }
 
+    private var control: PanelCard.Control { PanelCard.control(inline: inline != nil, screen: showDetails != nil) }
+
     public var body: some View {
+        let content = PanelCard.content(state.snapshot, inline: inline != nil, expanded: isExpanded)
+        let layout = state.snapshot.map {
+            LimitSelection.layout($0, entries: entries, pick: pick, expanded: isExpanded, menuBarSources: menuBarSources)
+        }
         VStack(alignment: .leading, spacing: 9) {
             header
             status
-            if let snapshot = state.snapshot {
-                let layout = LimitSelection.layout(snapshot, entries: entries, pick: pick, expanded: isExpanded,
-                                                   keeping: Set(entries.filter { menuBarSources.contains($0.id) }.map(\.limit.sourceKey)))
+            if let snapshot = state.snapshot, let layout {
                 if let notice = snapshot.modelLimitNotice {
                     Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if let main = layout.main { limit(main, style: .main, isMain: true) }
+                if let main = layout.main { limit(main, style: .main, content: content, isMain: true) }
                 ForEach(gaps(snapshot, layout: layout), id: \.self) { line in
                     Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if !layout.cards.isEmpty {
                     SecondaryGrid(singleColumn: typeSize >= .stacksLimitCards) {
-                        ForEach(layout.cards) { limit($0, style: .card, isMain: false) }
+                        ForEach(layout.cards) { limit($0, style: .card, content: content, isMain: false) }
                     }
                 }
                 // Money already spent stays visible as its own line (§3.2), also beside its budget's card, which shows
-                // only the percentage: "$95.00 / $100.00". An included plan is its window, never a second spend line.
-                let spend = snapshot.credits.filter { $0.used > 0 && $0.role != .includedMirror }
-                // A budget waiting behind "+N more" already shows as its spend line: not counted twice.
-                let shown = Set(([layout.main].compactMap { $0 } + layout.cards).map(\.limit.sourceKey))
-                let budgets = Set(entries.filter { $0.limit.kind == .budget }.map(\.limit.sourceKey))
-                let hidden = spend.filter { budgets.contains(LimitSelection.budgetKey($0.id)) && !shown.contains(LimitSelection.budgetKey($0.id)) }
-                let more = max(0, layout.more - hidden.count)
-                ForEach(spend) { line in
-                    CreditsLine(credits: line, entry: entries.first { $0.limit.sourceKey == LimitSelection.budgetKey(line.id) })
+                // only the percentage: "$95.00 / $100.00".
+                ForEach(content.spend) { line in
+                    let budget = entries.first { $0.limit.sourceKey == LimitSelection.budgetKey(line.id) }
+                    CreditsLine(credits: line, entry: budget, now: now)
                 }
-                if more > 0 || isExpanded || showDetails != nil {
-                    HStack {
-                        if more > 0 || isExpanded {
-                            Button(action: toggle) { Text(isExpanded ? "Show fewer" : "+\(more) more").touchTarget() }
-                                .accessibilityLabel(isExpanded ? "Show fewer limits" : "Show \(more) more limits")
-                        }
-                        Spacer(minLength: 8)
-                        if let showDetails {
-                            Button { showDetails(nil) } label: { Text("All limits & spend").touchTarget() }
-                        }
-                    }
-                    .buttonStyle(.borderless).font(.caption)
+                if let resets = content.resets {
+                    Text(resets).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             } else if case .unavailable = state, action == nil {
                 Text("No reading yet. Open \(provider.displayName) on this Mac and sign in, then Refresh.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            // A card without a reading opens too: its last error and the provider's links.
+            if content.detailOpen, let inline { inlineDetail(inline) }
+            footer(more: layout.map { hiddenCount($0, spend: content.spend) } ?? 0)
         }
         // Focus follows an opened explanation (also a summary jump) and returns to the limit when it closes.
         .onChange(of: detail) { _, new in
             if let new, entries.contains(where: { $0.id == new }) { focused = new }
         }
+    }
+
+    /// Limits behind the footer. A budget waiting there already shows as its spend line: not counted twice.
+    private func hiddenCount(_ layout: LimitSelection.Layout, spend: [UsageCredits]) -> Int {
+        let shown = Set(([layout.main].compactMap { $0 } + layout.cards).map(\.limit.sourceKey))
+        let budgets = Set(entries.filter { $0.limit.kind == .budget }.map(\.limit.sourceKey))
+        let hidden = spend.map { LimitSelection.budgetKey($0.id) }.filter { budgets.contains($0) && !shown.contains($0) }
+        return max(0, layout.more - hidden.count)
+    }
+
+    /// "Details · 2 more limits" on the Mac; "+2 more" and "All limits & spend" where the detail is a screen.
+    @ViewBuilder private func footer(more: Int) -> some View {
+        if control == .disclosure {
+            Button(action: toggle) { Text(PanelCard.detailsLabel(open: isExpanded, more: more)).touchTarget() }
+                .buttonStyle(.borderless).font(.caption)
+                .accessibilityLabel(disclosureLabel)
+                .accessibilityValue(more > 0 && !isExpanded ? "\(more) more \(more == 1 ? "limit" : "limits")" : "")
+        } else if state.snapshot != nil, more > 0 || isExpanded || showDetails != nil {
+            HStack {
+                if more > 0 || isExpanded {
+                    Button(action: toggle) { Text(isExpanded ? "Show fewer" : "+\(more) more").touchTarget() }
+                        .accessibilityLabel(isExpanded ? "Show fewer limits" : "Show \(more) more limits")
+                }
+                Spacer(minLength: 8)
+                if let showDetails {
+                    Button { showDetails(nil) } label: { Text("All limits & spend").touchTarget() }
+                }
+            }
+            .buttonStyle(.borderless).font(.caption)
+        }
+    }
+
+    private var disclosureLabel: String { "\(isExpanded ? "Hide" : "Show") details for \(title)" }
+
+    /// Under the limits while the detail is open: the account, the last error, the age, the cost glance and the links.
+    @ViewBuilder private func inlineDetail(_ inline: InlineDetail) -> some View {
+        Divider()
+        VStack(alignment: .leading, spacing: 4) {
+            if let organization = state.snapshot?.organization { DetailLine(title: "Organization", value: organization) }
+            if let account = state.snapshot?.account { DetailLine(title: "Account", value: account) }
+            if case .failed(let error, _) = state {
+                Text("Last error: \(error.localizedDescription)").font(.caption)
+                    .foregroundStyle(warningColor(.watch, theme: theme, increasedContrast: contrast == .increased))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let snapshot = state.snapshot { DetailLine(title: "Updated", value: snapshot.fetchedAt.relativeLabel(now: now)) }
+        }
+        if let cost = inline.cost {
+            Divider()
+            CostSection(report: cost, style: .glance, now: now)
+        }
+        HStack(spacing: 12) {
+            Button { inline.openWindow(nil) } label: { Label("Open in window", systemImage: "macwindow") }
+                .buttonStyle(.borderless)
+                .help("Open a window with every limit, its history, and the model and project costs")
+            Spacer(minLength: 8)
+            Link(destination: provider.dashboardURL) { Label("Website", systemImage: "arrow.up.right.square") }
+                .help("Open \(provider.displayName)’s usage page in the browser")
+            Link(destination: provider.statusURL) { Label("Status", systemImage: "waveform.path.ecg") }
+        }
+        .font(.caption)
     }
 
     private var header: some View {
@@ -615,8 +695,20 @@ public struct ProviderSection: View {
                 .help("Collapse")
                 .accessibilityLabel("Collapse \(title)")
             }
-            if let showDetails {
-                Button { showDetails(nil) } label: {
+            switch control {
+            case .disclosure:
+                Button(action: toggle) {
+                    // Points right while closed, so it never looks like the collapse chevron beside it.
+                    Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+                        .rotationEffect(.degrees(isExpanded ? 0 : -90))
+                        .touchTarget()
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help(isExpanded ? "Hide details" : "Show details")
+                .accessibilityLabel(disclosureLabel)
+            case .screen:
+                Button { showDetails?(nil) } label: {
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold))
                         .touchTarget()
                 }
@@ -624,6 +716,7 @@ public struct ProviderSection: View {
                 .foregroundStyle(.secondary)
                 .help("Open \(title) details")
                 .accessibilityLabel("\(title) details")
+            case .none: EmptyView()
             }
         }
     }
@@ -689,14 +782,15 @@ public struct ProviderSection: View {
         return lines
     }
 
-    private func limit(_ entry: DisplayFrame.Entry, style: LimitCard.Style, isMain: Bool) -> some View {
+    private func limit(_ entry: DisplayFrame.Entry, style: LimitCard.Style, content: PanelCard.Content, isMain: Bool) -> some View {
         let open = Binding<Bool>(get: { detail == entry.id }, set: { if !$0, detail == entry.id { detail = nil } })
-        let showMeasurements: (() -> Void)? = showDetails.map { show in { show(entry.limit.sourceKey) } }
+        let showMeasurements: (() -> Void)? = (inline?.openWindow ?? showDetails).map { show in { show(entry.limit.sourceKey) } }
         let makeMain: (() -> Void)? = isMain ? nil : {
             pick = entry.limit.sourceKey
             detail = nil
         }
-        return LimitCard(entry: entry, style: style, now: now, explain: { detail = entry.id })
+        let face: LimitCard.Face = content.glance ? .glance : .full
+        return LimitCard(entry: entry, style: style, face: face, now: now, alwaysLeft: isMain && content.mainLeft, explain: { detail = entry.id })
             .menuBarSourceHighlight(menuBarSources.contains(entry.id))
             .focusable()
             .focused($focused, equals: entry.id)

@@ -70,7 +70,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     public var percentText: String
     /// "used", or "then" for a dated reading that is no longer current.
     public var usedSuffix: String
-    /// "3% left" / "<1% left" beside a warning.
+    /// "3% left" / "<1% left" beside a warning; with `alwaysLeft` beside every live reading.
     public var leftText: String?
     /// Even pace at the measurement, for the neutral tick.
     public var marker: Double?
@@ -96,16 +96,33 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     /// Where a predicted time in `status` comes from: "local estimate", "blended estimate", "window average". nil
     /// without one. For surfaces that show `status` without its notes (widgets, §3.5).
     public var statusSource: String?
+    /// The one short warning of a glance card: "Full ~Fri 03:55", "Limit reached", "Almost full". The same state as
+    /// `status`, without its notes; nil for a limit that is not at risk and for a dated reading.
+    public var warning: String?
+    /// When the limit matters next, for a one-line account: "full ~Fri 03:55" or "Limit reached" in the warning tone,
+    /// otherwise the reset ("resets in 3d 19h", "Waiting for a new window", "Reset time unknown"), muted.
+    public struct When: Sendable, Hashable {
+        public var text: String
+        public var tone: Tone
+        public init(text: String, tone: Tone) { self.text = text; self.tone = tone }
+    }
+    public var when: When
     /// Help for the pace tick (the pace tooltip, §3.1).
     public var paceHelp: String?
+    /// "Cursor · Grok Bot", for VoiceOver.
+    var fullTitle: String
     /// One grouped VoiceOver reading (§3.7): percent and points spoken in full.
     public var accessibilityLabel: String
 
     public var usedText: String { "\(percentText) \(usedSuffix)" }
+    /// What the full main bar says after the percentage: "used", "used · 46% left", "then".
+    public var mainSuffix: String { [usedSuffix, leftText].compactMap { $0 }.joined(separator: " · ") }
 
     /// `given` is re-evaluated at `now`: only its limit is read, so an entry kept on screen past its estimate's expiry,
-    /// its stale deadline or its reset still shows the state that holds now.
-    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = AppLocale.current) {
+    /// its stale deadline or its reset still shows the state that holds now. `alwaysLeft` (`PanelCard.Content.mainLeft`)
+    /// says what is left, shown and spoken, whatever the risk; a dated reading still has none.
+    public init(_ given: DisplayFrame.Entry, now: Date, calendar: Calendar = .current, locale: Locale = AppLocale.current,
+                alwaysLeft: Bool = false) {
         let entry = DisplayFrame.Entry(given.limit, at: now)
         let limit = entry.limit, reading = limit.reading
         func clock(_ date: Date) -> String { date.resetClockLabel(now: now, calendar: calendar, locale: locale) }
@@ -113,22 +130,29 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
 
         id = limit.id
         title = limit.title.components(separatedBy: " · ").last ?? limit.title
+        fullTitle = limit.title
         usedPercent = reading.used
         percentText = Self.percent(reading.used)
         usedSuffix = "used"
         accessibilityLabel = ""
 
+        // The line's text until the state below has something more urgent to say; a dated reading keeps it.
+        var resetText = "Reset time unknown"
         if let reset = reading.reset {
             if reset <= now {
-                self.reset = "Waiting for a new window"
+                resetText = "Waiting for a new window"
+                self.reset = resetText
             } else {
+                let countdown = reset.remainingLabel(now: now)
+                resetText = "resets \(countdown)"
                 self.reset = "Resets \(clock(reset))"
-                resetCountdown = reset.remainingLabel(now: now)
+                resetCountdown = countdown
                 compactReset = "\(clock(reset)) · \(reset.compactRemainingLabel(now: now))"
             }
         } else {
-            reset = "Reset time unknown"
+            reset = resetText
         }
+        when = When(text: resetText, tone: .muted)
 
         guard let severity = entry.severity else {
             // Outside live ranking: a muted, dated value; no tick, pace or estimate (§3.1 "Failed or stale").
@@ -155,7 +179,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
         case .within: state = .within; tone = .neutral
         case .uncertain: state = .uncertain; tone = .neutral
         }
-        if tone != .neutral, state != .reached { leftText = Self.left(reading.used) }
+        if alwaysLeft || (tone != .neutral && state != .reached) { leftText = Self.left(reading.used) }
         marker = limit.pace?.expectedPercent
 
         // Pace: the whole window so far (§4.2); "Just reset" for the first five minutes.
@@ -189,11 +213,16 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
 
         switch state {
         case .reached:
-            status = (limit.kind == .budget ? "Budget reached" : "Limit reached") + resetPart
+            let reached = limit.kind == .budget ? "Budget reached" : "Limit reached"
+            status = reached + resetPart
+            warning = reached
+            when = When(text: "Limit reached", tone: tone)
         case .likely, .watch:
             if let crossing = entry.crossing {
                 status = state == .likely ? "Likely full around \(clock(crossing))"
                     : "May fill around \(clock(crossing))" + (entry.cause == .checking ? " · checking" : "")
+                warning = "\(state == .likely ? "Full" : "May fill") ~\(clock(crossing))"
+                when = When(text: "full ~\(clock(crossing))", tone: tone)
                 let source = local ? "local estimate" : blended ? "blended estimate" : "window average"
                 statusSource = source
                 if let reset = reading.reset {
@@ -211,6 +240,8 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
                 case .held?: status = "Easing after a warning"
                 default: status = "May fill early"
                 }
+                // The main bar already says "3% left" beside the percentage.
+                warning = entry.cause == .headroom ? "Almost full" : status
             }
         case .within, .uncertain, .unavailable: break
         }
@@ -256,6 +287,36 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
         let head: [String?] = [limit.title, usedText, leftText, paceSpoken, status == leftText ? nil : status]
         let tail: [String?] = [estimate.map { [$0.value, $0.detail].compactMap { $0 }.joined(separator: ", ") }, self.scenario, reset]
         accessibilityLabel = Self.spoken(head + (statusNotes as [String?]) + tail)
+    }
+
+    // MARK: Glance
+
+    /// Everything a glance card says about one limit (the Mac panel with its detail closed). Pace, estimate, notes and
+    /// the scenario have no field here: they wait in the detail.
+    public struct Glance: Sendable, Hashable {
+        /// "54%".
+        public var percent: String
+        /// Main bar only: "used · 46% left", or "then" for a dated reading.
+        public var suffix: String?
+        /// "Resets Wed 22:57" on the main bar, "Wed 22:57 · 4d" on a small card.
+        public var reset: String?
+        /// "in 4d 16h", main bar only.
+        public var countdown: String?
+        public var warning: String?
+        /// One grouped VoiceOver reading. A dated value says so on a small card too, where only its muted ink shows it.
+        public var accessibilityLabel: String
+
+        /// "54% used · 46% left" on the main bar, "54%" on a small card.
+        public var used: String { suffix.map { "\(percent) \($0)" } ?? percent }
+    }
+
+    public func glance(isMain: Bool) -> Glance {
+        let isCurrent = state != .unavailable
+        // Not `leftText`, which is nil for a limit that is not at risk: the main bar always says what is left.
+        let left = isMain && isCurrent ? Self.left(usedPercent) : nil
+        return Glance(percent: percentText, suffix: isMain ? [usedSuffix, left].compactMap { $0 }.joined(separator: " · ") : nil,
+                      reset: isMain ? reset : compactReset ?? reset, countdown: isMain ? resetCountdown : nil, warning: warning,
+                      accessibilityLabel: Self.spoken([fullTitle, usedText, left, isCurrent ? warning : status, reset]))
     }
 
     // MARK: Formatting

@@ -1,10 +1,11 @@
 import SwiftUI
 import QuotaCore
 
-/// A provider card collapsed to one fixed-height line: mark, account, the main limit's percentage with a mini bar, and
-/// its reset; without a reading, a short status instead. Clicking the line (or its chevron) expands the card, the
-/// right chevron opens the details. Presentation only: the account still counts in Most at risk, alerts, the menu bar
-/// and widgets (`CollapsedCards`).
+/// One account as a line: mark, name, the main limit's percentage with a mini bar, and when it runs out or resets;
+/// without a reading, a short status instead. A collapsed card in Standard (one fixed-height line), every account in
+/// Simple (`extras`), where each other limit that is reached, likely or in the menu bar follows as its own line.
+/// Clicking any of them opens the card. Presentation only: the account still counts in Most at risk, alerts, the menu
+/// bar and widgets (`CollapsedCards`).
 public struct CollapsedProviderRow: View {
     let provider: ProviderID
     let title: String
@@ -15,7 +16,10 @@ public struct CollapsedProviderRow: View {
     let pick: String?
     let now: Date
     let isLoading: Bool
-    let showDetails: (() -> Void)?
+    /// Simple: lines for the account's other urgent limits.
+    let extras: Bool
+    /// The limits the status item shows now, outlined in place (§3.3).
+    let menuBarSources: Set<LimitID>
     let expand: () -> Void
     @Environment(\.appTheme) private var theme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -25,61 +29,99 @@ public struct CollapsedProviderRow: View {
     public static let height: CGFloat = 24
 
     public init(provider: ProviderID, title: String, state: ProviderState?, entries: [DisplayFrame.Entry], pick: String?,
-                now: Date, isLoading: Bool = false, showDetails: (() -> Void)? = nil, expand: @escaping () -> Void) {
+                now: Date, isLoading: Bool = false, extras: Bool = false, menuBarSources: Set<LimitID> = [],
+                expand: @escaping () -> Void) {
         self.provider = provider; self.title = title; self.state = state; self.entries = entries; self.pick = pick
-        self.now = now; self.isLoading = isLoading; self.showDetails = showDetails; self.expand = expand
+        self.now = now; self.isLoading = isLoading; self.extras = extras; self.menuBarSources = menuBarSources; self.expand = expand
     }
 
     public var body: some View {
-        let main = state?.snapshot.flatMap { LimitSelection.layout($0, entries: entries, pick: pick, expanded: false).main }
-        let reading = main.map { LimitPresentation($0, now: now, calendar: calendar, locale: AppLocale.current) }
-        let status = CollapsedCards.status(for: state, loading: isLoading) ?? (reading == nil ? "No limits reported" : nil)
-        HStack(spacing: 6) {
-            Button(action: expand) {
-                HStack(spacing: 6) {
-                    ProviderMark(provider: provider, size: 18)
-                    // The only part that gives way: a long account name truncates, the reading never does.
-                    Text(title).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
-                    Spacer(minLength: 6)
-                    if let reading {
-                        summary(reading)
-                    } else if let status {
-                        if isLoading { ProgressView().controlSize(.small) }
-                        Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                    }
-                    Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Expand \(title)")
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Expand \(title)")
-            .accessibilityValue(reading?.accessibilityLabel ?? status ?? "")
-            .accessibilityAddTraits(.isButton)
-            if let showDetails {
-                Button(action: showDetails) { Image(systemName: "chevron.right").font(.caption.weight(.semibold)) }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                    .help("Open \(title) details")
-                    .accessibilityLabel("\(title) details")
+        let lines = state?.snapshot.map { LimitSelection.lines($0, entries: entries, pick: pick, menuBarSources: menuBarSources) }
+        VStack(alignment: .leading, spacing: 6) {
+            accountLine(lines)
+                .frame(minHeight: Self.height, maxHeight: extras ? nil : Self.height)
+            if extras, let lines {
+                ForEach(lines.extras) { extraLine($0) }
             }
         }
-        .frame(height: Self.height)
         // Text in ink checked on the card's surface, as on `LimitCard`; warnings come from `WarningPalette` (§3.7).
         .foregroundStyle(paletteColor(WarningPalette.primaryText, theme: theme), paletteColor(WarningPalette.secondaryText, theme: theme))
     }
 
-    /// "97%" in its risk tone, a 4 pt bar in the same tone, "22:57 · 36m" (or "Reset time unknown").
+    /// "Show details for Cursor" where the click opens the detail, "Expand Cursor" where it returns the card.
+    private var actionLabel: String { extras ? "Show details for \(title)" : "Expand \(title)" }
+
+    private func presentation(_ entry: DisplayFrame.Entry) -> LimitPresentation {
+        LimitPresentation(entry, now: now, calendar: calendar, locale: AppLocale.current)
+    }
+
+    private func accountLine(_ lines: LimitSelection.Lines?) -> some View {
+        let reading = lines?.main.map { presentation($0) }
+        let status = CollapsedCards.status(for: state, loading: isLoading) ?? (reading == nil ? "No limits reported" : nil)
+        // The line does not name its limit, so another one standing in for a missing pick must.
+        let notice = state?.snapshot.flatMap { snapshot in
+            lines.flatMap { ProviderSection.unavailablePickNotice(snapshot, layout: $0.layout) }
+        }
+        let spoken = [notice, reading?.glance(isMain: true).accessibilityLabel ?? status].compactMap { $0 }.joined(separator: " ")
+        return Button(action: expand) {
+            HStack(spacing: 6) {
+                ProviderMark(provider: provider, size: 18)
+                // The only part that gives way: a long account name truncates, the reading never does.
+                Text(title).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+                if notice != nil, let reading {
+                    Text(reading.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
+                }
+                Spacer(minLength: 6)
+                if let reading {
+                    summary(reading)
+                } else if let status {
+                    if isLoading { ProgressView().controlSize(.small) }
+                    Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }
+                Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(extras ? -90 : 0))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // In Simple the first read shows this line whatever the click would change.
+        .disabled(extras && isLoading)
+        .help(notice ?? actionLabel)
+        .accessibilityLabel(actionLabel)
+        .accessibilityValue(spoken)
+        .menuBarSourceHighlight(lines?.main.map { menuBarSources.contains($0.id) } ?? false)
+    }
+
+    /// "Session  97%  ▬▬  full ~22:57", indented under the account's name.
+    private func extraLine(_ entry: DisplayFrame.Entry) -> some View {
+        let reading = presentation(entry)
+        return Button(action: expand) {
+            HStack(spacing: 6) {
+                Text(reading.title).font(.caption).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+                Spacer(minLength: 6)
+                summary(reading)
+            }
+            .padding(.leading, 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(actionLabel)
+        .accessibilityLabel(reading.glance(isMain: true).accessibilityLabel)
+        .menuBarSourceHighlight(menuBarSources.contains(entry.id))
+    }
+
+    /// "97%" in its risk tone, a 4 pt bar in the same tone, then the state's symbol and "full ~22:57" or the reset.
     private func summary(_ p: LimitPresentation) -> some View {
         HStack(spacing: 6) {
             Text(p.percentText).font(.caption.weight(.semibold).monospacedDigit()).lineLimit(1).fixedSize()
                 .limitToneStyle(p.tone)
             GlowBar(percent: p.usedPercent, height: 4, fill: toneFill(p.tone, theme: theme, increasedContrast: contrast == .increased))
                 .frame(width: 40)
-            if let reset = p.compactReset ?? p.reset {
-                Text(reset).font(.caption2).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            HStack(spacing: 3) {
+                if let symbol = p.state.symbol { Image(systemName: symbol).limitToneStyle(p.tone) }
+                Text(p.when.text).lineLimit(1).fixedSize().limitToneStyle(p.when.tone)
             }
+            .font(.caption2)
         }
         .fixedSize()
         .layoutPriority(1)

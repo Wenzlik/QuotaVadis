@@ -138,4 +138,29 @@ extension LimitSelection {
         return Layout(main: main.sourceKey.flatMap { byKey[$0] }, unavailablePick: main.unavailablePick,
                       cards: keys.compactMap { byKey[$0] }, more: rest.count)
     }
+
+    /// `layout` keeping the limits the status item shows, by id: the one rule for a card, a line and a summary jump.
+    public static func layout(_ snapshot: UsageSnapshot, entries: [DisplayFrame.Entry], pick: String?, expanded: Bool,
+                              menuBarSources: Set<LimitID>) -> Layout {
+        layout(snapshot, entries: entries, pick: pick, expanded: expanded,
+               keeping: Set(entries.filter { menuBarSources.contains($0.id) }.map(\.limit.sourceKey)))
+    }
+
+    /// One account as lines (Simple): its main limit, then the other limits that may not be missed.
+    public struct Lines: Sendable, Hashable {
+        public var layout: Layout
+        public var extras: [DisplayFrame.Entry]
+        public var main: DisplayFrame.Entry? { layout.main }
+    }
+
+    /// The card's own main limit and, of its small cards, every reached or likely one and whatever the status item shows.
+    /// The main limit is never repeated.
+    public static func lines(_ snapshot: UsageSnapshot, entries: [DisplayFrame.Entry], pick: String?,
+                             menuBarSources: Set<LimitID> = []) -> Lines {
+        let layout = Self.layout(snapshot, entries: entries, pick: pick, expanded: false, menuBarSources: menuBarSources)
+        let extras = layout.cards.filter {
+            $0.id != layout.main?.id && ($0.severity == .reached || $0.severity == .likely || menuBarSources.contains($0.id))
+        }
+        return Lines(layout: layout, extras: extras)
+    }
 }

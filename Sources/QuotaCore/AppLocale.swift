@@ -31,6 +31,15 @@ extension Date {
     /// "30 seconds ago", "yesterday" in the app's language.
     public var relativeLabel: String { formatted(.relative(presentation: .named).locale(AppLocale.current)) }
 
+    /// `relativeLabel` against the caller's clock instead of the system's. A date just after `now` (a reading newer than
+    /// the panel's minute) reads "now", never "in 5 seconds".
+    public func relativeLabel(now: Date, locale: Locale = AppLocale.current) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .named
+        formatter.locale = locale
+        return formatter.localizedString(for: min(self, now), relativeTo: now)
+    }
+
     /// `formatted(date:time:)` in the app's language.
     public func appFormatted(date: Date.FormatStyle.DateStyle, time: Date.FormatStyle.TimeStyle) -> String {
         formatted(Date.FormatStyle(date: date, time: time, locale: AppLocale.current))

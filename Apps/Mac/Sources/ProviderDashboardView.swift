@@ -4,7 +4,7 @@ import QuotaUI
 
 /// One provider instance in a resizable window (Docs/redesign-astra-6.3.md §3.2): Limits, Costs and Account. Limits
 /// draws every limit with the popover's presentation and its explanation; opened at a limit, it brings that one into
-/// view. Opened from the panel's chevron, "All limits & spend" or "Show measurements".
+/// view. Opened from the panel: "Open in window" in a card's detail or its menu, or "Show measurements".
 struct ProviderDashboardView: View {
     enum Pane: String, CaseIterable { case limits = "Limits", costs = "Costs", account = "Account" }
 
@@ -35,9 +35,7 @@ struct ProviderDashboardView: View {
     private func content(_ instance: AppModel.Instance) -> some View {
         let state = model.states[instance.id] ?? .unavailable
         let snapshot = state.snapshot
-        // Local logs are not split per organization, so only the provider's first shown instance carries the cost
-        // report: "claude", or with claude.ai only, its first "claude-web:<org>".
-        let isPrimary = model.visibleInstances.first { $0.provider == instance.provider }?.id == instance.id
+        let isPrimary = model.isPrimary(instance)
         return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
