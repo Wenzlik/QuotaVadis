@@ -84,7 +84,7 @@ enum Preview {
                 Group {
                     if collapsed.contains(snapshot.provider) {
                         CollapsedProviderRow(provider: snapshot.provider, title: title, state: .fresh(snapshot), entries: entries,
-                                             pick: picks[snapshot.provider], now: now, showDetails: {}, expand: {})
+                                             pick: picks[snapshot.provider], now: now, expand: {})
                     } else {
                         ProviderSection(provider: snapshot.provider, title: title, state: .fresh(snapshot), entries: entries,
                                         pick: .constant(picks[snapshot.provider]), detail: .constant(nil),
@@ -108,7 +108,7 @@ enum Preview {
                     deviceID: "preview", history: UsageHistory(), previous: [:])
                 let otherEntries = otherFrame.limits.map { DisplayFrame.Entry($0, at: now) }
                 CollapsedProviderRow(provider: .claude, title: "Claude · GoodData Test", state: .fresh(other), entries: otherEntries,
-                                     pick: nil, now: now, showDetails: {}, expand: {})
+                                     pick: nil, now: now, expand: {})
                     .padding(9)
                     .background(card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.1)))

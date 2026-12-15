@@ -477,6 +477,12 @@ final class AppModel {
         return out
     }
 
+    /// Local logs are not split per organization, so only the provider's first shown instance carries the cost report:
+    /// "claude", or with claude.ai only, its first "claude-web:<org>".
+    func isPrimary(_ instance: Instance) -> Bool {
+        visibleInstances.first { $0.provider == instance.provider }?.id == instance.id
+    }
+
     /// Cheap, no-UI presence check (installed/logged in) — not a full credential load like `CredentialStatus`,
     /// which is reserved for Settings since it can touch the Keychain for real data.
     private func isDetected(_ provider: ProviderID) -> Bool {

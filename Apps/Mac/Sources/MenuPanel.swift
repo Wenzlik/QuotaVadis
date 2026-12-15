@@ -2,8 +2,9 @@ import SwiftUI
 import QuotaCore
 import QuotaUI
 
-/// The whole UI: a header, one card per provider, the summary, a footer (Docs/redesign-astra-6.3.md §3.1). Each card
-/// is a `ProviderSection` drawn from one assessment frame per minute; charts and costs live in the dashboard window.
+/// The whole UI: a header, one card or line per account, the summary, a footer (Docs/redesign-astra-6.3.md §3.1).
+/// `PanelCard` decides what an account draws, from one assessment frame per minute: a `ProviderSection` at a glance, the
+/// same card with its detail open, or a `CollapsedProviderRow`. Measurement charts live in the dashboard window.
 struct MenuPanel: View {
     @Bindable var model: AppModel
     @Environment(\.openSettings) private var openSettings
@@ -54,6 +55,11 @@ struct MenuPanel: View {
         .themedPanelBackground()
         .environment(\.appTheme, theme)
         .onAppear { model.panelOpened() }
+        // However a card closes (its own controls, its collapse, Collapse all), an explanation opened in it goes too, or it
+        // would pop up again with the card. A summary jump sets `detail` on a card it has just opened or left alone.
+        .onChange(of: [model.expanded, model.collapsedCards]) {
+            if let id = detail?.instanceID, form(of: id) != .detail { detail = nil }
+        }
         .onDisappear { model.panelNotice = nil }
     }
 
@@ -103,7 +109,7 @@ struct MenuPanel: View {
     /// §3.1: Find, the attention filter and Collapse all appear at five instances.
     static let manyInstances = 5
 
-    /// "[All 6] [Needs attention 2] [Find…] [Collapse all]". Full cards stay the default; nothing is reordered.
+    /// "[All 6] [Needs attention 2] [Find…] [Collapse all]". Nothing is reordered.
     private func listTools(attention: Int) -> some View {
         HStack(spacing: 6) {
             Picker("Show", selection: $attentionOnly) {
@@ -264,110 +270,86 @@ struct MenuPanel: View {
             .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
     }
 
+    private func isLoading(_ instanceID: String) -> Bool { model.states[instanceID] == nil && model.isRefreshing }
+
+    private func form(of instanceID: String) -> PanelCard.Form {
+        PanelCard.form(density: model.panelDensity, expanded: model.expanded.contains(instanceID),
+                       collapsed: model.collapsedCards.contains(instanceID), loading: isLoading(instanceID))
+    }
+
+    /// The limits the status item shows are outlined in place (§3.3): nothing moves.
+    private func menuBarSources(now: Date) -> Set<LimitID> { Set(model.menuBarReadings(now: now).compactMap { $0?.entry.id }) }
+
+    private func entries(of instanceID: String, in frame: AssessmentFrame, now: Date) -> [DisplayFrame.Entry] {
+        frame.limits.filter { $0.id.instanceID == instanceID }.map { DisplayFrame.Entry($0, at: now) }
+    }
+
     private func providerRows(_ instances: [AppModel.Instance], frame: AssessmentFrame, now: Date, showsAge: Bool) -> some View {
-        // The limits the status item shows are outlined in place (§3.3): nothing moves.
-        let menuBarSources = Set(model.menuBarReadings(now: now).compactMap { $0?.entry.id })
+        let menuBarSources = self.menuBarSources(now: now)
         return ForEach(instances) { instance in
-            let collapsed = model.collapsedCards.contains(instance.id)
-            let loading = model.states[instance.id] == nil && model.isRefreshing
-            if loading && !collapsed {
-                // First read after setup: a spinner, not "sign in and refresh" for the second the fetch takes.
-                loadingCard(instance)
-                    .contextMenu { Button("Collapse") { toggleCollapsed(instance.id) } }
-            } else {
-                let entries = frame.limits.filter { $0.id.instanceID == instance.id }.map { DisplayFrame.Entry($0, at: now) }
-                // Compact list: an expanded row restores the full card (§3.1); collapsing it returns to the row.
-                // A collapsed card is one line whatever the density or expansion; expanding it restores either.
-                let compact = !collapsed && model.panelDensity == .simple && !model.expanded.contains(instance.id)
-                    ? model.states[instance.id]?.snapshot : nil
-                Group {
-                    if collapsed {
-                        CollapsedProviderRow(provider: instance.provider, title: model.title(for: instance),
-                                             state: model.states[instance.id], entries: entries,
-                                             pick: model.primaryWindowIDs[instance.id], now: now, isLoading: loading,
-                                             showDetails: { openDashboard(instance.id, at: nil) }) {
-                            toggleCollapsed(instance.id)
-                        }
-                    } else if let compact {
-                        compactRow(instance, snapshot: compact, entries: entries, menuBarSources: menuBarSources)
-                    } else {
-                        ProviderSection(provider: instance.provider, title: model.title(for: instance),
-                                        state: model.states[instance.id] ?? .unavailable, entries: entries,
-                                        pick: pickBinding(instance.id), detail: $detail,
-                                        isExpanded: model.expanded.contains(instance.id), now: now, showsAge: showsAge,
-                                        menuBarSources: menuBarSources,
-                                        statusInterval: model.measurementInterval(for: instance.id),
-                                        action: action(for: instance),
-                                        showDetails: { openDashboard(instance.id, at: $0) },
-                                        collapse: { toggleCollapsed(instance.id) }) {
-                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
-                                if model.expanded.contains(instance.id) { model.expanded.remove(instance.id) } else { model.expanded.insert(instance.id) }
-                            }
+            let entries = self.entries(of: instance.id, in: frame, now: now)
+            let form = self.form(of: instance.id)
+            Group {
+                switch form {
+                case .loading:
+                    // First read after setup: a spinner, not "sign in and refresh" for the second the fetch takes.
+                    loadingCard(instance).padding(12)
+                case .line(let extras):
+                    CollapsedProviderRow(provider: instance.provider, title: model.title(for: instance), state: model.states[instance.id],
+                                         entries: entries, pick: model.primaryWindowIDs[instance.id], now: now,
+                                         isLoading: isLoading(instance.id), extras: extras, menuBarSources: menuBarSources) {
+                        animated {
+                            PanelCard.openLine(instance.id, density: model.panelDensity, expanded: &model.expanded,
+                                               collapsed: &model.collapsedCards)
                         }
                     }
+                    .padding(9)
+                case .face, .detail:
+                    section(instance, entries: entries, isOpen: form == .detail, now: now, showsAge: showsAge, menuBarSources: menuBarSources)
+                        .padding(12)
                 }
-                .padding(collapsed || compact != nil ? 9 : 12)
-                .themedCard(instance.provider.accent, tinted: false)
-                .contextMenu {
-                    Button("View details") { openDashboard(instance.id, at: nil) }
-                    Button(collapsed ? "Expand" : "Collapse") { toggleCollapsed(instance.id) }
-                    if entries.count > 1 {
-                        Picker("Show as main bar", selection: reportedPick(instance.id, entries: entries)) {
-                            Text("Automatic").tag(String?.none)
-                            ForEach(entries) { Text($0.limit.title.components(separatedBy: " · ").last ?? $0.limit.title)
-                                .tag(Optional($0.limit.sourceKey)) }
-                        }
+            }
+            .themedCard(instance.provider.accent, tinted: form == .loading)
+            .contextMenu {
+                Button("Open in window") { openDashboard(instance.id, at: nil) }
+                if model.panelDensity == .standard {
+                    Button(form == .line(extras: false) ? "Expand" : "Collapse") { toggleCollapsed(instance.id) }
+                }
+                if entries.count > 1 {
+                    Picker("Show as main bar", selection: reportedPick(instance.id, entries: entries)) {
+                        Text("Automatic").tag(String?.none)
+                        ForEach(entries) { Text($0.limit.title.components(separatedBy: " · ").last ?? $0.limit.title)
+                            .tag(Optional($0.limit.sourceKey)) }
                     }
                 }
             }
         }
     }
 
-    /// One line or the card as before (`CollapsedCards`): a view of the list, saved per account.
+    /// The card, the same view at a glance and with its detail open, in both densities. Costs are a provider total, so only
+    /// the account that carries them shows them.
+    private func section(_ instance: AppModel.Instance, entries: [DisplayFrame.Entry], isOpen: Bool, now: Date, showsAge: Bool,
+                         menuBarSources: Set<LimitID>) -> some View {
+        let inline = InlineDetail(cost: model.isPrimary(instance) ? model.costs[instance.provider] : nil,
+                                  openWindow: { openDashboard(instance.id, at: $0) })
+        // Simple has no collapse of its own: closing the detail returns to the line.
+        let collapse: (() -> Void)? = model.panelDensity == .standard ? { toggleCollapsed(instance.id) } : nil
+        return ProviderSection(provider: instance.provider, title: model.title(for: instance),
+                               state: model.states[instance.id] ?? .unavailable, entries: entries,
+                               pick: pickBinding(instance.id), detail: $detail, isExpanded: isOpen, now: now, showsAge: showsAge,
+                               menuBarSources: menuBarSources, statusInterval: model.measurementInterval(for: instance.id),
+                               action: action(for: instance), inline: inline, collapse: collapse) {
+            animated { CollapsedCards.toggle(instance.id, in: &model.expanded) }
+        }
+    }
+
+    private func animated(_ change: () -> Void) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { change() }
+    }
+
+    /// One line or the card as it was left (`CollapsedCards`): a view of the list, saved per account.
     private func toggleCollapsed(_ instanceID: String) {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { CollapsedCards.toggle(instanceID, in: &model.collapsedCards) }
-    }
-
-    /// Density "Compact list" (§3.1, Decisions 2): per account its main bar, plus every reached or likely limit, which
-    /// is never hidden. The disclosure expands the row into the full card; the card menu is the same as in full cards.
-    private func compactRow(_ instance: AppModel.Instance, snapshot: UsageSnapshot, entries: [DisplayFrame.Entry],
-                            menuBarSources: Set<LimitID>) -> some View {
-        let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[instance.id], expanded: false,
-                                           keeping: Set(entries.filter { menuBarSources.contains($0.id) }.map(\.limit.sourceKey)))
-        // Besides the main bar: every reached or likely limit and whatever the status item shows (outlined, §3.3).
-        let rows = layout.cards.filter { $0.severity == .reached || $0.severity == .likely || menuBarSources.contains($0.id) }
-        let others = layout.cards.count - rows.count + layout.more
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                ProviderMark(provider: instance.provider, size: 18)
-                Text(model.title(for: instance)).font(.callout.weight(.semibold)).lineLimit(1)
-                Spacer(minLength: 6)
-                if others > 0 { Text("+\(others) more").font(.caption).foregroundStyle(.secondary) }
-                Button { toggleCollapsed(instance.id) } label: { Image(systemName: "chevron.up") }
-                    .buttonStyle(.borderless)
-                    .help("Collapse")
-                    .accessibilityLabel("Collapse \(model.title(for: instance))")
-                Button {
-                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { _ = model.expanded.insert(instance.id) }
-                } label: { Image(systemName: "chevron.down") }
-                    .buttonStyle(.borderless)
-                    .help("Show full card")
-                    .accessibilityLabel("Show full card for \(model.title(for: instance))")
-                Button { openDashboard(instance.id, at: nil) } label: { Image(systemName: "chevron.right") }
-                    .buttonStyle(.borderless)
-                    .help("View details")
-                    .accessibilityLabel("View details for \(model.title(for: instance))")
-            }
-            if let notice = ProviderSection.unavailablePickNotice(snapshot, layout: layout) {
-                Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            ForEach([layout.main].compactMap { $0 } + rows) { entry in
-                LimitCard(entry: entry, style: .card).menuBarSourceHighlight(menuBarSources.contains(entry.id)).id(entry.id)
-            }
-            if layout.main == nil {
-                Text("No limits reported").font(.caption).foregroundStyle(.secondary)
-            }
-        }
+        animated { CollapsedCards.toggle(instanceID, in: &model.collapsedCards) }
     }
 
     /// The saved main pick, as it is stored: a pick this reading lacks stays saved until the user picks again.
@@ -405,8 +387,6 @@ struct MenuPanel: View {
                 .help("Collapse")
                 .accessibilityLabel("Collapse \(model.title(for: instance))")
         }
-        .padding(12)
-        .themedCard(instance.provider.accent)
     }
 
     /// Reconnect lives on the card it fixes; the flow itself is in Settings ▸ Accounts.
@@ -428,25 +408,25 @@ struct MenuPanel: View {
         }
     }
 
-    /// A summary jump (§3.1): reveal the limit if it waits behind "+N more", scroll it into view, open its explanation
-    /// (which also moves focus to it). Nothing is reordered. In the compact list the target row expands to its full card.
+    /// A summary jump (§3.1): show the limit if its card hides it (`PanelCard.reveal`), scroll it into view, open its
+    /// explanation (which also moves focus to it). Nothing is reordered.
     private func jump(to id: LimitID, frame: AssessmentFrame, proxy: ScrollViewProxy) {
+        let now = Date()
         // A filter that hides the target gives way (§3.1).
         if let instance = model.visibleInstances.first(where: { $0.id == id.instanceID }),
-           !passesFilters(instance, frame: frame, now: .now) {
+           !passesFilters(instance, frame: frame, now: now) {
             attentionOnly = false
             query = ""
         }
-        // A collapsed card shows no limits: the jump opens it, as it opens a compact row.
-        if model.collapsedCards.contains(id.instanceID) { model.collapsedCards.remove(id.instanceID) }
-        if let snapshot = model.states[id.instanceID]?.snapshot, !model.expanded.contains(id.instanceID) {
-            let entries = frame.limits.filter { $0.id.instanceID == id.instanceID }.map { DisplayFrame.Entry($0, at: .now) }
-            let layout = LimitSelection.layout(snapshot, entries: entries, pick: model.primaryWindowIDs[id.instanceID], expanded: false)
-            if model.panelDensity == .simple || (layout.main?.id != id && !layout.cards.contains(where: { $0.id == id })) {
-                model.expanded.insert(id.instanceID)
-            }
+        // What the closed card shows, by the card's own rule.
+        let face = model.states[id.instanceID]?.snapshot.map {
+            LimitSelection.layout($0, entries: entries(of: id.instanceID, in: frame, now: now), pick: model.primaryWindowIDs[id.instanceID],
+                                  expanded: false, menuBarSources: menuBarSources(now: now))
         }
-        // After the expansion has laid out, so the target exists to scroll to.
+        let onFace = face.map { $0.main?.id == id || $0.cards.contains { $0.id == id } } ?? true
+        PanelCard.reveal(id.instanceID, onFace: onFace, density: model.panelDensity, expanded: &model.expanded,
+                         collapsed: &model.collapsedCards)
+        // After the card has laid out, so the target exists to scroll to.
         Task { @MainActor in
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
             detail = id
