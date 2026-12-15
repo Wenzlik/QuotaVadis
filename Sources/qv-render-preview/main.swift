@@ -1,7 +1,8 @@
 // Renders the redesigned popover's provider sections (Docs/redesign-astra-6.3.md §3.1, phase C2) from QuotaUI with
 // fixture data, 392 pt wide at scale 2, light and dark, into PNG files in the directory given as the first argument;
 // collapsed-light/-dark show the same two cards with Cursor collapsed to one line, plus a collapsed second Claude
-// account with a long name and no reset time.
+// account with a long name and no reset time. standard-*, standard-detail-light and simple-* are the Mac panel as it opens:
+// glance cards, one card with its inline detail, and one line per account with a likely limit and a failed account.
 // Also the iPhone's Limits tab (§3.4, phase D1), 393 pt wide at scale 3: the iOS app's views are not in the package,
 // so it lays out the same QuotaUI sections the app draws, from the Mac's payload through the companion assessment.
 // No network, no Keychain: the readings below go through the real history, estimator and risk policy in memory.
@@ -123,6 +124,68 @@ enum Preview {
         .environment(\.appTheme, .standard)
     }
 
+    /// A Codex account with two limit resets left, an organization and an unused credit balance.
+    static func codex(now: Date) -> (snapshot: UsageSnapshot, limits: [LimitAssessment]) {
+        let snapshot = UsageSnapshot(
+            provider: .codex, account: "preview@example.com", organization: "Example Workspace", plan: "Pro",
+            windows: [
+                UsageWindow(id: "session", kind: .session, title: "Session", usedPercent: 54, resetsAt: now.addingTimeInterval(2 * 3_600 + 600),
+                            windowSeconds: 5 * 3_600),
+                UsageWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 38, resetsAt: now.addingTimeInterval(3 * 86_400 + 19 * 3_600),
+                            windowSeconds: 7 * 86_400),
+            ],
+            credits: [UsageCredits(id: "balance", title: "Credit balance", used: 0, limit: 120, currency: UsageCredits.creditUnit, role: .balance)],
+            resetCreditsAvailable: 2, resetCreditExpiries: [now.addingTimeInterval(5 * 86_400), now.addingTimeInterval(19 * 86_400)],
+            fetchedAt: now.addingTimeInterval(-30), deviceName: "Preview")
+        let frame = AssessmentEngine.ingest(
+            [MeasurementInput(snapshot: snapshot, name: "Codex", failed: false, staleAt: now.addingTimeInterval(1_800))],
+            deviceID: "preview", history: UsageHistory(), previous: [:])
+        return (snapshot, frame.limits)
+    }
+
+    /// The Mac panel through `PanelCard`, as `MenuPanel` draws it. Claude's main bar is Weekly, so its likely Session is a
+    /// small card, or an extra line in Simple. `open`: the account whose inline detail is open (without a cost report).
+    static func panel(now: Date, dark: Bool, density: PanelDensity, open: String? = nil) -> some View {
+        let (measured, assessed) = fixtures(now: now)
+        let codex = Self.codex(now: now)
+        let frame = AssessmentFrame(limits: assessed.limits + codex.limits, states: [:])
+        let picks: [String: String] = ["claude": "seven_day", "cursor": "grok-bot"]
+        var accounts: [(id: String, provider: ProviderID, title: String, state: ProviderState)] =
+            zip(measured, ["Claude Code", "Cursor"]).map { ($0.instanceID, $0.provider, $1, .fresh($0)) }
+        accounts.insert(("codex", .codex, "Codex", .fresh(codex.snapshot)), at: 1)
+        if density == .simple {
+            accounts.append(("gemini", .gemini, "Gemini", .failed(.signInRequired("Sign in again"), last: nil)))
+        }
+        let card = dark ? Color(red: 0.17, green: 0.17, blue: 0.18) : Color.white
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(accounts, id: \.id) { account in
+                let entries = frame.limits.filter { $0.id.instanceID == account.id }.map { DisplayFrame.Entry($0, at: now) }
+                let form = PanelCard.form(density: density, expanded: account.id == open, collapsed: false, loading: false)
+                Group {
+                    if case .line(let extras) = form {
+                        CollapsedProviderRow(provider: account.provider, title: account.title, state: account.state, entries: entries,
+                                             pick: picks[account.id], now: now, extras: extras, expand: {})
+                            .padding(9)
+                    } else {
+                        ProviderSection(provider: account.provider, title: account.title, state: account.state, entries: entries,
+                                        pick: .constant(picks[account.id]), detail: .constant(nil), isExpanded: form == .detail, now: now,
+                                        inline: InlineDetail(cost: nil, openWindow: { _ in }),
+                                        collapse: density == .standard ? {} : nil, toggle: {})
+                            .padding(12)
+                    }
+                }
+                .background(card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.primary.opacity(0.1)))
+            }
+            RiskSummaryPanel(frame: frame.display(at: now), placement: .bottom) { _ in }
+        }
+        .padding(12)
+        .frame(width: width)
+        .background(dark ? Color(red: 0x22 / 255, green: 0x22 / 255, blue: 0x24 / 255) : Color(white: 0xF2 / 255))
+        .environment(\.colorScheme, dark ? .dark : .light)
+        .environment(\.appTheme, .standard)
+    }
+
     /// iPhone 16 / 17 portrait width.
     static let phoneWidth: CGFloat = 393
 
@@ -176,6 +239,15 @@ enum Preview {
                   to: directory)
         try write(content(now: now, dark: true, collapsed: [.cursor]), name: "collapsed-dark", dark: true, width: width, scale: 2,
                   to: directory)
+        for dark in [false, true] {
+            let scheme = dark ? "dark" : "light"
+            try write(panel(now: now, dark: dark, density: .standard), name: "standard-\(scheme)", dark: dark, width: width, scale: 2,
+                      to: directory)
+            try write(panel(now: now, dark: dark, density: .simple), name: "simple-\(scheme)", dark: dark, width: width, scale: 2,
+                      to: directory)
+        }
+        try write(panel(now: now, dark: false, density: .standard, open: "codex"), name: "standard-detail-light", dark: false,
+                  width: width, scale: 2, to: directory)
         try write(phone(now: now, dark: false), name: "ios-light", dark: false, width: phoneWidth, scale: 3, to: directory)
         try write(phone(now: now, dark: true), name: "ios-dark", dark: true, width: phoneWidth, scale: 3, to: directory)
     }
