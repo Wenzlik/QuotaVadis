@@ -198,7 +198,7 @@ struct SettingsView: View {
             }
             LabeledContent("Claude Code", value: model.claudeCodeAvailable ? "logged in on this Mac" : "not found")
             LabeledContent("claude.ai session", value: model.claudeWebAvailable ? "found (Claude app, Chrome or pasted key)" : "not found")
-            SecureField("Paste a claude.ai sessionKey (optional)", text: $model.manualClaudeSessionKey)
+            ClaudeSessionKeyField(model: model)
         } header: {
             Text("Claude sources")
         } footer: {
@@ -738,6 +738,42 @@ struct ClaudeKeychainPicker: View {
             Text("\(n)").font(.caption.weight(.bold)).frame(width: 18, height: 18)
                 .background(Color.accentColor.opacity(0.15), in: Circle())
             Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// The pasted claude.ai session key. Edits a draft; only Save or Return hands it to the model, so a half-typed key never
+/// reaches the Keychain or Claude. Closing the window drops the draft.
+private struct ClaudeSessionKeyField: View {
+    let model: AppModel
+    @State private var draft = ""
+    @State private var problem: String?
+
+    private var isChanged: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines) != model.manualClaudeSessionKey }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                SecureField("Paste a claude.ai sessionKey (optional)", text: $draft)
+                    .onSubmit(save)
+                Button("Save", action: save).disabled(!isChanged)
+            }
+            if let problem {
+                Text(problem).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onAppear { draft = model.manualClaudeSessionKey; problem = nil }
+        .onChange(of: draft) { problem = nil }
+    }
+
+    private func save() {
+        guard isChanged else { return }
+        do {
+            try model.saveClaudeSessionKey(draft)
+            draft = model.manualClaudeSessionKey
+            problem = nil
+        } catch {
+            problem = error.localizedDescription
         }
     }
 }

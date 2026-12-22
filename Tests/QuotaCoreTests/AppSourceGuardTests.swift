@@ -34,4 +34,13 @@ struct AppSourceGuardTests {
         let line = try #require(declared)
         #expect(line.contains("private(set)") && !line.contains("{"))
     }
+
+    /// Bound to the model, the field wrote every keystroke to the Keychain and refreshed Claude with half a key.
+    @Test func sessionKeyFieldEditsADraft() throws {
+        let settings = try Self.source("Mac/Sources/SettingsView.swift")
+        #expect(settings.contains("sessionKey (optional)\", text: $draft)"))
+        #expect(!settings.contains("$model.manualClaudeSessionKey"))
+        let saved = try Self.member("func saveClaudeSessionKey", in: "Mac/Sources/AppModel.swift")
+        #expect(saved.contains("rebuildFetchers()"))
+    }
 }

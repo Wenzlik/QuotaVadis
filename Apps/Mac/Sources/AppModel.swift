@@ -219,8 +219,13 @@ final class AppModel {
         didSet { defaults.set(claudeSource.rawValue, forKey: "claudeSource"); rebuildFetchers() }
     }
     /// Pasted claude.ai session key (kept in our own Keychain item), for people without the desktop app or Chrome.
-    var manualClaudeSessionKey: String {
-        didSet { ClaudeWebSession.saveManualKey(manualClaudeSessionKey); rebuildFetchers() }
+    /// The saved key; Settings edits its own draft and hands it over once (`saveClaudeSessionKey`).
+    private(set) var manualClaudeSessionKey: String
+    /// Save in Settings: validates, stores, then reads Claude with the new session. A refused or failed save changes
+    /// nothing.
+    func saveClaudeSessionKey(_ draft: String) throws {
+        manualClaudeSessionKey = try ClaudeWebSession.saveManualKey(draft) ?? ""
+        rebuildFetchers()
     }
     var claudeCodeAvailable: Bool { ClaudeCredentials.isAvailable() }
     var claudeWebAvailable: Bool { ClaudeWebSession.isAvailable() }
