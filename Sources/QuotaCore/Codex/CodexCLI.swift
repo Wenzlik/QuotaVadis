@@ -4,10 +4,45 @@ import Foundation
 /// credentials: the CLI owns `auth.json` and OpenAI rotates refresh tokens, so redeeming the refresh
 /// token ourselves would strand the CLI with a dead token.
 public enum CodexCLI {
-    public static func binaryURL(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
-        var candidates = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex", "\(NSHomeDirectory())/.local/bin/codex", "\(NSHomeDirectory())/.npm-global/bin/codex"]
-        for dir in (environment["PATH"] ?? "").split(separator: ":") { candidates.append("\(dir)/codex") }
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+    static let systemDirectories = ["/opt/homebrew/bin", "/usr/local/bin"]
+
+    /// Standard install locations, then PATH, then every Node version nvm installed (newest first): a GUI app has
+    /// neither the shell's PATH nor nvm's setup. Volta, fnm and asdf are not searched.
+    public static func binaryURL(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                 home: String = NSHomeDirectory()) -> URL? {
+        binaryURL(environment: environment, home: home, systemDirectories: systemDirectories)
+    }
+
+    /// `systemDirectories` is a parameter so a test does not depend on what the Mac running it has installed.
+    static func binaryURL(environment: [String: String], home: String, systemDirectories: [String]) -> URL? {
+        var directories = systemDirectories
+        directories.append("\(home)/.local/bin")
+        directories.append("\(home)/.npm-global/bin")
+        for directory in (environment["PATH"] ?? "").split(separator: ":") { directories.append(String(directory)) }
+        directories.append(contentsOf: nvmDirectories(environment: environment, home: home))
+        let found = directories.first { FileManager.default.isExecutableFile(atPath: "\($0)/codex") }
+        return found.map { URL(fileURLWithPath: "\($0)/codex") }
+    }
+
+    /// `bin` of every Node version under nvm, newest version first (v22 before v9).
+    static func nvmDirectories(environment: [String: String], home: String) -> [String] {
+        let root = environment["NVM_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? "\(home)/.nvm"
+        let versions = (try? FileManager.default.contentsOfDirectory(atPath: root + "/versions/node")) ?? []
+        return versions.sorted { $0.compare($1, options: .numeric) == .orderedDescending }.map { "\(root)/versions/node/\($0)/bin" }
+    }
+
+    /// The npm build of Codex starts with `#!/usr/bin/env node`, and `node` sits beside the `codex` link (not beside what
+    /// the link points to) with both nvm and Homebrew. nvm comes last: it only fills in a missing `node`.
+    static func childEnvironment(binary: URL, base: [String: String], home: String = NSHomeDirectory()) -> [String: String] {
+        var environment = base
+        environment["NO_COLOR"] = "1"
+        var directories = [binary.deletingLastPathComponent().path]
+        directories.append(contentsOf: systemDirectories)
+        for directory in (base["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin").split(separator: ":") { directories.append(String(directory)) }
+        directories.append(contentsOf: nvmDirectories(environment: base, home: home))
+        var seen: Set<String> = []
+        environment["PATH"] = directories.filter { seen.insert($0).inserted }.joined(separator: ":")
+        return environment
     }
 
     /// Runs one `account/rateLimits/read` round trip. Returns the raw result JSON, or nil when the CLI is missing.
@@ -23,9 +58,7 @@ public enum CodexCLI {
         let process = Process()
         process.executableURL = binary
         process.arguments = ["app-server"]
-        var env = ProcessInfo.processInfo.environment
-        env["NO_COLOR"] = "1"
-        process.environment = env
+        process.environment = childEnvironment(binary: binary, base: ProcessInfo.processInfo.environment)
         let stdin = Pipe(), stdout = Pipe()
         process.standardInput = stdin
         process.standardOutput = stdout
