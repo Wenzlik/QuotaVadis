@@ -52,4 +52,14 @@ struct AppSourceGuardTests {
         let refresh = try Self.member("func refresh() async", in: "Mac/Sources/AppModel.swift")
         #expect(refresh.contains("armConfirmation(refreshStarted: started)"))
     }
+
+    /// Opening the panel every half minute used to rescan the logs and Cursor's dashboard each time.
+    @Test func onlyTheRefreshButtonForcesACostScan() throws {
+        let opened = try Self.member("func panelOpened()", in: "Mac/Sources/AppModel.swift")
+        #expect(!opened.contains("refreshNow") && !opened.contains("refreshCosts"))
+        let model = try Self.source("Mac/Sources/AppModel.swift")
+        #expect(model.components(separatedBy: "refreshCosts(force: true)").count == 2)
+        let button = try Self.member("func refreshNow()", in: "Mac/Sources/AppModel.swift")
+        #expect(button.contains("refreshCosts(force: true)"))
+    }
 }

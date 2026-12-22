@@ -18,8 +18,8 @@ public struct ClaudeCostScanner: Sendable {
     public func report(now: Date = .now) async -> CostReport? {
         let root = Self.projectsRoot
         guard FileManager.default.fileExists(atPath: root.path) else { return nil }
-        let rows = LogScanCache<[UsageRow]>.entries(for: LogFiles.recentJSONL(under: root, days: Self.windowDays),
-                                                    cachedAt: Self.cacheURL, scan: Self.scan).flatMap { $0 }
+        let rows = LogScanCache<ClaudeScan>.entries(for: LogFiles.recentJSONL(under: root, days: Self.windowDays), cachedAt: Self.cacheURL,
+                                                    initial: ClaudeScan(), consume: { $0.consume($1) }).flatMap(\.rows)
 
         let pricing = Pricing.shared
         await pricing.prepare()
@@ -32,31 +32,43 @@ public struct ClaudeCostScanner: Sendable {
 
     /// Parses one session file. Kept static and pure for tests.
     static func scan(_ url: URL) -> [UsageRow] {
-        var byKey: [String: UsageRow] = [:]
-        var order: [String] = []
-        LogFiles.forEachLine(of: url) { line in
-            // Cheap prefilter before JSON parsing: only assistant lines carry usage.
-            guard line.contains("\"usage\""), line.contains("\"assistant\""),
-                  let data = line.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  obj["type"] as? String == "assistant",
-                  let message = obj["message"] as? [String: Any],
-                  let usage = message["usage"] as? [String: Any],
-                  let model = message["model"] as? String, !model.isEmpty, model != "<synthetic>",
-                  let ts = ISO8601DateFormatter.parseAny(obj["timestamp"] as? String) else { return }
-            let tokens = TokenCounts(input: usage["input_tokens"] as? Int ?? 0,
-                                     output: usage["output_tokens"] as? Int ?? 0,
-                                     cacheRead: usage["cache_read_input_tokens"] as? Int ?? 0,
-                                     cacheWrite: usage["cache_creation_input_tokens"] as? Int ?? 0)
-            let key = "\(message["id"] as? String ?? UUID().uuidString)/\(obj["requestId"] as? String ?? "")"
-            if byKey[key] == nil { order.append(key) }
-            byKey[key] = UsageRow(timestamp: ts, model: model, project: projectName(obj["cwd"] as? String), tokens: tokens)
-        }
-        return order.compactMap { byKey[$0] }
+        LogFiles.read(url, into: ClaudeScan(), consume: { $0.consume($1) }).rows
     }
 
     static func projectName(_ cwd: String?) -> String? {
         guard let cwd, !cwd.isEmpty else { return nil }
         return cwd
+    }
+}
+
+/// One session file's rows so far and where each message's row is, so an update that arrives after a scan replaces it.
+struct ClaudeScan: Codable, Sendable {
+    private(set) var rows: [UsageRow] = []
+    private var index: [String: Int] = [:]
+
+    init() {}
+
+    mutating func consume(_ line: Substring) {
+        // Cheap prefilter before JSON parsing: only assistant lines carry usage.
+        guard line.contains("\"usage\""), line.contains("\"assistant\""),
+              let data = line.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              obj["type"] as? String == "assistant",
+              let message = obj["message"] as? [String: Any],
+              let usage = message["usage"] as? [String: Any],
+              let model = message["model"] as? String, !model.isEmpty, model != "<synthetic>",
+              let ts = ISO8601DateFormatter.parseAny(obj["timestamp"] as? String) else { return }
+        let tokens = TokenCounts(input: usage["input_tokens"] as? Int ?? 0,
+                                 output: usage["output_tokens"] as? Int ?? 0,
+                                 cacheRead: usage["cache_read_input_tokens"] as? Int ?? 0,
+                                 cacheWrite: usage["cache_creation_input_tokens"] as? Int ?? 0)
+        let row = UsageRow(timestamp: ts, model: model, project: ClaudeCostScanner.projectName(obj["cwd"] as? String), tokens: tokens)
+        let key = "\(message["id"] as? String ?? UUID().uuidString)/\(obj["requestId"] as? String ?? "")"
+        if let known = index[key] {
+            rows[known] = row
+        } else {
+            index[key] = rows.count
+            rows.append(row)
+        }
     }
 }

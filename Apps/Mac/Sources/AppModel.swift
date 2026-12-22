@@ -332,8 +332,6 @@ final class AppModel {
     private var refreshAgain = false
     private var publishTask: Task<Void, Never>?
     private var lastCostRefresh: Date?
-    /// Cost scanning reads hundreds of MB of logs on a cold start and pages Cursor's dashboard; 15 min is plenty.
-    private let costInterval: TimeInterval = 15 * 60
     private var timer: Timer?
     private var alerts: QuotaAlertEngine
     private let notifications = NotificationCoordinator()
@@ -799,9 +797,7 @@ final class AppModel {
         schedulePublish()
         // The fixed cadence's repeating timer was armed by its setting; the adaptive one takes the decision above.
         if isAdaptiveRefresh { scheduleRefresh(decision: (min(decision.delay, written ?? decision.delay), decision.reason)) }
-        if lastCostRefresh.map({ !Calendar.current.isDateInToday($0) || Date.now.timeIntervalSince($0) > costInterval }) ?? true {
-            Task { await refreshCosts() }
-        }
+        Task { await refreshCosts() }
         // Keep last: a suspension between the service's result and the login check above would open a race with sign-in.
         claudeTokenUnsaved = await ClaudeOwnLogin.hasUnsavedToken
     }
@@ -823,8 +819,9 @@ final class AppModel {
         states[id] = state
     }
 
-    func refreshCosts() async {
-        guard hasOnboarded, !isRefreshingCosts else { return }
+    /// `force`: the user pressed Refresh. Everything else, opening the panel included, waits for `CostService.isDue`.
+    func refreshCosts(force: Bool = false) async {
+        guard hasOnboarded, !isRefreshingCosts, force || CostService.isDue(last: lastCostRefresh, now: .now) else { return }
         isRefreshingCosts = true
         defer { isRefreshingCosts = false }
         let result = await costService.refresh(enabled: enabledProviders, fastModeAt2x: fastModeAt2x)
@@ -1184,7 +1181,10 @@ final class AppModel {
         guard hasOnboarded else { return }
         lastPanelOpen = .now
         if isAdaptiveRefresh { scheduleRefresh() }
-        if lastRefresh.map({ Date.now.timeIntervalSince($0) > 30 }) ?? true { refreshNow() }
+        if lastRefresh.map({ Date.now.timeIntervalSince($0) > 30 }) ?? true {
+            // User-initiated like the Refresh button, but the cost scan keeps its own 15 minutes.
+            Task { await ProviderInteractionContext.$userInitiated.withValue(true) { await refresh() } }
+        }
         else if syncEnabled, !isSyncing, lastSyncRead.map({ Date.now.timeIntervalSince($0) > 30 }) ?? true {
             requestSync()
         }
@@ -1193,7 +1193,7 @@ final class AppModel {
     /// The user explicitly asked for fresh numbers (the panel's Refresh button) — unlike a timer tick, this
     /// is free to touch the Keychain for real and show the OS prompt if it's genuinely needed.
     func refreshNow() {
-        Task { await ProviderInteractionContext.$userInitiated.withValue(true) { await refresh(); await refreshCosts() } }
+        Task { await ProviderInteractionContext.$userInitiated.withValue(true) { await refresh(); await refreshCosts(force: true) } }
     }
 
     func setLaunchAtLogin(_ wanted: Bool) {
