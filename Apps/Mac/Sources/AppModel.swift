@@ -97,9 +97,9 @@ final class AppModel {
     }
     /// macOS refused or has not yet asked for notification permission; Settings offers System Settings.
     var notificationsDenied = false
-    var launchAtLogin: Bool {
-        didSet { applyLaunchAtLogin() }
-    }
+    /// What the switch shows. No observer: only `setLaunchAtLogin` talks to the system, so correcting this after a
+    /// failed call can never trigger another one.
+    private(set) var launchAtLogin: Bool
     var menuBarSource: MenuBarSource {
         didSet { defaults.set(menuBarSource.storageKey, forKey: MenuBarPreferences.sourceKey) }
     }
@@ -1146,12 +1146,10 @@ final class AppModel {
         Task { await ProviderInteractionContext.$userInitiated.withValue(true) { await refresh(); await refreshCosts() } }
     }
 
-    private func applyLaunchAtLogin() {
-        do {
-            if launchAtLogin { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-        } catch {
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-        }
+    func setLaunchAtLogin(_ wanted: Bool) {
+        let app = SMAppService.mainApp
+        launchAtLogin = LoginItem.apply(wanted, current: launchAtLogin, register: { try app.register() },
+                                        unregister: { try app.unregister() }, isEnabled: { app.status == .enabled })
     }
 
     /// Sends one sample of each alert kind so the user can see and hear what they look like.

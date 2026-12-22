@@ -145,7 +145,7 @@ struct SettingsView: View {
                     Text("15 minutes").tag(900)
                     Text("30 minutes").tag(1800)
                 }
-                Toggle("Launch at login", isOn: $model.launchAtLogin)
+                Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
                 Text(refreshDescription).font(.caption).foregroundStyle(.secondary)
             }
             Section {
