@@ -27,26 +27,59 @@ public enum AdaptiveRefreshPolicy {
 }
 
 /// Cheap "is anyone coding right now?" signal: newest modification among the tools' session stores.
-/// Directory mtimes only, no file scans, so it is safe to call every tick.
+/// Modification dates only, no file contents: some 30 ms for hundreds of projects, so it is safe to call every tick.
 public enum ActivityProbe {
-    public static func lastCodingActivity(home: URL = URL(fileURLWithPath: NSHomeDirectory())) -> Date? {
-        var candidates: [URL] = []
-        let claude = home.appendingPathComponent(".claude/projects")
-        if let dirs = try? FileManager.default.contentsOfDirectory(at: claude, includingPropertiesForKeys: [.contentModificationDateKey]) {
-            candidates += dirs
+    /// Folders changed longer ago than this are not searched for a newer log.
+    /// ponytail: appending to a log in a folder nothing was added to for a week goes unseen; walk every folder if someone
+    /// keeps one session open that long.
+    static let recentDays = 7
+
+    public static func lastCodingActivity(home: URL = URL(fileURLWithPath: NSHomeDirectory()), now: Date = .now) -> Date? {
+        var dates: [Date?] = []
+        // Appending to a log changes the file's date, not its folder's: look inside.
+        let projects = home.appendingPathComponent(".claude/projects")
+        let folders = (try? FileManager.default.contentsOfDirectory(at: projects, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        let cutoff = now.addingTimeInterval(-Double(recentDays) * 86_400)
+        for folder in folders {
+            guard let changed = modified(folder) else { continue }
+            dates.append(changed)
+            if changed > cutoff { dates.append(newestLog(under: folder)) }
         }
+        // A Codex session keeps writing to the folder of the day it started.
         let sessions = home.appendingPathComponent(".codex/sessions")
-        let c = Calendar.current, now = Date()
-        for day in [now, c.date(byAdding: .day, value: -1, to: now)!] {
-            let p = c.dateComponents([.year, .month, .day], from: day)
-            candidates.append(sessions.appendingPathComponent(String(format: "%04d/%02d/%02d", p.year!, p.month!, p.day!)))
+        let calendar = Calendar.current
+        for back in 0..<recentDays {
+            guard let day = calendar.date(byAdding: .day, value: -back, to: now) else { continue }
+            let p = calendar.dateComponents([.year, .month, .day], from: day)
+            let folder = sessions.appendingPathComponent(String(format: "%04d/%02d/%02d", p.year ?? 0, p.month ?? 0, p.day ?? 0))
+            dates.append(modified(folder))
+            dates.append(newestLog(under: folder))
         }
-        candidates.append(home.appendingPathComponent("Library/Application Support/Cursor/User/globalStorage/state.vscdb"))
-        // Cursor Agent CLI and Grok Bot don't touch Cursor.app's database.
-        candidates.append(home.appendingPathComponent(".cursor/chats"))
-        candidates.append(home.appendingPathComponent(".cursor/projects"))
-        candidates.append(home.appendingPathComponent("Library/Application Support/Grok Bot"))
-        candidates.append(home.appendingPathComponent(".gemini/antigravity/conversations"))
-        return candidates.compactMap { (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate }.max()
+        let single = [
+            "Library/Application Support/Cursor/User/globalStorage/state.vscdb",
+            // SQLite's write-ahead log: writes reach the database file itself only at a checkpoint.
+            "Library/Application Support/Cursor/User/globalStorage/state.vscdb-wal",
+            // Cursor Agent CLI and Grok Bot don't touch Cursor.app's database.
+            ".cursor/chats",
+            ".cursor/projects",
+            "Library/Application Support/Grok Bot",
+            ".gemini/antigravity/conversations",
+        ]
+        for path in single { dates.append(modified(home.appendingPathComponent(path))) }
+        return dates.compactMap { $0 }.max()
+    }
+
+    private static func modified(_ url: URL) -> Date? {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    /// Newest `.jsonl` at any depth: subagent logs sit in subfolders.
+    private static func newestLog(under folder: URL) -> Date? {
+        guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return nil }
+        var newest: Date?
+        for case let file as URL in files where file.pathExtension == "jsonl" {
+            if let date = modified(file), date > newest ?? .distantPast { newest = date }
+        }
+        return newest
     }
 }
