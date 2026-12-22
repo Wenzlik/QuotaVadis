@@ -1,4 +1,7 @@
 import Foundation
+import os
+
+private let claudeLog = Logger(subsystem: "cz.zmrhal.QuotaVadis", category: "claude")
 
 /// `GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1` with the Claude Code OAuth token.
 public struct ClaudeUsageFetcher: UsageFetcher {
@@ -76,23 +79,29 @@ public struct ClaudeUsageFetcher: UsageFetcher {
 
     static func snapshot(from r: ClaudeUsageResponse, plan: String?, profile: ClaudeProfileResponse? = nil) -> UsageSnapshot {
         var windows: [UsageWindow] = []
-        func add(_ id: String, _ kind: UsageWindow.Kind, _ title: String, _ w: ClaudeUsageResponse.Window?, windowSeconds: TimeInterval? = nil) {
-            guard let w, let pct = w.utilization else { return }
+        /// `limitKind`: the same window's entry in the newer `limits` list, for what the window itself does not state.
+        func add(_ id: String, _ kind: UsageWindow.Kind, _ title: String, _ w: ClaudeUsageResponse.Window?, windowSeconds: TimeInterval? = nil,
+                 limitKind: String? = nil) {
+            guard let w, let pct = Self.percent(w.utilization, precise: w.utilizationPrecise) else { return }
+            let entry = limitKind.flatMap { kind in r.limits?.first { $0.kind == kind } }
             windows.append(UsageWindow(id: id, kind: kind, title: title, usedPercent: pct, resetsAt: ISO8601DateFormatter.parseAny(w.resetsAt), windowSeconds: windowSeconds,
-                                       role: .serviceLimit, durationOrigin: .providerContract))
+                                       role: .serviceLimit, durationOrigin: .providerContract,
+                                       thresholds: (w.meter ?? entry?.meter ?? r.meter)?.thresholds,
+                                       boostMultiplier: Self.boost(w.boost) ?? Self.boost(entry?.boost)))
         }
-        add("session", .session, "Session", r.fiveHour, windowSeconds: 18_000)
-        add("weekly", .weekly, "Weekly", r.sevenDay, windowSeconds: 604_800)
+        add("session", .session, "Session", r.fiveHour, windowSeconds: 18_000, limitKind: "session")
+        add("weekly", .weekly, "Weekly", r.sevenDay, windowSeconds: 604_800, limitKind: "weekly_all")
         add("weekly-sonnet", .model, "Sonnet", r.sevenDaySonnet, windowSeconds: 604_800)
         add("weekly-opus", .model, "Opus", r.sevenDayOpus, windowSeconds: 604_800)
         // Newer shape: per-model scoped weekly limits.
         for entry in r.limits ?? [] {
-            guard let pct = entry.percent, let name = entry.scope?.model?.displayName else { continue }
+            guard let pct = Self.percent(entry.percent, precise: entry.percentPrecise), let name = entry.scope?.model?.displayName else { continue }
             let id = "weekly-" + name.lowercased().replacingOccurrences(of: " ", with: "-")
             guard !windows.contains(where: { $0.id == id }) else { continue }
             // Scoped model limits are weekly by contract; the entry itself does not state a length.
             windows.append(UsageWindow(id: id, kind: .model, title: name, usedPercent: pct, resetsAt: ISO8601DateFormatter.parseAny(entry.resetsAt), windowSeconds: 604_800,
-                                       role: .serviceLimit, durationOrigin: .providerContract))
+                                       role: .serviceLimit, durationOrigin: .providerContract,
+                                       thresholds: (entry.meter ?? r.meter)?.thresholds, boostMultiplier: Self.boost(entry.boost)))
         }
         var credits: [UsageCredits] = []
         if let spend = r.spend, spend.enabled == true, let used = spend.used?.amount {
@@ -109,19 +118,42 @@ public struct ClaudeUsageFetcher: UsageFetcher {
         // Usage-limit resets ("cedar_ember"): Claude's counterpart of Codex's rate limit reset credits.
         var resetsAvailable: Int?
         var resetExpiries: [Date] = []
+        var resetGrants: [ResetGrant] = []
         if let program = r.cedarEmber, program.eligible == true || !(program.grants ?? []).isEmpty {
             let grants = (program.grants ?? []).filter { $0.resetsLeft != nil }
             resetsAvailable = grants.reduce(0) { $0 + max(0, $1.resetsLeft ?? 0) }
             resetExpiries = grants.filter { ($0.resetsLeft ?? 0) > 0 }
                 .compactMap { ISO8601DateFormatter.parseAny($0.endsAt) }
                 .sorted()
+            resetGrants = grants.enumerated().compactMap { index, grant in
+                guard let left = grant.resetsLeft, left > 0 else { return nil }
+                return ResetGrant(id: grant.id ?? "grant-\(index)", title: grant.label ?? "Limit reset", resetsLeft: left,
+                                  startsAt: ISO8601DateFormatter.parseAny(grant.startsAt), expiresAt: ISO8601DateFormatter.parseAny(grant.endsAt),
+                                  clears: grant.clears, usableNow: grant.usableNow, unavailableReason: grant.unavailableReason)
+            }
         }
         let org = profile?.organization
         let planLabel = org?.organizationType.map(Self.planLabel) ?? plan.map(Self.planLabel)
-        return UsageSnapshot(provider: .claude, account: profile?.account?.email, organization: org?.name, plan: planLabel,
-                             seat: Self.seatLabel(seatTier: org?.seatTier, rateTier: org?.rateLimitTier),
-                             windows: windows, credits: credits,
-                             resetCreditsAvailable: resetsAvailable, resetCreditExpiries: resetExpiries)
+        var snapshot = UsageSnapshot(provider: .claude, account: profile?.account?.email, organization: org?.name, plan: planLabel,
+                                     seat: Self.seatLabel(seatTier: org?.seatTier, rateTier: org?.rateLimitTier),
+                                     windows: windows, credits: credits,
+                                     resetCreditsAvailable: resetsAvailable, resetCreditExpiries: resetExpiries)
+        snapshot.promotions = r.promotions.isEmpty ? nil : r.promotions
+        snapshot.weeklyBreakdown = r.sevenDayBreakdown?.breakdown
+        snapshot.resetGrants = resetGrants.isEmpty ? nil : resetGrants
+        snapshot.resetCooldownUntil = ISO8601DateFormatter.parseAny(r.cedarEmber?.cooldownUntil)
+        return snapshot
+    }
+
+    /// A multiplier worth showing: nil for 1x and nonsense.
+    static func boost(_ multiplier: Double?) -> Double? { UsageBoost.label(multiplier) == nil ? nil : multiplier }
+
+    /// The unrounded percentage when the server sends one that agrees with the whole number (within its rounding);
+    /// anything else (another unit, a nonsense value) falls back to the whole number.
+    static func percent(_ whole: Double?, precise: Double?) -> Double? {
+        guard let precise, UsagePace.measurable(precise) else { return whole }
+        guard let whole else { return precise }
+        return abs(precise - whole) <= 1 ? precise : whole
     }
 
     /// Accepts both `subscriptionType` ("max") and `organization_type` ("claude_team").
@@ -187,7 +219,30 @@ struct ClaudeUsageResponse: Decodable {
     struct Window: Decodable {
         let utilization: Double?
         let resetsAt: String?
-        enum CodingKeys: String, CodingKey { case utilization; case resetsAt = "resets_at" }
+        let utilizationPrecise: Double?
+        let meter: Meter?
+        let boost: Double?
+        enum CodingKeys: String, CodingKey {
+            case utilization, meter; case resetsAt = "resets_at"; case utilizationPrecise = "utilization_precise"
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            utilization = try c.decodeIfPresent(Double.self, forKey: .utilization)
+            resetsAt = try c.decodeIfPresent(String.self, forKey: .resetsAt)
+            // Extras never cost the reading itself.
+            utilizationPrecise = try? c.decodeIfPresent(Double.self, forKey: .utilizationPrecise)
+            meter = try? c.decodeIfPresent(Meter.self, forKey: .meter)
+            boost = AnyKey.boost(in: decoder)
+        }
+    }
+    /// Where Claude's own usage meter turns amber and red.
+    struct Meter: Decodable {
+        let warning: Double?
+        let critical: Double?
+        var thresholds: UsageThresholds? {
+            guard let warning, let critical else { return nil }
+            return UsageThresholds(warning: warning, critical: critical)
+        }
     }
     struct LimitScope: Decodable {
         struct Model: Decodable {
@@ -200,7 +255,24 @@ struct ClaudeUsageResponse: Decodable {
         let percent: Double?
         let resetsAt: String?
         let scope: LimitScope?
-        enum CodingKeys: String, CodingKey { case percent; case resetsAt = "resets_at"; case scope }
+        /// "session", "weekly_all", "weekly_scoped".
+        let kind: String?
+        let percentPrecise: Double?
+        let meter: Meter?
+        let boost: Double?
+        enum CodingKeys: String, CodingKey {
+            case percent, scope, kind, meter; case resetsAt = "resets_at"; case percentPrecise = "percent_precise"
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            percent = try c.decodeIfPresent(Double.self, forKey: .percent)
+            resetsAt = try c.decodeIfPresent(String.self, forKey: .resetsAt)
+            scope = try c.decodeIfPresent(LimitScope.self, forKey: .scope)
+            kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+            percentPrecise = try? c.decodeIfPresent(Double.self, forKey: .percentPrecise)
+            meter = try? c.decodeIfPresent(Meter.self, forKey: .meter)
+            boost = AnyKey.boost(in: decoder)
+        }
     }
 
     let fiveHour: Window?
@@ -211,16 +283,130 @@ struct ClaudeUsageResponse: Decodable {
     let extraUsage: ExtraUsage?
     let spend: Spend?
     let cedarEmber: ResetProgram?
+    let meter: Meter?
+    let sevenDayBreakdown: Breakdown?
+    let promotions: [UsagePromotion]
+    /// `watchedKeys` that came with a value.
+    let liveWatchedKeys: [String]
+
+    /// Keys a promotion may arrive under. The API sends null for all of them today, so their shape is a guess:
+    /// `Promo` takes what it recognizes and anything else is only logged.
+    static let promotionKeys = ["promotion", "promotions", "holiday_usage", "promo_credits", "omelette_promotional", "tangelo"]
+    /// Logged once they stop being null: the promotions and the other code names that are null today.
+    static let watchedKeys = promotionKeys + ["iguana_necktie", "cinder_cove", "copper_kite", "brass_thimble", "harbor_lantern",
+                                              "wattle_ember", "amber_ladder", "amber_cistern", "juniper_tide", "amber_gauge"]
+
+    /// A key looked up by name, for fields whose exact name is not known yet.
+    struct AnyKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(_ name: String) { stringValue = name }
+        init?(stringValue: String) { self.init(stringValue) }
+        init?(intValue: Int) { return nil }
+
+        /// The first of `names` that holds a `T`.
+        static func first<T: Decodable>(_ type: T.Type, of names: [String], in decoder: Decoder) -> T? {
+            guard let c = try? decoder.container(keyedBy: AnyKey.self) else { return nil }
+            for name in names {
+                if let value = try? c.decodeIfPresent(type, forKey: AnyKey(name)) { return value }
+            }
+            return nil
+        }
+
+        static func boost(in decoder: Decoder) -> Double? { first(Double.self, of: ["boost_multiplier", "multiplier"], in: decoder) }
+    }
+
+    /// An array element that never fails its array.
+    struct Lossy<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+    }
+
+    /// A promotion object of a shape not known yet.
+    struct Promo: Decodable {
+        let id, title, detail, endsAt: String?
+        let multiplier: Double?
+        let isActive: Bool
+        init(from decoder: Decoder) throws {
+            func text(_ names: String...) -> String? { AnyKey.first(String.self, of: names, in: decoder).flatMap { $0.isEmpty ? nil : $0 } }
+            id = text("id")
+            title = text("title", "label", "display_name", "name")
+            detail = text("detail", "description", "subtitle")
+            endsAt = text("ends_at", "expires_at")
+            multiplier = AnyKey.boost(in: decoder)
+            isActive = AnyKey.first(Bool.self, of: ["is_active", "active", "enabled"], in: decoder) ?? true
+        }
+
+        /// nil when inactive or when nothing in it can be shown (a plain usage window, bare amounts).
+        func promotion(key: String, index: Int) -> UsagePromotion? {
+            let boost = ClaudeUsageFetcher.boost(multiplier)
+            guard isActive, title != nil || detail != nil || boost != nil else { return nil }
+            return UsagePromotion(id: id ?? "\(key)-\(index)", title: title ?? (key == "holiday_usage" ? "Holiday usage" : "Usage boost"),
+                                  detail: detail, multiplier: boost, endsAt: ISO8601DateFormatter.parseAny(endsAt))
+        }
+    }
 
     /// Usage-limit reset program, only present when the request carries `cedar_ember=1`.
     struct ResetProgram: Decodable {
         struct Grant: Decodable {
             let resetsLeft: Int?
             let endsAt: String?
-            enum CodingKeys: String, CodingKey { case resetsLeft = "resets_left"; case endsAt = "ends_at" }
+            let id, label, startsAt, unavailableReason: String?
+            let clears: [String]?
+            let usableNow: Bool?
+            enum CodingKeys: String, CodingKey {
+                case id, label, clears; case resetsLeft = "resets_left"; case startsAt = "starts_at"; case endsAt = "ends_at"
+                case usableNow = "usable_now"; case unavailableReason = "unavailable_reason"
+            }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                resetsLeft = try c.decodeIfPresent(Int.self, forKey: .resetsLeft)
+                endsAt = try c.decodeIfPresent(String.self, forKey: .endsAt)
+                // Descriptions never cost the count.
+                id = try? c.decodeIfPresent(String.self, forKey: .id)
+                label = try? c.decodeIfPresent(String.self, forKey: .label)
+                startsAt = try? c.decodeIfPresent(String.self, forKey: .startsAt)
+                unavailableReason = try? c.decodeIfPresent(String.self, forKey: .unavailableReason)
+                clears = try? c.decodeIfPresent([String].self, forKey: .clears)
+                usableNow = try? c.decodeIfPresent(Bool.self, forKey: .usableNow)
+            }
         }
         let eligible: Bool?
         let grants: [Grant]?
+        let cooldownUntil: String?
+        enum CodingKeys: String, CodingKey { case eligible, grants; case cooldownUntil = "cooldown_until" }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            eligible = try c.decodeIfPresent(Bool.self, forKey: .eligible)
+            grants = try c.decodeIfPresent([Grant].self, forKey: .grants)
+            cooldownUntil = try? c.decodeIfPresent(String.self, forKey: .cooldownUntil)
+        }
+    }
+
+    /// The week's usage by product.
+    struct Breakdown: Decodable {
+        struct Row: Decodable {
+            let key: String
+            let displayName: String?
+            let percent: Double
+            let percentOfLimit: Double?
+            enum CodingKeys: String, CodingKey { case key, percent; case displayName = "display_name"; case percentOfLimit = "percent_of_limit" }
+        }
+        let asOf: String?
+        let windowStartedAt: String?
+        let rows: [Lossy<Row>]?
+        enum CodingKeys: String, CodingKey { case rows; case asOf = "as_of"; case windowStartedAt = "window_started_at" }
+
+        /// nil without a readable row.
+        var breakdown: UsageBreakdown? {
+            let readable = (rows ?? []).compactMap(\.value).map {
+                UsageBreakdown.Row(id: $0.key, title: $0.displayName ?? $0.key.replacingOccurrences(of: "_", with: " ").capitalized,
+                                   percent: $0.percent, percentOfLimit: $0.percentOfLimit)
+            }
+            guard !readable.isEmpty else { return nil }
+            return UsageBreakdown(asOf: ISO8601DateFormatter.parseAny(asOf), windowStartedAt: ISO8601DateFormatter.parseAny(windowStartedAt),
+                                  rows: readable)
+        }
     }
 
     struct Money: Decodable {
@@ -253,7 +439,8 @@ struct ClaudeUsageResponse: Decodable {
         case sevenDay = "seven_day"
         case sevenDaySonnet = "seven_day_sonnet"
         case sevenDayOpus = "seven_day_opus"
-        case limits
+        case limits, meter
+        case sevenDayBreakdown = "seven_day_breakdown"
         case cedarEmber = "cedar_ember"
     }
 
@@ -268,5 +455,19 @@ struct ClaudeUsageResponse: Decodable {
         extraUsage = try? c.decodeIfPresent(ExtraUsage.self, forKey: .extraUsage)
         spend = try? c.decodeIfPresent(Spend.self, forKey: .spend)
         cedarEmber = try? c.decodeIfPresent(ResetProgram.self, forKey: .cedarEmber)
+        meter = try? c.decodeIfPresent(Meter.self, forKey: .meter)
+        sevenDayBreakdown = try? c.decodeIfPresent(Breakdown.self, forKey: .sevenDayBreakdown)
+        let named = try decoder.container(keyedBy: AnyKey.self)
+        promotions = Self.promotionKeys.flatMap { key -> [UsagePromotion] in
+            let list = (try? named.decodeIfPresent([Lossy<Promo>].self, forKey: AnyKey(key)))?.map(\.value)
+                ?? [try? named.decodeIfPresent(Promo.self, forKey: AnyKey(key))]
+            return list.enumerated().compactMap { $0.element?.promotion(key: key, index: $0.offset) }
+        }
+        let live = Self.watchedKeys.filter { named.contains(AnyKey($0)) && (try? named.decodeNil(forKey: AnyKey($0))) == false }
+        liveWatchedKeys = live
+        // Names only: a value may describe the account.
+        if !live.isEmpty {
+            claudeLog.debug("usage keys no longer null: \(live.joined(separator: ", "), privacy: .public)")
+        }
     }
 }

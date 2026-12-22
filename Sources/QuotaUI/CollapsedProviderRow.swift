@@ -68,6 +68,7 @@ public struct CollapsedProviderRow: View {
                 ProviderMark(provider: provider, size: 18)
                 // The only part that gives way: a long account name truncates, the reading never does.
                 Text(title).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+                if let boost = reading?.boost { BoostBadge(boost) }
                 if notice != nil, let reading {
                     Text(reading.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1).layoutPriority(-1)
                 }
@@ -97,6 +98,7 @@ public struct CollapsedProviderRow: View {
         return Button(action: expand) {
             HStack(spacing: 6) {
                 Text(reading.title).font(.caption).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+                if let boost = reading.boost { BoostBadge(boost) }
                 Spacer(minLength: 6)
                 summary(reading)
             }

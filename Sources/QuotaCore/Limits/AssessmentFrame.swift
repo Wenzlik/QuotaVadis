@@ -52,6 +52,8 @@ public struct LimitAssessment: Sendable, Hashable, Identifiable {
     /// A budget's currency and cap (§4.7 unit/cap fingerprint); nil for a window.
     public var unit: String?
     public var cap: Double?
+    /// The window's promotional multiplier (`UsageWindow.boostMultiplier`).
+    public var boostMultiplier: Double?
 
     public var used: Double { reading.used }
 }
@@ -143,7 +145,7 @@ public enum AssessmentEngine {
                 let start = rate.origin == .unknown ? nil : rate.start
                 let reading = LimitReading(used: window.usedPercent, measuredAt: t, start: start, reset: window.resetsAt,
                                            staleAt: input.staleAt, failed: input.failed, isCap: true,
-                                           cycleIdentity: Self.identity(account: snapshot.account))
+                                           cycleIdentity: Self.identity(account: snapshot.account), thresholds: window.thresholds)
                 // No estimate from a failed read or a stale one, however recent its cached data (§4.1.3).
                 let evidence = input.failed || t >= input.staleAt ? nil
                     : estimate(Source(input: input, window: window), key, rate)
@@ -153,7 +155,8 @@ public enum AssessmentEngine {
                 let pace = start.flatMap { t.timeIntervalSince($0) >= 300 ? window.pace(now: t, calendar: calendar) : nil }
                 limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(titles[index])",
                                               sourceKey: id.sourceID, kind: .window, isBreakdown: isBreakdown, reading: reading,
-                                              pace: pace, evidence: evidence, decision: decision))
+                                              pace: pace, evidence: evidence, decision: decision,
+                                              boostMultiplier: window.boostMultiplier))
             }
             for (line, percent) in UsageHistory.creditSeries(of: snapshot) where line.role == nil || line.role == .cappedBudget {
                 let cycle = Self.cycle(of: line, in: snapshot, calendar: calendar)

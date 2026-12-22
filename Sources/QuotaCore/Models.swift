@@ -4,10 +4,26 @@ import Foundation
 /// `gemini`'s raw value stays "antigravity" (its data still comes from Antigravity.app's language server;
 /// see `AntigravityUsageFetcher`) so no migration is needed for anything already persisted under that key —
 /// UserDefaults arrays, CloudKit sync payloads, cost report JSON, widget shared-store files.
-/// Usage severity: under 50% ok, under 80% warning, else critical. Every UI colours by this.
+/// Usage severity: under 50% ok, under 80% warning, else critical, unless the provider states its own `thresholds`.
+/// Every UI colours by this.
 public enum UsageLevel: Sendable {
     case ok, warning, critical
-    public init(_ percent: Double) { self = percent < 50 ? .ok : percent < 80 ? .warning : .critical }
+    public init(_ percent: Double, thresholds: UsageThresholds? = nil) {
+        self = percent < (thresholds?.warning ?? 50) ? .ok : percent < (thresholds?.critical ?? 80) ? .warning : .critical
+    }
+}
+
+/// Where the provider itself starts to warn (Claude's `meter`), in percent used.
+public struct UsageThresholds: Codable, Sendable, Hashable {
+    public var warning: Double
+    public var critical: Double
+
+    /// nil unless 0 < warning ≤ critical ≤ 100: nonsense falls back to our own thresholds.
+    public init?(warning: Double, critical: Double) {
+        guard warning > 0, warning <= critical, critical <= 100 else { return nil }
+        self.warning = warning
+        self.critical = critical
+    }
 }
 
 public enum ProviderID: String, Codable, CaseIterable, Sendable, Identifiable {
@@ -52,7 +68,8 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
     public var prominent: Bool
 
     public init(id: String, kind: Kind, title: String, usedPercent: Double, resetsAt: Date?, prominent: Bool = true, windowSeconds: TimeInterval? = nil,
-                role: LimitRole? = nil, durationOrigin: DurationOrigin? = nil) {
+                role: LimitRole? = nil, durationOrigin: DurationOrigin? = nil, thresholds: UsageThresholds? = nil,
+                boostMultiplier: Double? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -62,6 +79,8 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
         self.windowSeconds = windowSeconds
         self.role = role
         self.durationOrigin = durationOrigin
+        self.thresholds = thresholds
+        self.boostMultiplier = boostMultiplier
     }
 
     /// Nominal length of the rolling window when the provider reports it; nil = derive from `kind`.
@@ -70,9 +89,13 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
     public var role: LimitRole?
     /// Where `windowSeconds` (or the kind-based length) comes from; nil from older payloads.
     public var durationOrigin: DurationOrigin?
+    /// The provider's own warning thresholds; nil = ours.
+    public var thresholds: UsageThresholds?
+    /// 2 while a promotion makes usage of this window go twice as far; nil = no boost.
+    public var boostMultiplier: Double?
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, usedPercent, resetsAt, prominent, windowSeconds, role, durationOrigin
+        case id, kind, title, usedPercent, resetsAt, prominent, windowSeconds, role, durationOrigin, thresholds, boostMultiplier
     }
 
     public init(from decoder: Decoder) throws {
@@ -86,6 +109,8 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
         windowSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .windowSeconds)
         role = c.decodeSemantic(LimitRole.self, forKey: .role)
         durationOrigin = c.decodeSemantic(DurationOrigin.self, forKey: .durationOrigin)
+        thresholds = c.decodeSemantic(UsageThresholds.self, forKey: .thresholds)
+        boostMultiplier = c.decodeSemantic(Double.self, forKey: .boostMultiplier)
     }
 
     public var remainingPercent: Double { max(0, 100 - usedPercent) }
@@ -123,6 +148,14 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
     /// an explicit state (unlimited, not allocated), keyed by the window or credit id they feed. nil from older payloads.
     /// A snapshot with an `.unavailable` or `.invalid` entry is partial: its other readings stay valid.
     public var sourceAvailability: [String: SourceAvailability]?
+    /// Usage the provider covers on top of the plan; nil when it reports none.
+    public var promotions: [UsagePromotion]?
+    /// Claude: what the week's usage went to.
+    public var weeklyBreakdown: UsageBreakdown?
+    /// Claude: the resets behind `resetCreditsAvailable`, one entry per grant with something left.
+    public var resetGrants: [ResetGrant]?
+    /// Claude: no reset can be redeemed before this.
+    public var resetCooldownUntil: Date?
 
     public var id: String { "\(deviceName)/\(instanceID)" }
 
@@ -148,7 +181,7 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case provider, instanceID, account, organization, plan, seat, windows, credits, resetCreditsAvailable, resetCreditExpiries, fetchedAt, deviceName
-        case sourceAvailability
+        case sourceAvailability, promotions, weeklyBreakdown, resetGrants, resetCooldownUntil
     }
 
     public init(from decoder: Decoder) throws {
@@ -170,6 +203,10 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
         fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt) ?? .distantPast
         deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
         sourceAvailability = c.decodeAvailability(forKey: .sourceAvailability)
+        promotions = c.decodeSemantic([UsagePromotion].self, forKey: .promotions)
+        weeklyBreakdown = c.decodeSemantic(UsageBreakdown.self, forKey: .weeklyBreakdown)
+        resetGrants = c.decodeSemantic([ResetGrant].self, forKey: .resetGrants)
+        resetCooldownUntil = c.decodeSemantic(Date.self, forKey: .resetCooldownUntil)
     }
 
     /// Header subtitle: organization, plan and seat in one line.

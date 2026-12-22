@@ -19,12 +19,12 @@ func value(after name: String) -> String? {
 }
 let color = !flag("--no-color") && isatty(STDOUT_FILENO) != 0 && ProcessInfo.processInfo.environment["NO_COLOR"] == nil
 func paint(_ text: String, _ code: String) -> String { color ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text }
-func tint(_ pct: Double) -> String {
-    switch UsageLevel(pct) { case .ok: "32"; case .warning: "33"; case .critical: "31" }
+func tint(_ pct: Double, _ thresholds: UsageThresholds? = nil) -> String {
+    switch UsageLevel(pct, thresholds: thresholds) { case .ok: "32"; case .warning: "33"; case .critical: "31" }
 }
-func bar(_ pct: Double, width: Int = 20) -> String {
+func bar(_ pct: Double, _ thresholds: UsageThresholds? = nil, width: Int = 20) -> String {
     let filled = Int((min(100, max(0, pct)) / 100 * Double(width)).rounded())
-    return paint(String(repeating: "█", count: filled), tint(pct)) + paint(String(repeating: "░", count: width - filled), "90")
+    return paint(String(repeating: "█", count: filled), tint(pct, thresholds)) + paint(String(repeating: "░", count: width - filled), "90")
 }
 let source: UsageService.ClaudeSource = flag("--web") ? .web : .automatic
 // "gemini" is the name shown everywhere now; the raw value is still "antigravity" (see ProviderID), so
@@ -122,7 +122,7 @@ func renderSnapshot(_ s: UsageSnapshot) -> String {
     var out = ""
     for w in s.windows where w.prominent || s.overviewWindows.contains(where: { $0.id == w.id }) {
         let reset = w.resetsAt.map { "  " + paint($0.resetLabel(), "90") } ?? ""
-        out += "  \(w.title.padding(toLength: 22, withPad: " ", startingAt: 0)) \(bar(w.usedPercent)) \(paint(String(format: "%3.0f%%", w.usedPercent), tint(w.usedPercent)))\(reset)\n"
+        out += "  \(w.title.padding(toLength: 22, withPad: " ", startingAt: 0)) \(bar(w.usedPercent, w.thresholds)) \(paint(String(format: "%3.0f%%", w.usedPercent), tint(w.usedPercent, w.thresholds)))\(reset)\n"
     }
     for c in s.credits where c.used > 0 || c.limit != nil {
         let over = c.limit.map { c.used >= $0 } ?? false

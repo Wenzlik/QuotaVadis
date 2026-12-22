@@ -62,6 +62,8 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     public var id: LimitID
     /// The limit alone ("Grok Bot"), without the provider prefix of `LimitAssessment.title`.
     public var title: String
+    /// "2x" beside the title while a promotion makes this limit go further; nil without one or for a dated reading.
+    public var boost: String?
     public var state: State
     public var tone: Tone
     /// Raw measured percent; views clip only the track geometry.
@@ -83,6 +85,9 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     public var pace: Line?
     /// "7d · 20 pts below", "7d · near even".
     public var compactPace: String?
+    /// "Now: day 3 of 7": the clock's place in the window, in the full text and the bar's tooltip. The pace itself stays
+    /// frozen at the measurement. nil for a dated reading or an unknown window.
+    public var elapsed: String?
     public var estimate: Line?
     /// "~97% · blended", "~50% · 7d avg".
     public var compactEstimate: String?
@@ -114,6 +119,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     /// One grouped VoiceOver reading (§3.7): percent and points spoken in full.
     public var accessibilityLabel: String
 
+    private var boostSpoken: String? { boost.map { "\($0) usage" } }
     public var usedText: String { "\(percentText) \(usedSuffix)" }
     /// What the full main bar says after the percentage: "used", "used · 46% left", "then".
     public var mainSuffix: String { [usedSuffix, leftText].compactMap { $0 }.joined(separator: " · ") }
@@ -172,10 +178,12 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
             return
         }
 
+        boost = UsageBoost.label(limit.boostMultiplier, locale: locale)
         switch severity {
         case .reached: state = .reached; tone = .danger
         case .likely: state = .likely; tone = .danger
-        case .watch: state = .watch; tone = .watch
+        // Red at the provider's own critical threshold; the state, counts and alerts stay Watch.
+        case .watch: state = .watch; tone = reading.isCritical ? .danger : .watch
         case .within: state = .within; tone = .neutral
         case .uncertain: state = .uncertain; tone = .neutral
         }
@@ -198,6 +206,8 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
             self.pace = Line(label: "Just reset", value: "\(percentText) used")
             compactPace = "Just reset"
         }
+
+        elapsed = UsagePace.elapsedLabel(start: reading.start, reset: reading.reset, now: now)
 
         let evidence = limit.evidence
         // Measured up to 2 min ahead of this clock: "approximate time", predictions held until it catches up (§4.1.2).
@@ -241,7 +251,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
                 default: status = "May fill early"
                 }
                 // The main bar already says "3% left" beside the percentage.
-                warning = entry.cause == .headroom ? "Almost full" : status
+                warning = entry.cause == .headroom ? (reading.used >= 90 ? "Almost full" : "Nearing limit") : status
             }
         case .within, .uncertain, .unavailable: break
         }
@@ -284,7 +294,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
         }
 
         // A headroom status already says "3% left"; speak it once.
-        let head: [String?] = [limit.title, usedText, leftText, paceSpoken, status == leftText ? nil : status]
+        let head: [String?] = [limit.title, boostSpoken, usedText, leftText, paceSpoken, status == leftText ? nil : status]
         let tail: [String?] = [estimate.map { [$0.value, $0.detail].compactMap { $0 }.joined(separator: ", ") }, self.scenario, reset]
         accessibilityLabel = Self.spoken(head + (statusNotes as [String?]) + tail)
     }
@@ -316,7 +326,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
         let left = isMain && isCurrent ? Self.left(usedPercent) : nil
         return Glance(percent: percentText, suffix: isMain ? [usedSuffix, left].compactMap { $0 }.joined(separator: " · ") : nil,
                       reset: isMain ? reset : compactReset ?? reset, countdown: isMain ? resetCountdown : nil, warning: warning,
-                      accessibilityLabel: Self.spoken([fullTitle, usedText, left, isCurrent ? warning : status, reset]))
+                      accessibilityLabel: Self.spoken([fullTitle, boostSpoken, usedText, left, isCurrent ? warning : status, reset]))
     }
 
     // MARK: Formatting

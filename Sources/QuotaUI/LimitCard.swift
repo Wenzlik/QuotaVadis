@@ -6,6 +6,20 @@ extension DynamicTypeSize {
     public static let stacksLimitCards: DynamicTypeSize = .xxLarge
 }
 
+/// "2x" beside a limit's name while a promotion boosts it: white on a blue that keeps 5.9:1 in light and dark.
+struct BoostBadge: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(LimitCard.font(10, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Color(red: 0x0A / 255, green: 0x5F / 255, blue: 0xCC / 255), in: Capsule())
+            .fixedSize()
+            .help("Your usage goes \(text) as far for now")
+    }
+}
+
 /// One limit in the redesign (Docs/redesign-astra-6.3.md §3.1–3.2): the large main bar or a secondary card for the
 /// two-up grid, both with pace, reset and the estimate. Renders `LimitPresentation` only; it never calls a
 /// forecaster. Colour follows risk, the tick is the neutral even pace. The Mac popover and the iPhone's Limits tab draw
@@ -85,7 +99,7 @@ public struct LimitCard: View {
             mainHeader(p, suffix: p.mainSuffix)
             bar(p, height: 10)
             resetRow(p.reset, countdown: p.resetCountdown)
-            if let pace = p.pace { row(pace, help: p.paceHelp) }
+            if let pace = p.pace { row(pace, note: p.elapsed, help: p.paceHelp) }
             if let status = p.status { statusBlock(p, status: status, size: 13) }
             if let estimate = p.estimate { row(estimate, info: true) }
             if let scenario = p.scenario { scenarioLine(scenario, size: 12) }
@@ -95,6 +109,7 @@ public struct LimitCard: View {
     private func mainHeader(_ p: LimitPresentation, suffix: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             title(p).font(Self.font(13)).lineLimit(wraps ? nil : 1)
+            if let boost = p.boost { BoostBadge(boost) }
             Spacer(minLength: 6)
             Text(p.percentText)
                 .font(Self.font(18, weight: .semibold, monospaced: true))
@@ -144,6 +159,7 @@ public struct LimitCard: View {
             Group {
                 if let reset = p.compactReset ?? p.reset { Text(reset) }
                 if let pace = p.compactPace { Text(pace).help(p.paceHelp ?? "") }
+                if let elapsed = p.elapsed { Text(elapsed) }
                 if let status = p.status { statusBlock(p, status: status, size: 11) }
                 if let estimate = p.compactEstimate {
                     HStack(spacing: 3) {
@@ -161,6 +177,7 @@ public struct LimitCard: View {
     private func cardHeader(_ p: LimitPresentation) -> some View {
         HStack(alignment: .firstTextBaseline) {
             title(p).font(Self.font(11)).lineLimit(wraps ? nil : 2)
+            if let boost = p.boost { BoostBadge(boost) }
             Spacer(minLength: 4)
             Text(p.percentText)
                 .font(Self.font(13, weight: .semibold, monospaced: true))
@@ -188,18 +205,20 @@ public struct LimitCard: View {
 
     private func bar(_ p: LimitPresentation, height: CGFloat) -> some View {
         GlowBar(percent: p.usedPercent, height: height, marker: p.marker, fill: fill(p.tone))
-            .help(p.paceHelp ?? "")
+            // The glance card has no room for the elapsed time; its tick explains itself here.
+            .help([p.elapsed, p.paceHelp].compactMap { $0 }.joined(separator: ". "))
     }
 
     private func fill(_ tone: LimitPresentation.Tone) -> Color { toneFill(tone, theme: theme, increasedContrast: contrast == .increased) }
 
-    /// "7-day pace   31% used / 33% elapsed" with its qualifier under the value.
-    private func row(_ line: LimitPresentation.Line, help: String? = nil, info: Bool = false) -> some View {
+    /// "7-day pace   31% used / 33% elapsed" with its qualifier (and a note) under the value.
+    private func row(_ line: LimitPresentation.Line, note: String? = nil, help: String? = nil, info: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(line.label).foregroundStyle(.secondary).frame(minWidth: 72, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(line.value).monospacedDigit()
                 if let detail = line.detail { Text(detail).foregroundStyle(.secondary) }
+                if let note { Text(note).foregroundStyle(.secondary).monospacedDigit() }
             }
             Spacer(minLength: 0)
             if info, explain != nil { infoButton }
