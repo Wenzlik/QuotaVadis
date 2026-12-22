@@ -71,6 +71,22 @@ public struct UsagePace: Sendable, Hashable {
         return "\(Int(abs(deltaPercent).rounded())) pts \(deltaPercent < 0 ? "below" : "above") even"
     }
 
+    /// How far into the window `now` is: "Now: 3h 13m of 5h", or "Now: day 1 of 7" from two days up. nil outside the
+    /// window or without both boundaries, so any provider with a known window length has one.
+    public static func elapsedLabel(start: Date?, reset: Date?, now: Date) -> String? {
+        guard let start, let reset, start < reset, now >= start, now < reset else { return nil }
+        let length = reset.timeIntervalSince(start), elapsed = now.timeIntervalSince(start)
+        if length >= 2 * 86_400 {
+            let days = Int((length / 86_400).rounded())
+            return "Now: day \(min(Int(elapsed / 86_400) + 1, days)) of \(days)"
+        }
+        func span(_ minutes: Int) -> String {
+            let (h, m) = (minutes / 60, minutes % 60)
+            return h == 0 ? "\(m)m" : m == 0 ? "\(h)h" : "\(h)h \(m)m"
+        }
+        return "Now: \(span(Int(elapsed / 60))) of \(span(max(1, Int((length / 60).rounded()))))"
+    }
+
     /// Tooltip for `label`: "9% over pace: you've used 97%, an even pace would be 88% by now (window elapsed 88%). …".
     /// Each number is the real value rounded on its own (used% as the bar shows it, the even pace where the marker
     /// sits), so used minus even pace may differ by a point from the label's rounded delta.

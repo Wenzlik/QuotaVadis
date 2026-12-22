@@ -83,6 +83,9 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
     public var pace: Line?
     /// "7d · 20 pts below", "7d · near even".
     public var compactPace: String?
+    /// "Now: day 3 of 7": the clock's place in the window, in the full text and the bar's tooltip. The pace itself stays
+    /// frozen at the measurement. nil for a dated reading or an unknown window.
+    public var elapsed: String?
     public var estimate: Line?
     /// "~97% · blended", "~50% · 7d avg".
     public var compactEstimate: String?
@@ -199,6 +202,8 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
             self.pace = Line(label: "Just reset", value: "\(percentText) used")
             compactPace = "Just reset"
         }
+
+        elapsed = UsagePace.elapsedLabel(start: reading.start, reset: reading.reset, now: now)
 
         let evidence = limit.evidence
         // Measured up to 2 min ahead of this clock: "approximate time", predictions held until it catches up (§4.1.2).

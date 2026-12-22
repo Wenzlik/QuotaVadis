@@ -85,7 +85,7 @@ public struct LimitCard: View {
             mainHeader(p, suffix: p.mainSuffix)
             bar(p, height: 10)
             resetRow(p.reset, countdown: p.resetCountdown)
-            if let pace = p.pace { row(pace, help: p.paceHelp) }
+            if let pace = p.pace { row(pace, note: p.elapsed, help: p.paceHelp) }
             if let status = p.status { statusBlock(p, status: status, size: 13) }
             if let estimate = p.estimate { row(estimate, info: true) }
             if let scenario = p.scenario { scenarioLine(scenario, size: 12) }
@@ -144,6 +144,7 @@ public struct LimitCard: View {
             Group {
                 if let reset = p.compactReset ?? p.reset { Text(reset) }
                 if let pace = p.compactPace { Text(pace).help(p.paceHelp ?? "") }
+                if let elapsed = p.elapsed { Text(elapsed) }
                 if let status = p.status { statusBlock(p, status: status, size: 11) }
                 if let estimate = p.compactEstimate {
                     HStack(spacing: 3) {
@@ -188,18 +189,20 @@ public struct LimitCard: View {
 
     private func bar(_ p: LimitPresentation, height: CGFloat) -> some View {
         GlowBar(percent: p.usedPercent, height: height, marker: p.marker, fill: fill(p.tone))
-            .help(p.paceHelp ?? "")
+            // The glance card has no room for the elapsed time; its tick explains itself here.
+            .help([p.elapsed, p.paceHelp].compactMap { $0 }.joined(separator: ". "))
     }
 
     private func fill(_ tone: LimitPresentation.Tone) -> Color { toneFill(tone, theme: theme, increasedContrast: contrast == .increased) }
 
-    /// "7-day pace   31% used / 33% elapsed" with its qualifier under the value.
-    private func row(_ line: LimitPresentation.Line, help: String? = nil, info: Bool = false) -> some View {
+    /// "7-day pace   31% used / 33% elapsed" with its qualifier (and a note) under the value.
+    private func row(_ line: LimitPresentation.Line, note: String? = nil, help: String? = nil, info: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(line.label).foregroundStyle(.secondary).frame(minWidth: 72, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(line.value).monospacedDigit()
                 if let detail = line.detail { Text(detail).foregroundStyle(.secondary) }
+                if let note { Text(note).foregroundStyle(.secondary).monospacedDigit() }
             }
             Spacer(minLength: 0)
             if info, explain != nil { infoButton }
