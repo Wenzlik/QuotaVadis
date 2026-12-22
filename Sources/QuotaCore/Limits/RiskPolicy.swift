@@ -6,7 +6,7 @@ public enum Severity: Int, Sendable, Hashable, Comparable, Codable, CaseIterable
     case uncertain
     /// The central estimate fits, moderate or strong evidence.
     case within
-    /// 90% used, an unconfirmed or immaterial early crossing, demand of 98% or more that still fits, or a held warning.
+    /// 90% used (or the provider's own warning threshold), an unconfirmed or immaterial early crossing, demand of 98% or more that still fits, or a held warning.
     case watch
     /// A confirmed predictive candidate: likely full well before reset.
     case likely
@@ -35,11 +35,19 @@ public struct LimitReading: Sendable, Hashable {
     /// What else makes the cycle: login, and for a capped amount its cap and unit. A change invalidates confirmation
     /// like a new reset does (§4.3, §4.7).
     public var cycleIdentity: String?
+    /// The provider's own warning thresholds; nil = Watch from 90%.
+    public var thresholds: UsageThresholds?
+
+    /// Used percent from which the measurement alone is a Watch.
+    var headroomFrom: Double { thresholds?.warning ?? 90 }
+    /// At or past the provider's critical threshold; false when it states none.
+    var isCritical: Bool { thresholds.map { used >= $0.critical } ?? false }
 
     public init(used: Double, measuredAt: Date, start: Date?, reset: Date?, staleAt: Date, failed: Bool = false, isCap: Bool = true,
-                cycleIdentity: String? = nil) {
+                cycleIdentity: String? = nil, thresholds: UsageThresholds? = nil) {
         self.used = used; self.measuredAt = measuredAt; self.start = start; self.reset = reset
         self.staleAt = staleAt; self.failed = failed; self.isCap = isCap; self.cycleIdentity = cycleIdentity
+        self.thresholds = thresholds
     }
 }
 
@@ -186,9 +194,11 @@ public enum RiskPolicy {
         let reason = evidence?.reason
         // Watch comes before the confidence split (§4.5 is read top down); low confidence only rules out red and
         // "within" (§4.3 "Suppress predictive red").
-        if reading.used >= 90 { severity = .watch; cause = .headroom }
+        if reading.used >= max(90, reading.headroomFrom) { severity = .watch; cause = .headroom }
         else if estimate?.crossing != nil { severity = .watch; cause = .earlyCrossing }
         else if let estimate, estimate.projectedPercent >= 98 { severity = .watch; cause = .closeAtReset }
+        // A provider that warns below 90%: Watch too, but a prediction above says more than the bare headroom.
+        else if reading.used >= reading.headroomFrom { severity = .watch; cause = .headroom }
         else if credible, estimate != nil { severity = .within }
         else { severity = .uncertain }
         // Recovery: red clears at once; a confirmed warning holds Watch until two non-candidates 5 min apart.
@@ -218,10 +228,10 @@ public enum RiskPolicy {
         guard let severity = decision.severity else { return (nil, decision.reason, nil) }
         if severity == .reached { return (severity, nil, nil) }
         if now < reading.measuredAt {
-            return reading.used >= 90 ? (.watch, nil, .headroom) : (.uncertain, nil, nil)
+            return reading.used >= reading.headroomFrom ? (.watch, nil, .headroom) : (.uncertain, nil, nil)
         }
         if let estimate, now >= estimate.validUntil {
-            return reading.used >= 90 ? (.watch, nil, .headroom) : (.uncertain, .expired, nil)
+            return reading.used >= reading.headroomFrom ? (.watch, nil, .headroom) : (.uncertain, .expired, nil)
         }
         return (severity, decision.reason, decision.cause)
     }

@@ -160,7 +160,7 @@ public struct LimitOverview: View {
     public static func layout(_ snapshot: UsageSnapshot, primaryWindowID: String?,
                               forecast: ((UsageWindow, Date) -> UsageForecast?)?) -> (main: UsageWindow?, cards: [UsageWindow]) {
         snapshot.overviewLayout(primaryWindowID: primaryWindowID) { w in
-            UsageForecast.Risk(usedPercent: w.usedPercent, forecast: forecast?(w, .now)) >= .atRisk
+            UsageForecast.Risk(usedPercent: w.usedPercent, forecast: forecast?(w, .now), thresholds: w.thresholds) >= .atRisk
         }
     }
 
@@ -260,7 +260,7 @@ public struct LimitBar: View {
             let pace = window.pace(now: now)
             let projection = forecast(now)
             // Bar and percentage follow the forecast's risk (usage level without one); pace text keeps its own colour.
-            let risk = UsageForecast.Risk(usedPercent: window.usedPercent, forecast: projection)
+            let risk = UsageForecast.Risk(usedPercent: window.usedPercent, forecast: projection, thresholds: window.thresholds)
             let tint = riskTintPercent(risk)
 
             switch style {
@@ -460,7 +460,7 @@ public struct UsageBar: View {
 
     public var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            let risk = UsageForecast.Risk(usedPercent: window.usedPercent, forecast: forecast(context.date))
+            let risk = UsageForecast.Risk(usedPercent: window.usedPercent, forecast: forecast(context.date), thresholds: window.thresholds)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(window.title).font(.caption).foregroundStyle(compact ? .secondary : .primary)

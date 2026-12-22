@@ -205,10 +205,10 @@ public struct UsageForecast: Sendable, Hashable {
 public extension UsageForecast.Risk {
     /// The one rule for bar, percentage and headline colour and for "most at risk" ranking: the forecast's
     /// risk when there is one, otherwise the usage level (ok → safe, warning → watch, critical → at risk).
-    init(usedPercent: Double, forecast: UsageForecast?) {
+    init(usedPercent: Double, forecast: UsageForecast?, thresholds: UsageThresholds? = nil) {
         if let forecast { self = forecast.risk; return }
         if usedPercent >= 100 { self = .exhausted; return }
-        switch UsageLevel(usedPercent) {
+        switch UsageLevel(usedPercent, thresholds: thresholds) {
         case .ok: self = .safe
         case .warning: self = .watch
         case .critical: self = .atRisk
@@ -243,7 +243,7 @@ public struct RiskItem: Sendable, Hashable {
         let alert = snapshot.alertWindows.isEmpty ? snapshot.windows : snapshot.alertWindows
         for window in snapshot.windows {
             let projection = forecast(window)
-            let risk = UsageForecast.Risk(usedPercent: window.usedPercent, forecast: projection)
+            let risk = UsageForecast.Risk(usedPercent: window.usedPercent, forecast: projection, thresholds: window.thresholds)
             // A minor sub-window (Cursor Auto just under the total) still counts once it runs out before its reset.
             guard alert.contains(where: { $0.id == window.id }) || risk >= .atRisk else { continue }
             items.append(RiskItem(title: "\(name) · \(window.title)", usedPercent: window.usedPercent, resetsAt: window.resetsAt,

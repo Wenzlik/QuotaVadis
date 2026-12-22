@@ -76,23 +76,28 @@ public struct ClaudeUsageFetcher: UsageFetcher {
 
     static func snapshot(from r: ClaudeUsageResponse, plan: String?, profile: ClaudeProfileResponse? = nil) -> UsageSnapshot {
         var windows: [UsageWindow] = []
-        func add(_ id: String, _ kind: UsageWindow.Kind, _ title: String, _ w: ClaudeUsageResponse.Window?, windowSeconds: TimeInterval? = nil) {
-            guard let w, let pct = w.utilization else { return }
+        /// `limitKind`: the same window's entry in the newer `limits` list, for what the window itself does not state.
+        func add(_ id: String, _ kind: UsageWindow.Kind, _ title: String, _ w: ClaudeUsageResponse.Window?, windowSeconds: TimeInterval? = nil,
+                 limitKind: String? = nil) {
+            guard let w, let pct = Self.percent(w.utilization, precise: w.utilizationPrecise) else { return }
+            let entry = limitKind.flatMap { kind in r.limits?.first { $0.kind == kind } }
             windows.append(UsageWindow(id: id, kind: kind, title: title, usedPercent: pct, resetsAt: ISO8601DateFormatter.parseAny(w.resetsAt), windowSeconds: windowSeconds,
-                                       role: .serviceLimit, durationOrigin: .providerContract))
+                                       role: .serviceLimit, durationOrigin: .providerContract,
+                                       thresholds: (w.meter ?? entry?.meter ?? r.meter)?.thresholds))
         }
-        add("session", .session, "Session", r.fiveHour, windowSeconds: 18_000)
-        add("weekly", .weekly, "Weekly", r.sevenDay, windowSeconds: 604_800)
+        add("session", .session, "Session", r.fiveHour, windowSeconds: 18_000, limitKind: "session")
+        add("weekly", .weekly, "Weekly", r.sevenDay, windowSeconds: 604_800, limitKind: "weekly_all")
         add("weekly-sonnet", .model, "Sonnet", r.sevenDaySonnet, windowSeconds: 604_800)
         add("weekly-opus", .model, "Opus", r.sevenDayOpus, windowSeconds: 604_800)
         // Newer shape: per-model scoped weekly limits.
         for entry in r.limits ?? [] {
-            guard let pct = entry.percent, let name = entry.scope?.model?.displayName else { continue }
+            guard let pct = Self.percent(entry.percent, precise: entry.percentPrecise), let name = entry.scope?.model?.displayName else { continue }
             let id = "weekly-" + name.lowercased().replacingOccurrences(of: " ", with: "-")
             guard !windows.contains(where: { $0.id == id }) else { continue }
             // Scoped model limits are weekly by contract; the entry itself does not state a length.
             windows.append(UsageWindow(id: id, kind: .model, title: name, usedPercent: pct, resetsAt: ISO8601DateFormatter.parseAny(entry.resetsAt), windowSeconds: 604_800,
-                                       role: .serviceLimit, durationOrigin: .providerContract))
+                                       role: .serviceLimit, durationOrigin: .providerContract,
+                                       thresholds: (entry.meter ?? r.meter)?.thresholds))
         }
         var credits: [UsageCredits] = []
         if let spend = r.spend, spend.enabled == true, let used = spend.used?.amount {
@@ -122,6 +127,14 @@ public struct ClaudeUsageFetcher: UsageFetcher {
                              seat: Self.seatLabel(seatTier: org?.seatTier, rateTier: org?.rateLimitTier),
                              windows: windows, credits: credits,
                              resetCreditsAvailable: resetsAvailable, resetCreditExpiries: resetExpiries)
+    }
+
+    /// The unrounded percentage when the server sends one that agrees with the whole number (within its rounding);
+    /// anything else (another unit, a nonsense value) falls back to the whole number.
+    static func percent(_ whole: Double?, precise: Double?) -> Double? {
+        guard let precise, UsagePace.measurable(precise) else { return whole }
+        guard let whole else { return precise }
+        return abs(precise - whole) <= 1 ? precise : whole
     }
 
     /// Accepts both `subscriptionType` ("max") and `organization_type` ("claude_team").
@@ -187,7 +200,28 @@ struct ClaudeUsageResponse: Decodable {
     struct Window: Decodable {
         let utilization: Double?
         let resetsAt: String?
-        enum CodingKeys: String, CodingKey { case utilization; case resetsAt = "resets_at" }
+        let utilizationPrecise: Double?
+        let meter: Meter?
+        enum CodingKeys: String, CodingKey {
+            case utilization, meter; case resetsAt = "resets_at"; case utilizationPrecise = "utilization_precise"
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            utilization = try c.decodeIfPresent(Double.self, forKey: .utilization)
+            resetsAt = try c.decodeIfPresent(String.self, forKey: .resetsAt)
+            // Extras never cost the reading itself.
+            utilizationPrecise = try? c.decodeIfPresent(Double.self, forKey: .utilizationPrecise)
+            meter = try? c.decodeIfPresent(Meter.self, forKey: .meter)
+        }
+    }
+    /// Where Claude's own usage meter turns amber and red.
+    struct Meter: Decodable {
+        let warning: Double?
+        let critical: Double?
+        var thresholds: UsageThresholds? {
+            guard let warning, let critical else { return nil }
+            return UsageThresholds(warning: warning, critical: critical)
+        }
     }
     struct LimitScope: Decodable {
         struct Model: Decodable {
@@ -200,7 +234,22 @@ struct ClaudeUsageResponse: Decodable {
         let percent: Double?
         let resetsAt: String?
         let scope: LimitScope?
-        enum CodingKeys: String, CodingKey { case percent; case resetsAt = "resets_at"; case scope }
+        /// "session", "weekly_all", "weekly_scoped".
+        let kind: String?
+        let percentPrecise: Double?
+        let meter: Meter?
+        enum CodingKeys: String, CodingKey {
+            case percent, scope, kind, meter; case resetsAt = "resets_at"; case percentPrecise = "percent_precise"
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            percent = try c.decodeIfPresent(Double.self, forKey: .percent)
+            resetsAt = try c.decodeIfPresent(String.self, forKey: .resetsAt)
+            scope = try c.decodeIfPresent(LimitScope.self, forKey: .scope)
+            kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+            percentPrecise = try? c.decodeIfPresent(Double.self, forKey: .percentPrecise)
+            meter = try? c.decodeIfPresent(Meter.self, forKey: .meter)
+        }
     }
 
     let fiveHour: Window?
@@ -211,6 +260,7 @@ struct ClaudeUsageResponse: Decodable {
     let extraUsage: ExtraUsage?
     let spend: Spend?
     let cedarEmber: ResetProgram?
+    let meter: Meter?
 
     /// Usage-limit reset program, only present when the request carries `cedar_ember=1`.
     struct ResetProgram: Decodable {
@@ -253,7 +303,7 @@ struct ClaudeUsageResponse: Decodable {
         case sevenDay = "seven_day"
         case sevenDaySonnet = "seven_day_sonnet"
         case sevenDayOpus = "seven_day_opus"
-        case limits
+        case limits, meter
         case cedarEmber = "cedar_ember"
     }
 
@@ -268,5 +318,6 @@ struct ClaudeUsageResponse: Decodable {
         extraUsage = try? c.decodeIfPresent(ExtraUsage.self, forKey: .extraUsage)
         spend = try? c.decodeIfPresent(Spend.self, forKey: .spend)
         cedarEmber = try? c.decodeIfPresent(ResetProgram.self, forKey: .cedarEmber)
+        meter = try? c.decodeIfPresent(Meter.self, forKey: .meter)
     }
 }

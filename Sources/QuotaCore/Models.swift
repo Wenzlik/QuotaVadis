@@ -4,10 +4,26 @@ import Foundation
 /// `gemini`'s raw value stays "antigravity" (its data still comes from Antigravity.app's language server;
 /// see `AntigravityUsageFetcher`) so no migration is needed for anything already persisted under that key —
 /// UserDefaults arrays, CloudKit sync payloads, cost report JSON, widget shared-store files.
-/// Usage severity: under 50% ok, under 80% warning, else critical. Every UI colours by this.
+/// Usage severity: under 50% ok, under 80% warning, else critical, unless the provider states its own `thresholds`.
+/// Every UI colours by this.
 public enum UsageLevel: Sendable {
     case ok, warning, critical
-    public init(_ percent: Double) { self = percent < 50 ? .ok : percent < 80 ? .warning : .critical }
+    public init(_ percent: Double, thresholds: UsageThresholds? = nil) {
+        self = percent < (thresholds?.warning ?? 50) ? .ok : percent < (thresholds?.critical ?? 80) ? .warning : .critical
+    }
+}
+
+/// Where the provider itself starts to warn (Claude's `meter`), in percent used.
+public struct UsageThresholds: Codable, Sendable, Hashable {
+    public var warning: Double
+    public var critical: Double
+
+    /// nil unless 0 < warning ≤ critical ≤ 100: nonsense falls back to our own thresholds.
+    public init?(warning: Double, critical: Double) {
+        guard warning > 0, warning <= critical, critical <= 100 else { return nil }
+        self.warning = warning
+        self.critical = critical
+    }
 }
 
 public enum ProviderID: String, Codable, CaseIterable, Sendable, Identifiable {
@@ -52,7 +68,7 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
     public var prominent: Bool
 
     public init(id: String, kind: Kind, title: String, usedPercent: Double, resetsAt: Date?, prominent: Bool = true, windowSeconds: TimeInterval? = nil,
-                role: LimitRole? = nil, durationOrigin: DurationOrigin? = nil) {
+                role: LimitRole? = nil, durationOrigin: DurationOrigin? = nil, thresholds: UsageThresholds? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -62,6 +78,7 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
         self.windowSeconds = windowSeconds
         self.role = role
         self.durationOrigin = durationOrigin
+        self.thresholds = thresholds
     }
 
     /// Nominal length of the rolling window when the provider reports it; nil = derive from `kind`.
@@ -70,9 +87,11 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
     public var role: LimitRole?
     /// Where `windowSeconds` (or the kind-based length) comes from; nil from older payloads.
     public var durationOrigin: DurationOrigin?
+    /// The provider's own warning thresholds; nil = ours.
+    public var thresholds: UsageThresholds?
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, usedPercent, resetsAt, prominent, windowSeconds, role, durationOrigin
+        case id, kind, title, usedPercent, resetsAt, prominent, windowSeconds, role, durationOrigin, thresholds
     }
 
     public init(from decoder: Decoder) throws {
@@ -86,6 +105,7 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
         windowSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .windowSeconds)
         role = c.decodeSemantic(LimitRole.self, forKey: .role)
         durationOrigin = c.decodeSemantic(DurationOrigin.self, forKey: .durationOrigin)
+        thresholds = c.decodeSemantic(UsageThresholds.self, forKey: .thresholds)
     }
 
     public var remainingPercent: Double { max(0, 100 - usedPercent) }

@@ -175,7 +175,8 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
         switch severity {
         case .reached: state = .reached; tone = .danger
         case .likely: state = .likely; tone = .danger
-        case .watch: state = .watch; tone = .watch
+        // Red at the provider's own critical threshold; the state, counts and alerts stay Watch.
+        case .watch: state = .watch; tone = reading.isCritical ? .danger : .watch
         case .within: state = .within; tone = .neutral
         case .uncertain: state = .uncertain; tone = .neutral
         }
@@ -241,7 +242,7 @@ public struct LimitPresentation: Sendable, Hashable, Identifiable {
                 default: status = "May fill early"
                 }
                 // The main bar already says "3% left" beside the percentage.
-                warning = entry.cause == .headroom ? "Almost full" : status
+                warning = entry.cause == .headroom ? (reading.used >= 90 ? "Almost full" : "Nearing limit") : status
             }
         case .within, .uncertain, .unavailable: break
         }
