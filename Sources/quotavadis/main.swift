@@ -82,7 +82,7 @@ if command == "keychain" || flag("--keychain") {
     exit(0)
 }
 if command == "raw" || flag("--raw") {
-    for fetcher in UsageService.defaultFetchers(claudeSource: source) where fetcher.isAvailable() && enabled.contains(fetcher.provider) {
+    for fetcher in UsageService.defaultFetchers(claudeSource: source, rotatesOwnLogin: false) where fetcher.isAvailable() && enabled.contains(fetcher.provider) {
         print("=== \(fetcher.provider.displayName)")
         do {
             let data = try await fetcher.fetchRaw()
@@ -94,7 +94,7 @@ if command == "raw" || flag("--raw") {
     exit(0)
 }
 
-let service = UsageService(fetchers: UsageService.defaultFetchers(claudeSource: source))
+let service = UsageService(fetchers: UsageService.defaultFetchers(claudeSource: source, rotatesOwnLogin: false))
 
 func render(_ states: [String: ProviderState]) -> String {
     var out = ""

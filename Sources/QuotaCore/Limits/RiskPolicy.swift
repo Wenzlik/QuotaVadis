@@ -217,6 +217,21 @@ public enum RiskPolicy {
         return finish(severity, severity == .watch || severity == .within ? nil : reason, cause)
     }
 
+    /// When to read once more so that a limit still "checking" can be confirmed or cleared: at a slow cadence the next
+    /// regular read comes only after the run has expired. Worked out from the run itself, so other reads do not postpone
+    /// it, and once `now` has reached it there is none until a new run starts. nil also when the estimate would expire first.
+    /// `now`: when the refresh behind `frame` started; a read that began before the due time does not count as that read.
+    public static func nextConfirmation(in frame: AssessmentFrame, now: Date, policy: ForecastPolicy = .current) -> Date? {
+        frame.limits.compactMap { limit -> Date? in
+            let decision = limit.decision
+            guard decision.severity == .watch, decision.cause == .checking,
+                  let since = decision.state.candidateSince, let validUntil = decision.state.candidateValidUntil else { return nil }
+            let due = since.addingTimeInterval(policy.confirmationDelay)
+            guard due > now, validUntil >= due.addingTimeInterval(policy.confirmationMargin) else { return nil }
+            return due
+        }.min()
+    }
+
     /// The decision as it stands at `now` (§4.1.4): stale, past reset or failed leaves live ranking; an expired
     /// estimate no longer counts as predicted risk. Measured headroom and reached hold until stale or reset.
     public static func effective(_ decision: RiskDecision, reading: LimitReading, estimate: Projection?, now: Date)

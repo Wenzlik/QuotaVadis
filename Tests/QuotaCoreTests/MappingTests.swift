@@ -243,6 +243,37 @@ private let en = Locale(identifier: "en_US")
     #expect(url == nil || !url!.path.hasPrefix("/nonexistent"))
 }
 
+@Test func codexFoundInNewestNvmVersion() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: home) }
+    func install(under root: String, _ version: String) throws -> String {
+        let bin = home.appendingPathComponent("\(root)/versions/node/\(version)/bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let codex = bin.appendingPathComponent("codex")
+        try Data("#!/bin/sh\n".utf8).write(to: codex)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: codex.path)
+        return codex.path
+    }
+    func found(_ environment: [String: String]) -> String? {
+        CodexCLI.binaryURL(environment: environment, home: home.path, systemDirectories: [])?.path
+    }
+    #expect(found([:]) == nil)
+    _ = try install(under: ".nvm", "v9.11.2")
+    let newest = try install(under: ".nvm", "v22.1.0")
+    #expect(found([:]) == newest)
+    // NVM_DIR moves the whole tree; what PATH names wins over nvm.
+    let custom = try install(under: "custom", "v20.0.0")
+    #expect(found(["NVM_DIR": home.appendingPathComponent("custom").path]) == custom)
+    #expect(found(["PATH": "/nonexistent:" + (custom as NSString).deletingLastPathComponent]) == custom)
+}
+
+@Test func codexChildPathHasNodeOnce() {
+    let binary = URL(fileURLWithPath: "/Users/x/.nvm/versions/node/v22.1.0/bin/codex")
+    let env = CodexCLI.childEnvironment(binary: binary, base: ["PATH": "/usr/bin:/usr/local/bin:/bin", "KEEP": "1"], home: "/nonexistent")
+    #expect(env["PATH"] == "/Users/x/.nvm/versions/node/v22.1.0/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    #expect(env["NO_COLOR"] == "1" && env["KEEP"] == "1")
+}
+
 @Test func antigravityMapping() throws {
     let summary = #"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-weekly","displayName":"Weekly Limit Remaining","window":"weekly","remainingFraction":0.75,"resetTime":"2026-09-13T16:59:01Z"}]},{"displayName":"Claude and GPT models","buckets":[{"bucketId":"3p-weekly","window":"weekly","remainingFraction":1,"resetTime":"2026-09-13T16:59:01Z"}]}]}}"#
     let status = #"{"userStatus":{"email":"me@example.com","planStatus":{"planInfo":{"planName":"Pro"}},"userTier":{"id":"free-tier","name":"Antigravity Starter Quota"}}}"#

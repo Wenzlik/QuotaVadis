@@ -21,11 +21,11 @@ public actor UsageService {
     public enum ClaudeSource: String, Sendable, CaseIterable { case automatic, claudeCode, web }
 
     /// Claude Code logins first; the claude.ai web session covers people without Claude Code (and, in automatic
-    /// mode, organizations the Claude Code logins do not cover).
+    /// mode, organizations the Claude Code logins do not cover). `rotatesOwnLogin`: see `ClaudeUsageFetcher.init`.
     public static func defaultFetchers(extraClaudeServices: [String] = [], claudeSource: ClaudeSource = .automatic,
-                                       coveredOrganizations: Set<String> = []) -> [any UsageFetcher] {
+                                       rotatesOwnLogin: Bool = true) -> [any UsageFetcher] {
         var claude: [any UsageFetcher] = []
-        let oauth = ClaudeUsageFetcher()
+        let oauth = ClaudeUsageFetcher(rotatesOwnLogin: rotatesOwnLogin)
         switch claudeSource {
         case .claudeCode:
             claude = [oauth] + extraClaudeServices.map { ClaudeUsageFetcher(keychainService: $0) }
@@ -34,7 +34,7 @@ public actor UsageService {
         case .automatic:
             if oauth.isAvailable() {
                 claude = [oauth] + extraClaudeServices.map { ClaudeUsageFetcher(keychainService: $0) }
-                if ClaudeWebSession.isAvailable() { claude.append(ClaudeWebUsageFetcher(excludedOrganizationNames: coveredOrganizations)) }
+                if ClaudeWebSession.isAvailable() { claude.append(ClaudeWebUsageFetcher()) }
             } else {
                 claude = [ClaudeWebUsageFetcher()]
             }
@@ -43,9 +43,10 @@ public actor UsageService {
     }
 
     private var fetchers: [any UsageFetcher]
-    private var pending: [String: Task<[UsageSnapshot]?, Error>] = [:]
+    private var pending: [String: Task<[InstanceResult]?, Error>] = [:]
     private var last: [String: UsageSnapshot] = [:]
-    private var lastByFetcher: [String: [UsageSnapshot]] = [:]
+    /// The last fetch of each fetcher that brought anything new, failed instances included, so a replay keeps their rows.
+    private var lastByFetcher: [String: [(id: String, state: ProviderState)]] = [:]
     private var lastSuccessAt: [String: Date] = [:]
     /// Bumped when a provider's login changes; work started under an older value belongs to the old account.
     private var epochs: [ProviderID: Int] = [:]
@@ -80,11 +81,11 @@ public actor UsageService {
                 // record or date it (`UsageHistory.recordMeasurement`, sync status) see nothing new.
                 if let floor = MeasurementPolicy.minimumInterval[fetcher.provider], let at = lastSuccessAt[id],
                    let cached = lastByFetcher[id], !cached.isEmpty, Date.now.timeIntervalSince(at) < floor {
-                    group.addTask { (id, provider, epoch, cached.map { ($0.instanceID, .fresh($0)) }) }
+                    group.addTask { (id, provider, epoch, cached.map { ($0.id, $0.state) }) }
                     continue
                 }
                 // Reuse a still-blocked system call rather than accumulate Keychain readers on each retry.
-                let work: Task<[UsageSnapshot]?, Error>
+                let work: Task<[InstanceResult]?, Error>
                 if let existing = pending[id] { work = existing }
                 else {
                     // Task.detached starts a task with no parent, so it does not inherit this call's
@@ -96,7 +97,7 @@ public actor UsageService {
                         try await ProviderInteractionContext.$userInitiated.withValue(userInitiated) {
                             guard fetcher.isAvailable() else { return nil }
                             try Task.checkCancellation()
-                            return try await fetcher.fetchAll()
+                            return try await fetcher.fetchEach()
                         }
                     }
                     pending[id] = work
@@ -106,7 +107,7 @@ public actor UsageService {
                         if epochs[provider, default: 0] == epoch { pending[id] = nil }
                     }
                 }
-                let previous = lastByFetcher[id] ?? []
+                let previous = (lastByFetcher[id] ?? []).map { $0.id }   // no key paths into tuples
                 let lastSnapshots = last
                 group.addTask {
                     (id, provider, epoch, await Self.wait(for: work, id: id, previous: previous, last: lastSnapshots, timeout: timeout))
@@ -135,7 +136,7 @@ public actor UsageService {
                     continue
                 }
                 if !freshOnes.isEmpty {
-                    lastByFetcher[fetcherID] = freshOnes
+                    lastByFetcher[fetcherID] = states.map { (id: $0.0, state: $0.1) }
                     if lastSuccessAt[fetcherID] == nil || freshOnes.contains(where: { $0.fetchedAt > (lastSuccessAt[fetcherID] ?? .distantPast) }) {
                         lastSuccessAt[fetcherID] = freshOnes.map(\.fetchedAt).max()
                     }
@@ -146,24 +147,35 @@ public actor UsageService {
             result = result.filter { entry in resultEpochs[entry.key].map { epochs[$0.provider, default: 0] == $0.epoch } ?? true }
             // Automatic mode: an organization already served by a Claude Code login is not shown twice via the web.
             let covered = Set(result.filter { $0.key == "claude" || $0.key.hasPrefix("claude:") }.compactMap { $0.value.snapshot?.organization })
+            // Its snapshot stays in `last`: should the next web fetch fail, the failed row is still known to be covered
+            // and does not come back as a nameless one.
             for (key, state) in result where key.hasPrefix("claude-web:") {
-                if let org = state.snapshot?.organization, covered.contains(org) { result[key] = nil; last[key] = nil }
+                if let org = state.snapshot?.organization, covered.contains(org) { result[key] = nil }
             }
             return result
         }
     }
 
-    private static func wait(for work: Task<[UsageSnapshot]?, Error>, id: String, previous: [UsageSnapshot],
+    /// `previous`: instance ids of the fetcher's last good fetch, all marked failed when the whole fetch fails.
+    private static func wait(for work: Task<[InstanceResult]?, Error>, id: String, previous: [String],
                              last lastSnapshots: [String: UsageSnapshot], timeout: Double) async -> [(String, ProviderState)] {
         // A timed-out waiter stops waiting; the shared fetch keeps running so the next refresh can
         // pick up its result (a Keychain prompt answered late must not be thrown away).
         func failed(_ error: ProviderError) -> [(String, ProviderState)] {
-            let ids = previous.isEmpty ? [id] : previous.map(\.instanceID)
+            let ids = previous.isEmpty ? [id] : previous
             return ids.map { ($0, .failed(error, last: lastSnapshots[$0])) }
         }
         do {
-            guard let snapshots = try await withTimeout(seconds: timeout, { try await work.value }) else { return [(id, .unavailable)] }
-            return snapshots.map { ($0.instanceID, .fresh($0)) }
+            guard let results = try await withTimeout(seconds: timeout, { try await work.value }) else { return [(id, .unavailable)] }
+            return results.compactMap { instance -> (String, ProviderState)? in
+                switch instance.result {
+                case .success(let snapshot): return (instance.instanceID, .fresh(snapshot))
+                case .failure(let error):
+                    // Never read successfully: left out, or an organization without access would show an error for good.
+                    guard let last = lastSnapshots[instance.instanceID] else { return nil }
+                    return (instance.instanceID, .failed(error, last: last))
+                }
+            }
         } catch is TimeoutError {
             return failed(.network("Timed out after \(Int(timeout)) s"))
         } catch let error as ProviderError {

@@ -54,6 +54,9 @@ public enum ClaudeOwnLogin {
         case rejected
         case exchange(String)
         case keychainSaveFailed
+        case keychainDeleteFailed
+        /// A newer sign-in or sign-out was applied first.
+        case superseded
 
         public var errorDescription: String? {
             switch self {
@@ -62,6 +65,8 @@ public enum ClaudeOwnLogin {
             case .rejected: "Claude did not accept that code. Codes work once and expire quickly — choose Start over."
             case .exchange(let why): "Could not reach Claude: \(why)"
             case .keychainSaveFailed: "Signed in, but the login could not be saved to the Keychain. Unlock the Mac's Keychain and try again."
+            case .keychainDeleteFailed: "Still signed in: the login could not be removed from the Keychain. Unlock the Mac's Keychain and try again."
+            case .superseded: "A newer sign-in or sign-out replaced this one."
             }
         }
     }
@@ -109,22 +114,31 @@ public enum ClaudeOwnLogin {
                                  expiresAt: Date(timeIntervalSinceNow: token.expiresIn), subscriptionType: nil)
     }
 
+    @MainActor private static var intents = 0
+
+    /// A number for the sign-in or sign-out the user just asked for. Take it at the click, before anything suspends: the
+    /// highest one wins in `ClaudeTokenManager`, in whatever order the calls get there.
+    @MainActor public static func nextIntent() -> Int {
+        intents += 1
+        return intents
+    }
+
     /// Replaces the stored login with a fresh one. The user just signed in, so the write may show the
     /// Keychain's own UI (a locked login keychain); a write that still fails is reported, never swallowed —
     /// "connected" is only true once the login is really on disk.
-    static func store(_ creds: ClaudeCredentials) throws(LoginError) {
-        #if os(macOS)
-        let saved = ProviderInteractionContext.allowingInteraction { ClaudeTokenStore.save(creds, account: account, replacing: true) }
-        guard saved else { throw .keychainSaveFailed }
-        #else
-        throw .keychainSaveFailed
-        #endif
+    static func store(_ creds: ClaudeCredentials, intent: Int) async throws {
+        try await ClaudeTokenManager.shared.signIn(creds, intent: intent)
     }
 
-    /// Exchange and store in one go, for callers without a UI attempt to guard (none in the app itself).
-    public static func complete(paste: String, attempt: Attempt) async throws {
-        try store(try await exchange(paste: paste, attempt: attempt))
+    /// Removes the login. Throws when the Keychain refuses: the login then stays, rather than coming back on the next
+    /// launch after the app said it was gone.
+    public static func signOut(intent: Int) async throws {
+        try await ClaudeTokenManager.shared.signOut(intent: intent)
     }
+
+    /// The login was renewed but the Keychain has not accepted the new token yet (see `ClaudeTokenManager`).
+    /// Never waits, not even while a Keychain dialog is open.
+    public static var hasUnsavedToken: Bool { ClaudeTokenManager.shared.hasUnsavedToken }
 
     /// Whether a QuotaVadis login is stored, from the item's attributes alone: never reads the secret, so it
     /// cannot prompt and it stays true while the Keychain is locked or the ACL needs a fresh grant.
@@ -135,22 +149,6 @@ public enum ClaudeOwnLogin {
         #else
         return false
         #endif
-    }
-
-    public static func signOut() { ClaudeTokenStore.delete(account: account) }
-
-    /// The credentials to use when this login exists, refreshing them first if they are about to expire.
-    /// nil means no own login is set up, and the caller falls back to Claude Code's item.
-    /// A login that exists but cannot be read right now is an error, not a reason to go borrow Claude Code's.
-    static func credentials() async throws -> ClaudeCredentials? {
-        guard let stored = ClaudeTokenStore.load(account: account) else {
-            guard isSignedIn else { return nil }
-            throw ProviderError.keychainDenied
-        }
-        guard let expiry = stored.expiresAt, expiry > .now.addingTimeInterval(60) else {
-            return try await ClaudeTokenRefresher.refresh(service: account, using: stored)
-        }
-        return stored
     }
 
     private static func randomURLSafeString() -> String {

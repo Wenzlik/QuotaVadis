@@ -50,7 +50,7 @@ public enum SharedStore {
     }
 
     /// The last payload a widget decoded, kept by the extension beside the file: shown, with its measurement dates,
-    /// while the file is missing or unreadable (§3.5 "no blank tile"). `clear()` removes it with the file.
+    /// while the file is missing or unreadable (§3.5 "no blank tile"). `enqueueClear()` removes it with the file.
     static var lastKnownURL: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?.appendingPathComponent("payload.last-known.json")
     }
@@ -130,55 +130,60 @@ public enum SharedStore {
     }
 
     /// Writing into the App Group container is an ordinary file write, but it goes through containermanagerd
-    /// and can block in `open`/`rename` when that path is wedged — reproduced on macOS 26. `updateWidgets()`
-    /// runs on the main actor, so a blocking write freezes the app *and* leaves the widgets with nothing.
-    /// Do the file I/O off the main thread and record a timeout instead of hanging forever.
+    /// and can block in `open`/`rename` when that path is wedged — reproduced on macOS 26. After this long a hand-off is
+    /// reported as failed; the write itself keeps its place in the queue.
     public static let writeTimeout: TimeInterval = 5
 
-    public static func write(_ payload: DevicePayload) {
-        guard let url else {
-            lastError = "No App Group container for \(appGroup) (missing entitlement or profile)"
-            return
+    /// Every write and removal of the widget file goes through here (`SharedStoreWriter`), off the caller's thread.
+    static let writer = SharedStoreWriter(timeout: writeTimeout, io: { await perform($0) }, record: { record($0, failure: $1) })
+
+    /// Hands a payload to the widgets. Returns at once; the task ends when the file is written, a newer hand-off took
+    /// over, or `writeTimeout` passed. `lastError` and `lastWriteAt` are set by then.
+    public static func enqueue(_ payload: DevicePayload) -> Task<HandoffResult, Never> { writer.enqueue(.write(payload)) }
+
+    /// Removes the payload, in the same queue: a write asked for earlier cannot bring it back.
+    public static func enqueueClear() -> Task<HandoffResult, Never> { writer.enqueue(.clear) }
+
+    /// For tests: a real path through the shared writer.
+    @discardableResult
+    static func write(_ data: Data, to url: URL) async -> HandoffResult { await writer.enqueue(.writeData(data, url)).value }
+
+    /// On a dispatch thread: a wedged container then blocks neither the writer nor one of the few cooperative threads.
+    private static func perform(_ operation: SharedStoreWriter.Operation) async -> String? {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async { continuation.resume(returning: failure(of: operation)) }
         }
-        let data: Data
-        do { data = try payload.encoded() }
-        catch { lastError = "Could not encode the widget payload: \(error.localizedDescription)"; return }
-        write(data, to: url)
     }
 
-    /// Split out so tests can drive the timeout/error handling against a real path.
-    static func write(_ data: Data, to url: URL) {
-        let done = DispatchSemaphore(value: 0)
-        let outcome = WriteOutcome()
-        DispatchQueue.global(qos: .utility).async {
+    /// Does the work, the container lookup and the encoding included; nil = success.
+    private static func failure(of operation: SharedStoreWriter.Operation) -> String? {
+        let noContainer = "No App Group container for \(appGroup) (missing entitlement or profile)"
+        switch operation {
+        case .write(let payload):
+            guard let url else { return noContainer }
+            let data: Data
+            do { data = try payload.encoded() }
+            catch { return "Could not encode the widget payload: \(error.localizedDescription)" }
+            return failure(of: .writeData(data, url))
+        case .writeData(let data, let url):
             do { try data.write(to: url, options: .atomic) }
-            catch { outcome.finish("\(url.path): \(error.localizedDescription)") }
-            done.signal()
+            catch { return "\(url.path): \(error.localizedDescription)" }
+            return nil
+        case .clear:
+            guard let url, let lastKnownURL else { return noContainer }
+            do {
+                try clear(at: url)
+                try clear(at: lastKnownURL)
+            } catch { return error.localizedDescription }
+            return nil
         }
-        if done.wait(timeout: .now() + writeTimeout) == .timedOut {
-            lastError = "Writing \(url.lastPathComponent) into the App Group container timed out after \(Int(writeTimeout))s."
-            return
-        }
-        if let failure = outcome.value { lastError = failure }
-        else { lastError = nil; lastWriteAt = .now }
     }
 
-    /// Result box for the background write; the semaphore above orders the accesses, the lock keeps it Sendable.
-    private final class WriteOutcome: @unchecked Sendable {
-        private let lock = NSLock()
-        private var stored: String?
-        func finish(_ value: String?) { lock.lock(); stored = value; lock.unlock() }
-        var value: String? { lock.lock(); defer { lock.unlock() }; return stored }
-    }
-
-    public static func clear() {
-        guard let url else { lastError = "No App Group container for \(appGroup)"; return }
-        do {
-            try clear(at: url)
-            if let lastKnownURL { try clear(at: lastKnownURL) }
-            lastError = nil; lastWriteAt = nil
-        }
-        catch { lastError = error.localizedDescription }
+    /// Called by the writer alone, in the order the operations ended.
+    private static func record(_ operation: SharedStoreWriter.Operation, failure: String?) {
+        lastError = failure
+        guard failure == nil else { return }
+        if case .clear = operation { lastWriteAt = nil } else { lastWriteAt = .now }
     }
 
     static func clear(at url: URL) throws {

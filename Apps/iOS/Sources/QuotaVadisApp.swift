@@ -74,6 +74,12 @@ enum BackgroundRefresh {
         return true
     }
 
+    /// Without this iOS drops an alert that arrives while the app is open, though the engine has marked it delivered.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == DeviceStore.snoozeAction,
               let key = response.notification.request.content.userInfo["key"] as? String else { return }

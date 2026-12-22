@@ -97,9 +97,9 @@ final class AppModel {
     }
     /// macOS refused or has not yet asked for notification permission; Settings offers System Settings.
     var notificationsDenied = false
-    var launchAtLogin: Bool {
-        didSet { applyLaunchAtLogin() }
-    }
+    /// What the switch shows. No observer: only `setLaunchAtLogin` talks to the system, so correcting this after a
+    /// failed call can never trigger another one.
+    private(set) var launchAtLogin: Bool
     var menuBarSource: MenuBarSource {
         didSet { defaults.set(menuBarSource.storageKey, forKey: MenuBarPreferences.sourceKey) }
     }
@@ -219,8 +219,13 @@ final class AppModel {
         didSet { defaults.set(claudeSource.rawValue, forKey: "claudeSource"); rebuildFetchers() }
     }
     /// Pasted claude.ai session key (kept in our own Keychain item), for people without the desktop app or Chrome.
-    var manualClaudeSessionKey: String {
-        didSet { ClaudeWebSession.saveManualKey(manualClaudeSessionKey); rebuildFetchers() }
+    /// The saved key; Settings edits its own draft and hands it over once (`saveClaudeSessionKey`).
+    private(set) var manualClaudeSessionKey: String
+    /// Save in Settings: validates, stores, then reads Claude with the new session. A refused or failed save changes
+    /// nothing.
+    func saveClaudeSessionKey(_ draft: String) throws {
+        manualClaudeSessionKey = try ClaudeWebSession.saveManualKey(draft) ?? ""
+        rebuildFetchers()
     }
     var claudeCodeAvailable: Bool { ClaudeCredentials.isAvailable() }
     var claudeWebAvailable: Bool { ClaudeWebSession.isAvailable() }
@@ -252,38 +257,58 @@ final class AppModel {
 
     /// The new login is in the Keychain. Pick it up: an explicit web-only choice moves to automatic (own login
     /// first), and the fetchers are rebuilt so the new account replaces whatever was shown before.
+    /// Checked against the Keychain: a Cancel or sign-out during the write ends here too.
     private func claudeDidConnect() {
-        claudeOwnLoginActive = true
+        claudeOwnLoginActive = ClaudeOwnLogin.isSignedIn
+        claudeLoginProblem = nil
+        claudeTokenUnsaved = false
         ClaudeCredentials.invalidate()
-        if claudeSource == .web { claudeSource = .automatic } else { rebuildFetchers() }
+        if claudeOwnLoginActive, claudeSource == .web { claudeSource = .automatic }
+        else { rebuildFetchers(userRefresh: claudeOwnLoginActive) }
     }
 
     /// Stops using the QuotaVadis login without reaching for another app's: no user-initiated refresh follows,
     /// so nothing here can surface Claude Code's Keychain prompt. Connect again from the same card.
     func signOutClaudeOwnLogin() {
         claudeSignIn.cancel()
-        ClaudeOwnLogin.signOut()
+        let intent = ClaudeOwnLogin.nextIntent()   // the order is fixed here, at the click
         claudeOwnLoginActive = false
-        ClaudeCredentials.invalidate()
-        rebuildFetchers(userRefresh: false)
+        dropClaudeStates()
+        Task {
+            do {
+                try await ClaudeOwnLogin.signOut(intent: intent)
+                claudeLoginProblem = nil
+                claudeTokenUnsaved = false
+            } catch {
+                claudeLoginProblem = error.localizedDescription
+            }
+            // What the Keychain says, not what was asked for: a refused delete leaves the login connected.
+            claudeOwnLoginActive = ClaudeOwnLogin.isSignedIn
+            ClaudeCredentials.invalidate()
+            rebuildFetchers(userRefresh: false)   // drops again what a timer refresh brought in between
+        }
     }
 
-    /// Organizations already shown through Claude Code logins; the web path skips them in automatic mode.
-    private var coveredOrganizations: Set<String> {
-        Set(states.filter { $0.key == "claude" || $0.key.hasPrefix("claude:") }.compactMap { $0.value.snapshot?.organization })
-    }
+    /// Why the last sign-out did not go through.
+    private(set) var claudeLoginProblem: String?
+    /// The login was renewed but only this process has the new token; the next read tries the Keychain again.
+    private(set) var claudeTokenUnsaved = false
 
     /// Every caller changes which Claude account(s) are read, so the service drops what it holds for Claude.
     private func rebuildFetchers(userRefresh: Bool = true) {
-        let fetchers = UsageService.defaultFetchers(extraClaudeServices: extraClaudeServices, claudeSource: claudeSource,
-                                                    coveredOrganizations: coveredOrganizations)
-        loginGenerations.invalidate([.claude])
-        states = states.filter { key, _ in !key.hasPrefix("claude") }
-        pendingWebStates.removeAll()
+        let fetchers = UsageService.defaultFetchers(extraClaudeServices: extraClaudeServices, claudeSource: claudeSource)
+        dropClaudeStates()
         Task {
             await service.setFetchers(fetchers, invalidating: [.claude])
             if userRefresh, !applyingOnboarding { await ProviderInteractionContext.$userInitiated.withValue(true) { await refresh() } }
         }
+    }
+
+    /// Everything shown for Claude belongs to a login that was just changed.
+    private func dropClaudeStates() {
+        loginGenerations.invalidate([.claude])
+        states = states.filter { key, _ in !key.hasPrefix("claude") }
+        pendingWebStates.removeAll()
     }
 
     /// Extra Claude logins (Keychain services of other organizations' Claude Code profiles).
@@ -307,8 +332,6 @@ final class AppModel {
     private var refreshAgain = false
     private var publishTask: Task<Void, Never>?
     private var lastCostRefresh: Date?
-    /// Cost scanning reads hundreds of MB of logs on a cold start and pages Cursor's dashboard; 15 min is plenty.
-    private let costInterval: TimeInterval = 15 * 60
     private var timer: Timer?
     private var alerts: QuotaAlertEngine
     private let notifications = NotificationCoordinator()
@@ -723,6 +746,7 @@ final class AppModel {
         guard hasOnboarded, !isScreenLocked else { return }
         guard !isRefreshing else { refreshAgain = true; return }
         isRefreshing = true
+        let started = Date.now
         defer {
             isRefreshing = false
             // A plain `Task { }` here would inherit whatever ProviderInteractionContext this refresh() call
@@ -765,6 +789,7 @@ final class AppModel {
         measurementIntervals = measurementIntervals.filter { states[$0.key] != nil }
         // History takes each measurement once, at its own time; the assessment (when on) uses the deadlines just frozen.
         measurements.accept(result.values) { assessmentInputs() }
+        armConfirmation(refreshStarted: started)
         concretizeCapPins()
         updateWidgets()
         lastRefresh = .now
@@ -772,9 +797,8 @@ final class AppModel {
         schedulePublish()
         // The fixed cadence's repeating timer was armed by its setting; the adaptive one takes the decision above.
         if isAdaptiveRefresh { scheduleRefresh(decision: (min(decision.delay, written ?? decision.delay), decision.reason)) }
-        if lastCostRefresh.map({ !Calendar.current.isDateInToday($0) || Date.now.timeIntervalSince($0) > costInterval }) ?? true {
-            Task { await refreshCosts() }
-        }
+        Task { await refreshCosts() }
+        claudeTokenUnsaved = ClaudeOwnLogin.hasUnsavedToken
     }
 
     /// Claude Code's own row is usually slower to fetch than claude.ai's cookie/session read, so streaming a
@@ -794,8 +818,9 @@ final class AppModel {
         states[id] = state
     }
 
-    func refreshCosts() async {
-        guard hasOnboarded, !isRefreshingCosts else { return }
+    /// `force`: the user pressed Refresh. Everything else, opening the panel included, waits for `CostService.isDue`.
+    func refreshCosts(force: Bool = false) async {
+        guard hasOnboarded, !isRefreshingCosts, force || CostService.isDue(last: lastCostRefresh, now: .now) else { return }
         isRefreshingCosts = true
         defer { isRefreshingCosts = false }
         let result = await costService.refresh(enabled: enabledProviders, fastModeAt2x: fastModeAt2x)
@@ -849,13 +874,17 @@ final class AppModel {
         payload.limitEvidence = EvidenceEnvelope.publishable(frame: measurements.frame, for: payload, shareEvidence: true, syncEnabled: true)
         SharedStore.mainPicks = primaryWindowIDs
         widgetLog.info("Writing widget payload: device=\(payload.deviceName) snapshots=\(payload.snapshots.count) updated=\(payload.updatedAt)")
-        SharedStore.write(payload)
-        widgetHandoffError = SharedStore.lastError
-        widgetHandoffWrittenAt = SharedStore.lastWriteAt
-        if let error = widgetHandoffError {
-            widgetLog.error("Widget handoff failed: \(error)")
+        let handoff = SharedStore.enqueue(payload)
+        Task {
+            // A newer hand-off reports and reloads for this one too.
+            guard await handoff.value != .superseded else { return }
+            widgetHandoffError = SharedStore.lastError
+            widgetHandoffWrittenAt = SharedStore.lastWriteAt
+            if let error = widgetHandoffError {
+                widgetLog.error("Widget handoff failed: \(error)")
+            }
+            WidgetCenter.shared.reloadAllTimelines()
         }
-        WidgetCenter.shared.reloadAllTimelines()
     }
 
     /// Why the last hand-off to the widgets failed, nil when it worked. Shown in Settings ▸ iCloud & Updates.
@@ -1129,12 +1158,32 @@ final class AppModel {
         }
     }
 
+    /// One extra read about 5.5 minutes after a limit first looks likely to fill, whatever the cadence, or "likely" would
+    /// never be confirmed at 15 or 30 minutes (`RiskPolicy.nextConfirmation`). Separate from the regular timer, whose delay
+    /// the measurement deadlines are based on. A due time that passed while this refresh ran is armed at once.
+    private func armConfirmation(refreshStarted started: Date) {
+        confirmationTimer?.invalidate()
+        confirmationTimer = nil
+        guard let frame = measurements.frame, let due = RiskPolicy.nextConfirmation(in: frame, now: started) else { return }
+        // A Timer, not a Task: a Task made here would inherit `userInitiated` and could raise a Keychain prompt later.
+        let timer = Timer.scheduledTimer(withTimeInterval: max(1, due.timeIntervalSinceNow), repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.refresh() }
+        }
+        timer.tolerance = 10
+        confirmationTimer = timer
+    }
+
+    @ObservationIgnored private var confirmationTimer: Timer?
+
     /// The panel was opened: remember it for the adaptive policy and refresh if the numbers are older than 30 s.
     func panelOpened() {
         guard hasOnboarded else { return }
         lastPanelOpen = .now
         if isAdaptiveRefresh { scheduleRefresh() }
-        if lastRefresh.map({ Date.now.timeIntervalSince($0) > 30 }) ?? true { refreshNow() }
+        if lastRefresh.map({ Date.now.timeIntervalSince($0) > 30 }) ?? true {
+            // User-initiated like the Refresh button, but the cost scan keeps its own 15 minutes.
+            Task { await ProviderInteractionContext.$userInitiated.withValue(true) { await refresh() } }
+        }
         else if syncEnabled, !isSyncing, lastSyncRead.map({ Date.now.timeIntervalSince($0) > 30 }) ?? true {
             requestSync()
         }
@@ -1143,15 +1192,13 @@ final class AppModel {
     /// The user explicitly asked for fresh numbers (the panel's Refresh button) — unlike a timer tick, this
     /// is free to touch the Keychain for real and show the OS prompt if it's genuinely needed.
     func refreshNow() {
-        Task { await ProviderInteractionContext.$userInitiated.withValue(true) { await refresh(); await refreshCosts() } }
+        Task { await ProviderInteractionContext.$userInitiated.withValue(true) { await refresh(); await refreshCosts(force: true) } }
     }
 
-    private func applyLaunchAtLogin() {
-        do {
-            if launchAtLogin { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-        } catch {
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-        }
+    func setLaunchAtLogin(_ wanted: Bool) {
+        let app = SMAppService.mainApp
+        launchAtLogin = LoginItem.apply(wanted, current: launchAtLogin, register: { try app.register() },
+                                        unregister: { try app.unregister() }, isEnabled: { app.status == .enabled })
     }
 
     /// Sends one sample of each alert kind so the user can see and hear what they look like.

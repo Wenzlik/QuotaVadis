@@ -9,7 +9,18 @@ public struct ClaudeUsageFetcher: UsageFetcher {
     /// Keychain service of the login to read; nil = Claude Code's default item.
     public let keychainService: String?
 
-    public init(keychainService: String? = nil) { self.keychainService = keychainService }
+    private let tokens: ClaudeTokenManager
+    private let get: @Sendable (URL, [String: String]) async throws -> Data
+
+    /// `rotatesOwnLogin`: false for a second process beside the app (the command line tool), see `ClaudeTokenManager.readOnly`.
+    public init(keychainService: String? = nil, rotatesOwnLogin: Bool = true) {
+        self.init(keychainService: keychainService, tokens: rotatesOwnLogin ? .shared : .readOnly,
+                  get: { try await HTTP.get($0, headers: $1) })
+    }
+
+    init(keychainService: String?, tokens: ClaudeTokenManager, get: @escaping @Sendable (URL, [String: String]) async throws -> Data) {
+        self.keychainService = keychainService; self.tokens = tokens; self.get = get
+    }
 
     public var instanceID: String {
         guard let keychainService else { return provider.rawValue }
@@ -18,36 +29,17 @@ public struct ClaudeUsageFetcher: UsageFetcher {
 
     public func isAvailable() -> Bool { keychainService == nil ? (ClaudeOwnLogin.isSignedIn || ClaudeCredentials.isAvailable()) : true }
 
-    /// Extra profiles: use our refreshed copy and refresh when expired. Primary: Claude Code's item as-is.
-    private func credentials(force: Bool = false) async throws -> ClaudeCredentials {
-        guard let keychainService else {
-            // QuotaVadis's own sign-in wins when there is one: it is the only Claude path that never reads an
-            // item another app owns, so it is the only one that can never raise the Keychain dialog.
-            if let own = try await ClaudeOwnLogin.credentials() { return own }
-            return try ClaudeCredentials.load(force: force)
-        }
-        let creds = try ClaudeTokenRefresher.current(service: keychainService)
-        if let expiry = creds.expiresAt, expiry < .now.addingTimeInterval(60) {
-            return try await ClaudeTokenRefresher.refresh(service: keychainService, using: creds)
-        }
-        return creds
-    }
-
+    /// A 401 is the only proof that a token died before its stated expiry: one renewal from the same login, one retry.
     public func fetch() async throws -> UsageSnapshot {
-        do { return try await fetch(force: false) }
-        catch ProviderError.unauthorized where keychainService == nil && !ClaudeOwnLogin.isSignedIn {
-            // A 401 is the only proof our cached copy has gone stale before its stated expiry — Claude Code
-            // logged out or rotated the login underneath us. Drop it and go back to the source once.
-            ClaudeCredentials.invalidate()
-            return try await fetch(force: true)
-        }
+        let access = try await tokens.credentials(service: keychainService)
+        do { return try await fetch(using: access.creds) }
+        catch ProviderError.unauthorized { return try await fetch(using: try await tokens.renew(access).creds) }
     }
 
-    private func fetch(force: Bool) async throws -> UsageSnapshot {
-        let creds = try await credentials(force: force)
+    private func fetch(using creds: ClaudeCredentials) async throws -> UsageSnapshot {
         // Usage is required; profile (seat, email) is best-effort.
         async let usageData = fetchRaw(creds)
-        async let profileData = try? HTTP.get(URL(string: "https://api.anthropic.com/api/oauth/profile")!, headers: Self.headers(creds))
+        async let profileData = try? get(URL(string: "https://api.anthropic.com/api/oauth/profile")!, Self.headers(creds))
         let response = try HTTP.decode(ClaudeUsageResponse.self, from: try await usageData)
         let profile = await profileData.flatMap { try? JSONDecoder().decode(ClaudeProfileResponse.self, from: $0) }
         var snapshot = Self.snapshot(from: response, plan: creds.subscriptionType, profile: profile)
@@ -55,7 +47,7 @@ public struct ClaudeUsageFetcher: UsageFetcher {
         return try snapshot.validated()
     }
 
-    public func fetchRaw() async throws -> Data { try await fetchRaw(try await credentials()) }
+    public func fetchRaw() async throws -> Data { try await fetchRaw(try await tokens.credentials(service: keychainService).creds) }
 
     private static func headers(_ creds: ClaudeCredentials) -> [String: String] {
         ["Authorization": "Bearer \(creds.accessToken)", "anthropic-beta": "oauth-2025-04-20", "User-Agent": "QuotaVadis"]
@@ -74,7 +66,7 @@ public struct ClaudeUsageFetcher: UsageFetcher {
         if let expiry = creds.expiresAt, expiry < .now { throw ProviderError.tokenExpired }
         // `cedar_ember=1` asks for the usage-limit reset grants block on top of the plain payload (what Claude Code's
         // reset offer reads); without it the key is omitted. Claude Code also sends `skip_spend=1`, we keep spend.
-        return try await HTTP.get(URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1")!, headers: Self.usageHeaders(creds))
+        return try await get(URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1")!, Self.usageHeaders(creds))
     }
 
     static func snapshot(from r: ClaudeUsageResponse, plan: String?, profile: ClaudeProfileResponse? = nil) -> UsageSnapshot {

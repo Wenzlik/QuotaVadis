@@ -84,18 +84,160 @@ private func tempFile(_ lines: [String]) throws -> URL {
     let inWindow = try tempFile(["a"]), aged = try tempFile(["b"])
     let cacheURL = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
     var scans = 0
-    let scan: (URL) -> [String] = { scans += 1; return [$0.lastPathComponent] }
+    func entries(_ urls: [URL]) -> [[String]] {
+        LogScanCache<[String]>.entries(for: urls, cachedAt: cacheURL, initial: []) { lines, line in
+            scans += 1   // one line per file
+            lines.append(String(line))
+        }
+    }
 
-    _ = LogScanCache<[String]>.entries(for: [inWindow, aged], cachedAt: cacheURL, scan: scan)
+    _ = entries([inWindow, aged])
     #expect(scans == 2)
     // `aged` still exists on disk but has left the window: its entry must go.
-    let entries = LogScanCache<[String]>.entries(for: [inWindow], cachedAt: cacheURL, scan: scan)
-    #expect(entries == [[inWindow.lastPathComponent]] && scans == 2)
+    let kept = entries([inWindow])
+    #expect(kept == [["a"]] && scans == 2)
     #expect(Set(LogScanCache<[String]>.load(cacheURL).files.keys) == [inWindow.path])
 
     // Nothing changed: the cache file is not rewritten.
     let old = Date(timeIntervalSince1970: 1_000_000)
     try fm.setAttributes([.modificationDate: old], ofItemAtPath: cacheURL.path)
-    _ = LogScanCache<[String]>.entries(for: [inWindow], cachedAt: cacheURL, scan: scan)
+    _ = entries([inWindow])
     #expect(try fm.attributesOfItem(atPath: cacheURL.path)[.modificationDate] as? Date == old)
+}
+
+/// One growing log and its cache. `read` holds the lines the parser was given by the last scan.
+private final class GrowingLog {
+    let url: URL
+    let cacheURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+    private(set) var read: [String] = []
+
+    init(_ text: String) throws {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jsonl")
+        try Data(text.utf8).write(to: url)
+    }
+
+    func append(_ text: String) throws {
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        _ = try handle.seekToEnd()
+        try handle.write(contentsOf: Data(text.utf8))
+    }
+
+    /// Same file (inode), new contents.
+    func rewriteInPlace(_ text: String) throws {
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: Data(text.utf8))
+    }
+
+    func scan() -> [String] {
+        var seen: [String] = []
+        let result = LogScanCache<[String]>.entries(for: [url], cachedAt: cacheURL, initial: []) { lines, line in
+            seen.append(String(line))
+            lines.append(String(line))
+        }
+        read = seen
+        return result.first ?? []
+    }
+}
+
+@Test func appendReadsOnlyNewLines() throws {
+    let log = try GrowingLog("one\ntwo\n")
+    #expect(log.scan() == ["one", "two"])
+    try log.append("three\n")
+    #expect(log.scan() == ["one", "two", "three"])
+    #expect(log.read == ["three"])
+    #expect(log.scan() == ["one", "two", "three"])
+    #expect(log.read.isEmpty)
+}
+
+@Test func partialLastLineIsReadAgainWhenComplete() throws {
+    let log = try GrowingLog("one\ntw")
+    #expect(log.scan() == ["one", "tw"])
+    try log.append("o\nthree\n")
+    #expect(log.scan() == ["one", "two", "three"])   // "tw" is not left behind
+    #expect(log.read == ["two", "three"])
+}
+
+@Test func truncatedReplacedAndRewrittenFilesRescan() throws {
+    let log = try GrowingLog("one\ntwo\n")
+    _ = log.scan()
+    try log.rewriteInPlace("x\n")
+    #expect(log.scan() == ["x"])
+    try log.rewriteInPlace("longer\nthan before\n")
+    #expect(log.scan() == ["longer", "than before"])
+    try Data("longer\nthan before\nreplaced\n".utf8).write(to: log.url, options: .atomic)
+    #expect(log.scan() == ["longer", "than before", "replaced"])
+    #expect(log.read.count == 3)   // another file under the same name is read whole
+}
+
+@Test func unreadableFileKeepsWhatWasKnown() throws {
+    let log = try GrowingLog("one\n")
+    _ = log.scan()
+    try log.append("two\n")
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: log.url.path)
+    #expect(log.scan() == ["one"])
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: log.url.path)
+    #expect(log.scan() == ["one", "two"])
+}
+
+@Test func linesAcrossChunkBoundaries() throws {
+    let log = try GrowingLog("a\n\nlonger than one chunk\nb\ntail")
+    let handle = try FileHandle(forReadingFrom: log.url)
+    defer { try? handle.close() }
+    for chunkSize in [1, 2, 7, 1_000] {
+        var lines: [String] = []
+        let rest = LogFiles.forEachLine(in: handle, from: 0, chunkSize: chunkSize) { lines.append(String($0)) }
+        #expect(lines == ["a", "longer than one chunk", "b"])
+        #expect(rest.end == 27)
+        #expect(rest.tail == Data("tail".utf8))
+    }
+}
+
+/// The last update of a streamed message arrives after a scan: it replaces the row, as within one scan.
+@Test func claudeDedupeSpansTwoScans() throws {
+    func line(_ id: String, output: Int) -> String {
+        #"{"type":"assistant","timestamp":"2026-09-05T10:00:00.000Z","requestId":"r","message":{"id":"\#(id)","model":"claude-opus-5","usage":{"input_tokens":1,"output_tokens":\#(output)}}}"# + "\n"
+    }
+    let log = try GrowingLog(line("m1", output: 5))
+    func scan() -> [UsageRow] {
+        LogScanCache<ClaudeScan>.entries(for: [log.url], cachedAt: log.cacheURL, initial: ClaudeScan()) { $0.consume($1) }.flatMap(\.rows)
+    }
+    #expect(scan().map(\.tokens.output) == [5])
+    try log.append(line("m2", output: 7) + line("m1", output: 50))
+    #expect(scan().map(\.tokens.output) == [50, 7])
+    #expect(scan() == ClaudeCostScanner.scan(log.url))
+}
+
+/// The running total, model, project and Fast mode set before a scan still hold for what comes after it.
+@Test func codexStateSpansTwoScans() throws {
+    func count(_ input: Int) -> String {
+        #"{"timestamp":"2026-09-05T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":\#(input),"cached_input_tokens":0,"output_tokens":0}}}}"# + "\n"
+    }
+    let context = #"{"type":"turn_context","payload":{"model":"gpt-6-astra","cwd":"/w"}}"# + "\n"
+    let fast = #"{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}}"# + "\n"
+    let log = try GrowingLog(context + fast + count(1_000))
+    func scan() -> [UsageRow] {
+        LogScanCache<CodexScan>.entries(for: [log.url], cachedAt: log.cacheURL, initial: CodexScan()) { $0.consume($1) }.flatMap(\.rows)
+    }
+    #expect(scan().map(\.tokens.input) == [1_000])
+    try log.append(count(1_200))
+    let rows = scan()
+    #expect(rows.map(\.tokens.input) == [1_000, 200])   // not 1,200 again
+    #expect(rows.allSatisfy { $0.model == "gpt-6-astra" && $0.project == "/w" && $0.priceMultiplier == 2 })
+    #expect(rows == CodexCostScanner.scan(log.url))
+}
+
+@Test func costScanDueRule() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+    let noon = Date(timeIntervalSince1970: 1_788_004_800)   // 2026-08-29 12:00 UTC
+    func isDue(last: Date?, now: Date) -> Bool { CostService.isDue(last: last, now: now, calendar: calendar) }
+    #expect(isDue(last: nil, now: noon))
+    #expect(!isDue(last: noon, now: noon.addingTimeInterval(31)))   // the panel opened again
+    #expect(!isDue(last: noon, now: noon.addingTimeInterval(900)))
+    #expect(isDue(last: noon, now: noon.addingTimeInterval(901)))
+    let midnight = noon.addingTimeInterval(43_200)
+    #expect(isDue(last: midnight.addingTimeInterval(-60), now: midnight.addingTimeInterval(60)))
 }
