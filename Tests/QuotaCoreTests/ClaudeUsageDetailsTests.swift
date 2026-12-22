@@ -210,3 +210,120 @@ private func roundTrip(_ snapshot: UsageSnapshot) throws -> UsageSnapshot {
         #expect(s.promotions == nil)
     }
 }
+
+/// `seven_day_breakdown`: what the week's usage went to.
+@Suite struct ClaudeBreakdownTests {
+    static let live = #"""
+        {"seven_day":{"utilization":13,"resets_at":"2026-12-27T20:00:00+00:00"},
+         "seven_day_breakdown":{"as_of":"2026-12-22T09:07:31.737750+00:00","window_started_at":"2026-12-20T20:00:00+00:00","rows":[
+            {"key":"claude_code","display_name":"Claude Code","percent":99,"percent_of_limit":13},
+            {"key":"chat","display_name":"Chats","percent":1,"percent_of_limit":0},
+            {"key":"cowork","display_name":"Cowork","percent":0,"percent_of_limit":0},
+            {"key":"other","display_name":"Other","percent":0,"percent_of_limit":0}]}}
+        """#
+
+    static func blocks(_ s: UsageSnapshot, at iso: String = "2026-12-22T09:10:00Z") -> [DetailBlock] {
+        s.detailBlocks(now: date(iso), calendar: AssessmentFixtures.calendar, locale: locale)
+    }
+
+    @Test func liveShape() throws {
+        let s = try claude(Self.live)
+        let breakdown = try #require(s.weeklyBreakdown)
+        #expect(breakdown.rows.map(\.id) == ["claude_code", "chat", "cowork", "other"])
+        #expect(breakdown.rows.first == UsageBreakdown.Row(id: "claude_code", title: "Claude Code", percent: 99, percentOfLimit: 13))
+        #expect(breakdown.windowStartedAt == date("2026-12-20T20:00:00Z"))
+        #expect(breakdown.asOf != nil)
+        // Zero rows are noise.
+        #expect(Self.blocks(s) == [DetailBlock(title: "This week's usage", rows: [DetailBlock.Row(title: "Claude Code", value: "99% · 13% of limit"),
+                                                                                  DetailBlock.Row(title: "Chats", value: "1%")])])
+        // The next week starts without it, even before a new reading.
+        #expect(Self.blocks(s, at: "2026-12-27T20:00:00Z").isEmpty)
+    }
+
+    @Test func nothingUsedShowsNothing() throws {
+        let s = try claude(#"{"seven_day":{"utilization":0},"seven_day_breakdown":{"rows":[{"key":"chat","percent":0}]}}"#)
+        #expect(s.weeklyBreakdown?.rows.map(\.title) == ["Chat"])
+        #expect(Self.blocks(s).isEmpty)
+    }
+
+    @Test func oddShapesKeepTheRest() throws {
+        for value in ["null", #""oops""#, "{}", #"{"rows":null}"#, #"{"rows":[1,{"key":"chat"}]}"#] {
+            let s = try claude(#"{"seven_day":{"utilization":13},"seven_day_breakdown":"# + value + "}")
+            #expect(s.weeklyBreakdown == nil, "\(value)")
+            #expect(s.windows.map(\.usedPercent) == [13], "\(value)")
+        }
+        let partial = try claude(#"{"seven_day":{"utilization":13},"seven_day_breakdown":{"rows":[1,{"key":"chat","percent":4}]}}"#)
+        #expect(partial.weeklyBreakdown?.rows.map(\.id) == ["chat"])
+    }
+}
+
+/// `cedar_ember` grants in the open detail, beside the unchanged count.
+@Suite struct ClaudeResetGrantTests {
+    static func json(cooldown: String = "null", grant: String = #""usable_now":true,"unavailable_reason":null"#) -> String {
+        #"{"five_hour":{"utilization":17},"cedar_ember":{"eligible":true,"at_limit":false,"next_grant_id":"full-reset-2612","cooldown_until":"#
+            + cooldown + #","grants":[{"id":"full-reset-2612","label":"One full limit reset (December 2026)","resets_total":1,"resets_left":1,"#
+            + #""starts_at":"2026-12-01T08:00:00+00:00","ends_at":"2026-12-25T07:59:00+00:00","clears":["five_hour","seven_day"],"#
+            + grant + #","gives_back_weekly":false},{"id":"spent","label":"Spent","resets_total":1,"resets_left":0}]}}"#
+    }
+
+    static let now = date("2026-12-22T09:00:00Z")
+
+    static func rows(_ s: UsageSnapshot, at time: Date = ClaudeResetGrantTests.now) -> [DetailBlock.Row] {
+        s.detailBlocks(now: time, calendar: AssessmentFixtures.calendar, locale: locale).flatMap(\.rows)
+    }
+
+    @Test func liveShape() throws {
+        let s = try claude(Self.json())
+        #expect(s.resetCreditsAvailable == 1)
+        #expect(s.resetCreditExpiries == [date("2026-12-25T07:59:00Z")])
+        #expect(s.resetCooldownUntil == nil)
+        #expect(s.resetGrants == [ResetGrant(id: "full-reset-2612", title: "One full limit reset (December 2026)", resetsLeft: 1,
+                                             startsAt: date("2026-12-01T08:00:00Z"), expiresAt: date("2026-12-25T07:59:00Z"),
+                                             clears: ["five_hour", "seven_day"], usableNow: true)])
+        #expect(Self.rows(s) == [DetailBlock.Row(title: "One full limit reset (December 2026)", value: "Session & Weekly",
+                                                 note: "Ready to use · Expires 25 Dec")])
+        #expect(Self.rows(s, at: date("2026-12-25T07:59:00Z")).isEmpty)
+        #expect(try roundTrip(s) == s)
+    }
+
+    @Test func cooldownAndReasons() throws {
+        let cooling = try claude(Self.json(cooldown: #""2026-12-22T12:05:00+00:00""#))
+        #expect(cooling.resetCooldownUntil == date("2026-12-22T12:05:00Z"))
+        #expect(Self.rows(cooling).first?.note == "Available in 3h 5m · Expires 25 Dec")
+        let refused = try claude(Self.json(grant: #""usable_now":false,"unavailable_reason":"not_at_limit""#))
+        #expect(Self.rows(refused).first?.note == "Not usable now · not at limit · Expires 25 Dec")
+        #expect(ResetGrant(id: "g", title: "G", resetsLeft: 1).availability(now: Self.now, cooldownUntil: nil) == nil)
+    }
+
+    @Test func scopes() {
+        func scope(_ clears: [String]?) -> String? { ResetGrant(id: "g", title: "G", resetsLeft: 1, clears: clears).scopeLabel }
+        #expect(scope(["five_hour"]) == "Session")
+        #expect(scope(["seven_day", "seven_day_overage_included"]) == "Weekly")
+        #expect(scope(["lunar"]) == nil)
+        #expect(scope(nil) == nil)
+    }
+
+    /// The count line stays as it was; with grants listed below, the open card does not repeat their expiry.
+    @Test func countLineStaysClean() throws {
+        let s = try claude(Self.json())
+        func resets(expanded: Bool) -> String? {
+            PanelCard.content(s, inline: true, expanded: expanded, now: Self.now, calendar: AssessmentFixtures.calendar, locale: locale).resets
+        }
+        #expect(resets(expanded: false) == "1 limit reset available")
+        #expect(resets(expanded: true) == "1 limit reset available")
+    }
+
+    @Test func oddDescriptionsKeepTheCount() throws {
+        let s = try claude(#"{"five_hour":{"utilization":6},"cedar_ember":{"eligible":true,"cooldown_until":5,"grants":[{"id":7,"label":{},"resets_left":2,"clears":"all","usable_now":"yes"}]}}"#)
+        #expect(s.resetCreditsAvailable == 2)
+        #expect(s.resetGrants == [ResetGrant(id: "grant-0", title: "Limit reset", resetsLeft: 2)])
+        #expect(Self.rows(s) == [DetailBlock.Row(title: "Limit reset", note: "2 left")])
+    }
+
+    @Test func olderPayloadsDecode() throws {
+        let old = #"{"provider":"claude","windows":[],"credits":[],"resetCreditsAvailable":1}"#
+        let s = try JSONDecoder().decode(UsageSnapshot.self, from: Data(old.utf8))
+        #expect(s.resetCreditsAvailable == 1)
+        #expect(s.resetGrants == nil && s.resetCooldownUntil == nil && s.weeklyBreakdown == nil)
+    }
+}

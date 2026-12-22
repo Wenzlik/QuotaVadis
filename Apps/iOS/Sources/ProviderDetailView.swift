@@ -38,7 +38,7 @@ struct ProviderDetailView: View {
                         SecondaryGrid(singleColumn: typeSize >= .stacksLimitCards) { ForEach(layout.cards) { limit($0, style: .card) } }
                     }
                     if entries.isEmpty { Text("No limits reported").font(.footnote).foregroundStyle(.secondary) }
-                    // What the Mac's open detail adds: promotions and other extras.
+                    // What the Mac's open detail adds: promotions, the week's breakdown, reset grants.
                     let blocks = snapshot.detailBlocks(now: now)
                     if !blocks.isEmpty { DetailBlocks(blocks) }
                 }

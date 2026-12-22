@@ -118,12 +118,19 @@ public struct ClaudeUsageFetcher: UsageFetcher {
         // Usage-limit resets ("cedar_ember"): Claude's counterpart of Codex's rate limit reset credits.
         var resetsAvailable: Int?
         var resetExpiries: [Date] = []
+        var resetGrants: [ResetGrant] = []
         if let program = r.cedarEmber, program.eligible == true || !(program.grants ?? []).isEmpty {
             let grants = (program.grants ?? []).filter { $0.resetsLeft != nil }
             resetsAvailable = grants.reduce(0) { $0 + max(0, $1.resetsLeft ?? 0) }
             resetExpiries = grants.filter { ($0.resetsLeft ?? 0) > 0 }
                 .compactMap { ISO8601DateFormatter.parseAny($0.endsAt) }
                 .sorted()
+            resetGrants = grants.enumerated().compactMap { index, grant in
+                guard let left = grant.resetsLeft, left > 0 else { return nil }
+                return ResetGrant(id: grant.id ?? "grant-\(index)", title: grant.label ?? "Limit reset", resetsLeft: left,
+                                  startsAt: ISO8601DateFormatter.parseAny(grant.startsAt), expiresAt: ISO8601DateFormatter.parseAny(grant.endsAt),
+                                  clears: grant.clears, usableNow: grant.usableNow, unavailableReason: grant.unavailableReason)
+            }
         }
         let org = profile?.organization
         let planLabel = org?.organizationType.map(Self.planLabel) ?? plan.map(Self.planLabel)
@@ -132,6 +139,9 @@ public struct ClaudeUsageFetcher: UsageFetcher {
                                      windows: windows, credits: credits,
                                      resetCreditsAvailable: resetsAvailable, resetCreditExpiries: resetExpiries)
         snapshot.promotions = r.promotions.isEmpty ? nil : r.promotions
+        snapshot.weeklyBreakdown = r.sevenDayBreakdown?.breakdown
+        snapshot.resetGrants = resetGrants.isEmpty ? nil : resetGrants
+        snapshot.resetCooldownUntil = ISO8601DateFormatter.parseAny(r.cedarEmber?.cooldownUntil)
         return snapshot
     }
 
@@ -274,6 +284,7 @@ struct ClaudeUsageResponse: Decodable {
     let spend: Spend?
     let cedarEmber: ResetProgram?
     let meter: Meter?
+    let sevenDayBreakdown: Breakdown?
     let promotions: [UsagePromotion]
     /// `watchedKeys` that came with a value.
     let liveWatchedKeys: [String]
@@ -340,10 +351,62 @@ struct ClaudeUsageResponse: Decodable {
         struct Grant: Decodable {
             let resetsLeft: Int?
             let endsAt: String?
-            enum CodingKeys: String, CodingKey { case resetsLeft = "resets_left"; case endsAt = "ends_at" }
+            let id, label, startsAt, unavailableReason: String?
+            let clears: [String]?
+            let usableNow: Bool?
+            enum CodingKeys: String, CodingKey {
+                case id, label, clears; case resetsLeft = "resets_left"; case startsAt = "starts_at"; case endsAt = "ends_at"
+                case usableNow = "usable_now"; case unavailableReason = "unavailable_reason"
+            }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                resetsLeft = try c.decodeIfPresent(Int.self, forKey: .resetsLeft)
+                endsAt = try c.decodeIfPresent(String.self, forKey: .endsAt)
+                // Descriptions never cost the count.
+                id = try? c.decodeIfPresent(String.self, forKey: .id)
+                label = try? c.decodeIfPresent(String.self, forKey: .label)
+                startsAt = try? c.decodeIfPresent(String.self, forKey: .startsAt)
+                unavailableReason = try? c.decodeIfPresent(String.self, forKey: .unavailableReason)
+                clears = try? c.decodeIfPresent([String].self, forKey: .clears)
+                usableNow = try? c.decodeIfPresent(Bool.self, forKey: .usableNow)
+            }
         }
         let eligible: Bool?
         let grants: [Grant]?
+        let cooldownUntil: String?
+        enum CodingKeys: String, CodingKey { case eligible, grants; case cooldownUntil = "cooldown_until" }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            eligible = try c.decodeIfPresent(Bool.self, forKey: .eligible)
+            grants = try c.decodeIfPresent([Grant].self, forKey: .grants)
+            cooldownUntil = try? c.decodeIfPresent(String.self, forKey: .cooldownUntil)
+        }
+    }
+
+    /// The week's usage by product.
+    struct Breakdown: Decodable {
+        struct Row: Decodable {
+            let key: String
+            let displayName: String?
+            let percent: Double
+            let percentOfLimit: Double?
+            enum CodingKeys: String, CodingKey { case key, percent; case displayName = "display_name"; case percentOfLimit = "percent_of_limit" }
+        }
+        let asOf: String?
+        let windowStartedAt: String?
+        let rows: [Lossy<Row>]?
+        enum CodingKeys: String, CodingKey { case rows; case asOf = "as_of"; case windowStartedAt = "window_started_at" }
+
+        /// nil without a readable row.
+        var breakdown: UsageBreakdown? {
+            let readable = (rows ?? []).compactMap(\.value).map {
+                UsageBreakdown.Row(id: $0.key, title: $0.displayName ?? $0.key.replacingOccurrences(of: "_", with: " ").capitalized,
+                                   percent: $0.percent, percentOfLimit: $0.percentOfLimit)
+            }
+            guard !readable.isEmpty else { return nil }
+            return UsageBreakdown(asOf: ISO8601DateFormatter.parseAny(asOf), windowStartedAt: ISO8601DateFormatter.parseAny(windowStartedAt),
+                                  rows: readable)
+        }
     }
 
     struct Money: Decodable {
@@ -377,6 +440,7 @@ struct ClaudeUsageResponse: Decodable {
         case sevenDaySonnet = "seven_day_sonnet"
         case sevenDayOpus = "seven_day_opus"
         case limits, meter
+        case sevenDayBreakdown = "seven_day_breakdown"
         case cedarEmber = "cedar_ember"
     }
 
@@ -392,6 +456,7 @@ struct ClaudeUsageResponse: Decodable {
         spend = try? c.decodeIfPresent(Spend.self, forKey: .spend)
         cedarEmber = try? c.decodeIfPresent(ResetProgram.self, forKey: .cedarEmber)
         meter = try? c.decodeIfPresent(Meter.self, forKey: .meter)
+        sevenDayBreakdown = try? c.decodeIfPresent(Breakdown.self, forKey: .sevenDayBreakdown)
         let named = try decoder.container(keyedBy: AnyKey.self)
         promotions = Self.promotionKeys.flatMap { key -> [UsagePromotion] in
             let list = (try? named.decodeIfPresent([Lossy<Promo>].self, forKey: AnyKey(key)))?.map(\.value)

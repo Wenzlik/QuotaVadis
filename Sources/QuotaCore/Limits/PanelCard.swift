@@ -73,9 +73,9 @@ public enum PanelCard {
         public var mainLeft: Bool
         /// Spend lines, money spent first.
         public var spend: [UsageCredits]
-        /// "2 limit resets available", with their expiries while the detail is open.
+        /// "2 limit resets available", with their expiries while the detail is open and no grant lists them.
         public var resets: String?
-        /// Promotions and other extras, only while the detail is open.
+        /// Promotions, the week's breakdown and reset grants, only while the detail is open.
         public var blocks: [DetailBlock]
     }
 
@@ -96,7 +96,8 @@ public enum PanelCard {
         guard let count = snapshot.resetCreditsAvailable else { return nil }
         let text = "\(count > 0 ? "\(count)" : "No") limit \(count == 1 ? "reset" : "resets") available"
         let dates = snapshot.resetCreditExpiries
-        guard expiries, !dates.isEmpty else { return text }
+        // Grants with a detail of their own state their expiry there (`UsageSnapshot.detailBlocks`).
+        guard expiries, !dates.isEmpty, (snapshot.resetGrants ?? []).isEmpty else { return text }
         return text + " · \(dates.count == 1 ? "expires" : "expire") "
             + dates.map { $0.dayLabel(calendar: calendar, locale: locale) }.joined(separator: ", ")
     }

@@ -681,7 +681,8 @@ public struct ProviderSection: View {
 
     private var disclosureLabel: String { "\(isExpanded ? "Hide" : "Show") details for \(title)" }
 
-    /// Under the limits while the detail is open: promotions and other extras, the account, the last error, the age, the cost glance and the links.
+    /// Under the limits while the detail is open: promotions, the week's breakdown, reset grants, the
+    /// account, the last error, the age, the cost glance and the links.
     @ViewBuilder private func inlineDetail(_ inline: InlineDetail, blocks: [DetailBlock]) -> some View {
         if !blocks.isEmpty {
             Divider()

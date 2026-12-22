@@ -6,7 +6,8 @@ public enum Severity: Int, Sendable, Hashable, Comparable, Codable, CaseIterable
     case uncertain
     /// The central estimate fits, moderate or strong evidence.
     case within
-    /// 90% used (or the provider's own warning threshold), an unconfirmed or immaterial early crossing, demand of 98% or more that still fits, or a held warning.
+    /// 90% used (or the provider's own warning threshold), an unconfirmed or immaterial early crossing,
+    /// demand of 98% or more that still fits, or a held warning.
     case watch
     /// A confirmed predictive candidate: likely full well before reset.
     case likely

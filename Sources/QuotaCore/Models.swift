@@ -150,6 +150,12 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
     public var sourceAvailability: [String: SourceAvailability]?
     /// Usage the provider covers on top of the plan; nil when it reports none.
     public var promotions: [UsagePromotion]?
+    /// Claude: what the week's usage went to.
+    public var weeklyBreakdown: UsageBreakdown?
+    /// Claude: the resets behind `resetCreditsAvailable`, one entry per grant with something left.
+    public var resetGrants: [ResetGrant]?
+    /// Claude: no reset can be redeemed before this.
+    public var resetCooldownUntil: Date?
 
     public var id: String { "\(deviceName)/\(instanceID)" }
 
@@ -175,7 +181,7 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case provider, instanceID, account, organization, plan, seat, windows, credits, resetCreditsAvailable, resetCreditExpiries, fetchedAt, deviceName
-        case sourceAvailability, promotions
+        case sourceAvailability, promotions, weeklyBreakdown, resetGrants, resetCooldownUntil
     }
 
     public init(from decoder: Decoder) throws {
@@ -198,6 +204,9 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
         deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
         sourceAvailability = c.decodeAvailability(forKey: .sourceAvailability)
         promotions = c.decodeSemantic([UsagePromotion].self, forKey: .promotions)
+        weeklyBreakdown = c.decodeSemantic(UsageBreakdown.self, forKey: .weeklyBreakdown)
+        resetGrants = c.decodeSemantic([ResetGrant].self, forKey: .resetGrants)
+        resetCooldownUntil = c.decodeSemantic(Date.self, forKey: .resetCooldownUntil)
     }
 
     /// Header subtitle: organization, plan and seat in one line.
