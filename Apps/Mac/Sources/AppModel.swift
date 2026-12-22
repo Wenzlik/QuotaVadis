@@ -748,6 +748,7 @@ final class AppModel {
         guard hasOnboarded, !isScreenLocked else { return }
         guard !isRefreshing else { refreshAgain = true; return }
         isRefreshing = true
+        let started = Date.now
         defer {
             isRefreshing = false
             // A plain `Task { }` here would inherit whatever ProviderInteractionContext this refresh() call
@@ -790,6 +791,7 @@ final class AppModel {
         measurementIntervals = measurementIntervals.filter { states[$0.key] != nil }
         // History takes each measurement once, at its own time; the assessment (when on) uses the deadlines just frozen.
         measurements.accept(result.values) { assessmentInputs() }
+        armConfirmation(refreshStarted: started)
         concretizeCapPins()
         updateWidgets()
         lastRefresh = .now
@@ -1159,6 +1161,23 @@ final class AppModel {
             timer?.tolerance = min(30, TimeInterval(refreshIntervalSeconds) / 6)
         }
     }
+
+    /// One extra read about 5.5 minutes after a limit first looks likely to fill, whatever the cadence, or "likely" would
+    /// never be confirmed at 15 or 30 minutes (`RiskPolicy.nextConfirmation`). Separate from the regular timer, whose delay
+    /// the measurement deadlines are based on. A due time that passed while this refresh ran is armed at once.
+    private func armConfirmation(refreshStarted started: Date) {
+        confirmationTimer?.invalidate()
+        confirmationTimer = nil
+        guard let frame = measurements.frame, let due = RiskPolicy.nextConfirmation(in: frame, now: started) else { return }
+        // A Timer, not a Task: a Task made here would inherit `userInitiated` and could raise a Keychain prompt later.
+        let timer = Timer.scheduledTimer(withTimeInterval: max(1, due.timeIntervalSinceNow), repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.refresh() }
+        }
+        timer.tolerance = 10
+        confirmationTimer = timer
+    }
+
+    @ObservationIgnored private var confirmationTimer: Timer?
 
     /// The panel was opened: remember it for the adaptive policy and refresh if the numbers are older than 30 s.
     func panelOpened() {

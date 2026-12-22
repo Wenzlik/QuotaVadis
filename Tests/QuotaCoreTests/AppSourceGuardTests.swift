@@ -43,4 +43,13 @@ struct AppSourceGuardTests {
         let saved = try Self.member("func saveClaudeSessionKey", in: "Mac/Sources/AppModel.swift")
         #expect(saved.contains("rebuildFetchers()"))
     }
+
+    /// A sleeping `Task` would carry the user's click along and could raise a Keychain prompt minutes later.
+    @Test func confirmationReadUsesOneTimer() throws {
+        let body = try Self.member("func armConfirmation", in: "Mac/Sources/AppModel.swift")
+        #expect(body.contains("confirmationTimer?.invalidate()"))
+        #expect(body.contains("Timer.scheduledTimer") && !body.contains("Task.sleep"))
+        let refresh = try Self.member("func refresh() async", in: "Mac/Sources/AppModel.swift")
+        #expect(refresh.contains("armConfirmation(refreshStarted: started)"))
+    }
 }

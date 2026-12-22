@@ -31,6 +31,11 @@ public struct ForecastPolicy: Sendable, Hashable {
     public var lowConfidenceAge: TimeInterval = 1_800
     /// A blended or recent estimate is shown for at most this long after its measurement.
     public var recentLifetime: TimeInterval = 900
+    /// Delay from a run's first candidate to the read that can confirm it: over the 5 min a run needs and the 5 min Claude
+    /// is polled at most (`MeasurementPolicy.minimumInterval`), with room for a fetcher reading several accounts in turn.
+    public var confirmationDelay: TimeInterval = 330
+    /// The candidate must stay valid this long past that read's start (timer tolerance and the fetch itself).
+    public var confirmationMargin: TimeInterval = 60
     /// Crossings within this of the reset are "about full at reset", not early.
     public var boundaryTolerance: TimeInterval = 1
 
