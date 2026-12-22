@@ -14,8 +14,7 @@ public struct CredentialStatus: Sendable, Hashable {
             ? "~/.claude/.credentials.json" : "Keychain item \(ClaudeCredentials.keychainService)")
         guard ClaudeCredentials.isAvailable() || service != nil else { return CredentialStatus(source: source, expiresAt: nil, problem: "Claude Code is not logged in on this Mac") }
         do {
-            let creds: ClaudeCredentials
-            if let service { creds = try ClaudeTokenRefresher.current(service: service) } else { creds = try ClaudeCredentials.load() }
+            let creds = try ClaudeCredentials.load(service: service)
             return CredentialStatus(source: source, expiresAt: creds.expiresAt, problem: nil)
         } catch {
             return CredentialStatus(source: source, expiresAt: nil, problem: (error as? ProviderError)?.errorDescription ?? error.localizedDescription)

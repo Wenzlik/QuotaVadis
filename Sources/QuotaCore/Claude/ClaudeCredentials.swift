@@ -7,6 +7,7 @@ import Security
 /// Claude Code owns and rotates that item; we never write to it.
 public struct ClaudeCredentials: Sendable {
     let accessToken: String
+    /// Only our own login carries one past `load`: Claude Code's is never handed on, stored or redeemed by us.
     var refreshToken: String? = nil
     let expiresAt: Date?
     let subscriptionType: String?
@@ -105,23 +106,32 @@ public struct ClaudeCredentials: Sendable {
     /// `service` nil = Claude Code's default login; otherwise a specific Keychain item (another organization).
     static func load(service: String? = nil, force: Bool = false) throws -> ClaudeCredentials {
         // A custom CLAUDE_CONFIG_DIR keeps the token in a plain file: no Keychain, so nothing to cache around.
-        if service == nil, let data = try? Data(contentsOf: credentialsFileURL) { return try parse(data) }
-        let cacheKey = service ?? keychainService
+        if service == nil, let data = try? Data(contentsOf: credentialsFileURL) { return try parse(data).withoutRefreshToken }
+        return try borrow(service ?? keychainService, force: force, stored: { ClaudeTokenStore.load(account: $0) },
+                          save: { ClaudeTokenStore.save($0, account: $1) }, fresh: { try loadFresh(service: service) })
+    }
+
+    /// The two caches in front of `fresh`. Every way out drops the refresh token, copies stored by older versions
+    /// included: Claude Code owns it, and redeeming it would sign Claude Code out.
+    static func borrow(_ key: String, force: Bool, stored: (String) -> ClaudeCredentials?,
+                       save: (ClaudeCredentials, String) -> Void, fresh: () throws -> ClaudeCredentials) throws -> ClaudeCredentials {
         if !force {
-            if let cached = cached(cacheKey) { return cached }
-            #if os(macOS)
-            if let stored = usable(ClaudeTokenStore.load(account: cacheKey)) {
-                cache(stored, for: cacheKey)
-                return stored
+            if let cached = cached(key) { return cached }
+            if let copy = usable(stored(key))?.withoutRefreshToken {
+                cache(copy, for: key)
+                return copy
             }
-            #endif
         }
-        let creds = try loadFresh(service: service)
-        cache(creds, for: cacheKey)
-        #if os(macOS)
-        ClaudeTokenStore.save(creds, account: cacheKey)
-        #endif
+        let creds = try fresh().withoutRefreshToken
+        cache(creds, for: key)
+        save(creds, key)
         return creds
+    }
+
+    private var withoutRefreshToken: ClaudeCredentials {
+        var copy = self
+        copy.refreshToken = nil
+        return copy
     }
 
     private static func loadFresh(service: String?) throws -> ClaudeCredentials {

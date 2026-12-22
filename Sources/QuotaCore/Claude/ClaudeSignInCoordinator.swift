@@ -31,11 +31,12 @@ public final class ClaudeSignInCoordinator {
         phase == .waitingForCode && !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Called once the new login is stored, before `phase` turns `.connected` observers see it.
+    /// Called once a login write went through, before `phase` turns `.connected`. After a Cancel or sign-out during that
+    /// write it is called too, so the handler must check what is really stored.
     public var onConnected: (@MainActor () -> Void)?
 
     typealias Exchange = @Sendable (String, ClaudeOwnLogin.Attempt) async throws -> ClaudeCredentials
-    typealias Store = @MainActor (ClaudeCredentials) throws -> Void
+    typealias Store = @MainActor (ClaudeCredentials) async throws -> Void
 
     private var attempt: ClaudeOwnLogin.Attempt?
     private var generation = 0
@@ -48,7 +49,10 @@ public final class ClaudeSignInCoordinator {
     public convenience init(openURL: @escaping @MainActor (URL) -> Bool) {
         self.init(makeAttempt: ClaudeOwnLogin.begin,
                   exchange: { try await ClaudeOwnLogin.exchange(paste: $0, attempt: $1) },
-                  store: { try ClaudeOwnLogin.store($0) },
+                  store: { creds in
+                      let intent = ClaudeOwnLogin.nextIntent()   // before any suspension: the order of the user's clicks
+                      try await ClaudeOwnLogin.store(creds, intent: intent)
+                  },
                   openURL: openURL)
     }
 
@@ -101,7 +105,9 @@ public final class ClaudeSignInCoordinator {
             let creds = try await exchange(paste, attempt)
             // Cancelled or restarted while the network call ran: the user no longer wants this login.
             guard current == generation else { return }
-            try store(creds)
+            try await store(creds)
+            // Cancelled during the write: the login may be stored, so the app looks again, but nothing says "connected".
+            guard current == generation else { onConnected?(); return }
             self.attempt = nil
             code = ""
             onConnected?()

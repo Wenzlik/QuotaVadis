@@ -21,11 +21,11 @@ public actor UsageService {
     public enum ClaudeSource: String, Sendable, CaseIterable { case automatic, claudeCode, web }
 
     /// Claude Code logins first; the claude.ai web session covers people without Claude Code (and, in automatic
-    /// mode, organizations the Claude Code logins do not cover).
+    /// mode, organizations the Claude Code logins do not cover). `rotatesOwnLogin`: see `ClaudeUsageFetcher.init`.
     public static func defaultFetchers(extraClaudeServices: [String] = [], claudeSource: ClaudeSource = .automatic,
-                                       coveredOrganizations: Set<String> = []) -> [any UsageFetcher] {
+                                       coveredOrganizations: Set<String> = [], rotatesOwnLogin: Bool = true) -> [any UsageFetcher] {
         var claude: [any UsageFetcher] = []
-        let oauth = ClaudeUsageFetcher()
+        let oauth = ClaudeUsageFetcher(rotatesOwnLogin: rotatesOwnLogin)
         switch claudeSource {
         case .claudeCode:
             claude = [oauth] + extraClaudeServices.map { ClaudeUsageFetcher(keychainService: $0) }

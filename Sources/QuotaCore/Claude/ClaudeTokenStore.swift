@@ -12,13 +12,21 @@ import Security
 /// of Claude Code's item leaves a copy here, and the copy answers every later read until the token in it
 /// actually expires, so the prompt-capable read happens once per token lifetime instead of once per launch.
 enum ClaudeTokenStore {
-    /// Historic name: the item started out holding only the tokens the refresher minted for extra profiles.
-    /// Keeping it means existing installs keep their stored profile tokens.
+    /// Historic name: the item started out holding only tokens minted for extra profiles.
     static let service = "cz.zmrhal.QuotaVadis.claude-oauth"
 
     static func load(account: String) -> ClaudeCredentials? {
+        guard case .value(let creds) = read(account: account) else { return nil }
+        return creds
+    }
+
+    /// `load` with the reason: a read that would prompt is `missing` only when the item really is not there.
+    static func read(account: String) -> StoredLogin {
         #if os(macOS)
-        guard !ProviderInteractionContext.backgroundReadWouldPrompt(service: service, account: account) else { return nil }
+        if ProviderInteractionContext.backgroundReadWouldPrompt(service: service, account: account) {
+            if case .notFound = KeychainAccessPreflight.checkGenericPassword(service: service, account: account) { return .missing }
+            return .unreadable
+        }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -27,14 +35,45 @@ enum ClaudeTokenStore {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         let (status, item) = ProviderInteractionContext.copyMatching(query)
+        if status == errSecItemNotFound { return .missing }
         guard status == errSecSuccess, let data = item as? Data,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let token = obj["accessToken"] as? String else { return nil }
-        return ClaudeCredentials(accessToken: token, refreshToken: obj["refreshToken"] as? String,
-                                 expiresAt: (obj["expiresAt"] as? Double).map(Date.init(timeIntervalSince1970:)),
-                                 subscriptionType: obj["subscriptionType"] as? String)
+              let token = obj["accessToken"] as? String else { return .unreadable }
+        return .value(ClaudeCredentials(accessToken: token, refreshToken: obj["refreshToken"] as? String,
+                                        expiresAt: (obj["expiresAt"] as? Double).map(Date.init(timeIntervalSince1970:)),
+                                        subscriptionType: obj["subscriptionType"] as? String))
         #else
-        return nil
+        return .missing
+        #endif
+    }
+
+    #if os(macOS)
+    private static func itemQuery(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+
+    private static func encoded(_ creds: ClaudeCredentials) -> Data? {
+        var payload: [String: Any] = ["accessToken": creds.accessToken]
+        payload["refreshToken"] = creds.refreshToken
+        payload["expiresAt"] = creds.expiresAt?.timeIntervalSince1970
+        payload["subscriptionType"] = creds.subscriptionType
+        return try? JSONSerialization.data(withJSONObject: payload)
+    }
+    #endif
+
+    /// Replaces the contents of an item that exists and never adds one. For a rotated own login (`ClaudeTokenManager`).
+    static func update(_ creds: ClaudeCredentials, account: String) -> VaultUpdate {
+        #if os(macOS)
+        guard let data = encoded(creds) else { return .failed }
+        ProviderInteractionContext.installProcessGuard()
+        let attributes: [String: Any] = [kSecValueData as String: data]
+        switch SecItemUpdate(itemQuery(account) as CFDictionary, attributes as CFDictionary) {
+        case errSecSuccess: return .saved
+        case errSecItemNotFound: return .missing
+        default: return .failed
+        }
+        #else
+        return .missing
         #endif
     }
 
@@ -45,21 +84,12 @@ enum ClaudeTokenStore {
     @discardableResult
     static func save(_ creds: ClaudeCredentials, account: String, replacing: Bool = false) -> Bool {
         #if os(macOS)
-        var payload: [String: Any] = ["accessToken": creds.accessToken]
-        payload["refreshToken"] = creds.refreshToken
-        payload["expiresAt"] = creds.expiresAt?.timeIntervalSince1970
-        payload["subscriptionType"] = creds.subscriptionType
-        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return false }
-        // Never trade a newer token for an older one: both the refresher's minted tokens and plain copies of
-        // Claude Code's item land in the same slot, and they can arrive in either order.
+        guard let data = encoded(creds) else { return false }
+        // Never trade a newer copy of Claude Code's token for an older one: two reads can finish in either order.
         if !replacing, let stored = load(account: account),
            (stored.expiresAt ?? .distantPast) >= (creds.expiresAt ?? .distantPast) { return false }
         ProviderInteractionContext.installProcessGuard()
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
+        let query = itemQuery(account)
         let attributes: [String: Any] = [kSecValueData as String: data]
         var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
@@ -76,16 +106,16 @@ enum ClaudeTokenStore {
         #endif
     }
 
-    /// Drops our copy after the API has rejected the token in it, so the next read goes back to the source.
-    static func delete(account: String) {
+    /// Drops our copy after the API has rejected the token in it, so the next read goes back to the source; also the
+    /// sign-out of an own login. Returns whether the item is gone, including when there was none.
+    @discardableResult
+    static func delete(account: String) -> Bool {
         #if os(macOS)
         ProviderInteractionContext.installProcessGuard()
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(itemQuery(account) as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
+        #else
+        return true
         #endif
     }
 }

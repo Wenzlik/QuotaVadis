@@ -257,21 +257,42 @@ final class AppModel {
 
     /// The new login is in the Keychain. Pick it up: an explicit web-only choice moves to automatic (own login
     /// first), and the fetchers are rebuilt so the new account replaces whatever was shown before.
+    /// Checked against the Keychain: a Cancel or sign-out during the write ends here too.
     private func claudeDidConnect() {
-        claudeOwnLoginActive = true
+        claudeOwnLoginActive = ClaudeOwnLogin.isSignedIn
+        claudeLoginProblem = nil
+        claudeTokenUnsaved = false
         ClaudeCredentials.invalidate()
-        if claudeSource == .web { claudeSource = .automatic } else { rebuildFetchers() }
+        if claudeOwnLoginActive, claudeSource == .web { claudeSource = .automatic }
+        else { rebuildFetchers(userRefresh: claudeOwnLoginActive) }
     }
 
     /// Stops using the QuotaVadis login without reaching for another app's: no user-initiated refresh follows,
     /// so nothing here can surface Claude Code's Keychain prompt. Connect again from the same card.
     func signOutClaudeOwnLogin() {
         claudeSignIn.cancel()
-        ClaudeOwnLogin.signOut()
+        let intent = ClaudeOwnLogin.nextIntent()   // the order is fixed here, at the click
         claudeOwnLoginActive = false
-        ClaudeCredentials.invalidate()
-        rebuildFetchers(userRefresh: false)
+        dropClaudeStates()
+        Task {
+            do {
+                try await ClaudeOwnLogin.signOut(intent: intent)
+                claudeLoginProblem = nil
+                claudeTokenUnsaved = false
+            } catch {
+                claudeLoginProblem = error.localizedDescription
+            }
+            // What the Keychain says, not what was asked for: a refused delete leaves the login connected.
+            claudeOwnLoginActive = ClaudeOwnLogin.isSignedIn
+            ClaudeCredentials.invalidate()
+            rebuildFetchers(userRefresh: false)   // drops again what a timer refresh brought in between
+        }
     }
+
+    /// Why the last sign-out did not go through.
+    private(set) var claudeLoginProblem: String?
+    /// The login was renewed but only this process has the new token; the next read tries the Keychain again.
+    private(set) var claudeTokenUnsaved = false
 
     /// Organizations already shown through Claude Code logins; the web path skips them in automatic mode.
     private var coveredOrganizations: Set<String> {
@@ -282,13 +303,18 @@ final class AppModel {
     private func rebuildFetchers(userRefresh: Bool = true) {
         let fetchers = UsageService.defaultFetchers(extraClaudeServices: extraClaudeServices, claudeSource: claudeSource,
                                                     coveredOrganizations: coveredOrganizations)
-        loginGenerations.invalidate([.claude])
-        states = states.filter { key, _ in !key.hasPrefix("claude") }
-        pendingWebStates.removeAll()
+        dropClaudeStates()
         Task {
             await service.setFetchers(fetchers, invalidating: [.claude])
             if userRefresh, !applyingOnboarding { await ProviderInteractionContext.$userInitiated.withValue(true) { await refresh() } }
         }
+    }
+
+    /// Everything shown for Claude belongs to a login that was just changed.
+    private func dropClaudeStates() {
+        loginGenerations.invalidate([.claude])
+        states = states.filter { key, _ in !key.hasPrefix("claude") }
+        pendingWebStates.removeAll()
     }
 
     /// Extra Claude logins (Keychain services of other organizations' Claude Code profiles).
@@ -780,6 +806,8 @@ final class AppModel {
         if lastCostRefresh.map({ !Calendar.current.isDateInToday($0) || Date.now.timeIntervalSince($0) > costInterval }) ?? true {
             Task { await refreshCosts() }
         }
+        // Keep last: a suspension between the service's result and the login check above would open a race with sign-in.
+        claudeTokenUnsaved = await ClaudeOwnLogin.hasUnsavedToken
     }
 
     /// Claude Code's own row is usually slower to fetch than claude.ai's cookie/session read, so streaming a

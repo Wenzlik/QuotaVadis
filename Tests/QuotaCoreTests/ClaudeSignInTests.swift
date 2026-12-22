@@ -117,6 +117,29 @@ private final class Harness {
     #expect(h.connectedCalls == 0)
 }
 
+/// Cancel while the Keychain write runs: the login may be on disk, so the app is told to look, but the flow never says
+/// "connected".
+@MainActor @Test func cancelDuringStoreReportsRealLoginState() async throws {
+    let writing = AsyncResult<Void>(), written = AsyncResult<Void>()
+    let h = Harness()
+    let c = ClaudeSignInCoordinator(makeAttempt: { attempt("s1") }, exchange: { _, _ in fakeCreds },
+                                    store: { _ in
+                                        writing.finish(.success(()))
+                                        try await written.value()
+                                    },
+                                    openURL: { _ in true })
+    c.onConnected = { h.connectedCalls += 1 }
+    c.start()
+    c.code = "abc#s1"
+    let submit = Task { await c.submit() }
+    try await writing.value()
+    c.cancel()
+    written.finish(.success(()))
+    await submit.value
+    #expect(h.connectedCalls == 1)
+    #expect(c.phase == .idle)
+}
+
 @MainActor @Test func startOverInvalidatesOldCode() async {
     let h = Harness()
     let c = h.coordinator()

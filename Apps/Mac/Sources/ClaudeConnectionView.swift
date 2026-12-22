@@ -16,6 +16,11 @@ struct ClaudeConnectionView: View {
 
     private var flow: ClaudeSignInCoordinator { model.claudeSignIn }
 
+    private var unsavedWarning: String? {
+        guard model.claudeTokenUnsaved else { return nil }
+        return "Claude is connected, but its renewed login could not be saved to the Keychain. Unlock the Keychain and refresh before quitting."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
@@ -24,7 +29,7 @@ struct ClaudeConnectionView: View {
             case .waitingForCode, .exchanging: pasteStep
             case .connected: justConnected
             }
-            if let problem = flow.problem {
+            if let problem = flow.problem ?? model.claudeLoginProblem ?? unsavedWarning {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
