@@ -6,6 +6,20 @@ extension DynamicTypeSize {
     public static let stacksLimitCards: DynamicTypeSize = .xxLarge
 }
 
+/// "2x" beside a limit's name while a promotion boosts it: white on a blue that keeps 5.9:1 in light and dark.
+struct BoostBadge: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(LimitCard.font(10, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Color(red: 0x0A / 255, green: 0x5F / 255, blue: 0xCC / 255), in: Capsule())
+            .fixedSize()
+            .help("Your usage goes \(text) as far for now")
+    }
+}
+
 /// One limit in the redesign (Docs/redesign-astra-6.3.md §3.1–3.2): the large main bar or a secondary card for the
 /// two-up grid, both with pace, reset and the estimate. Renders `LimitPresentation` only; it never calls a
 /// forecaster. Colour follows risk, the tick is the neutral even pace. The Mac popover and the iPhone's Limits tab draw
@@ -95,6 +109,7 @@ public struct LimitCard: View {
     private func mainHeader(_ p: LimitPresentation, suffix: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             title(p).font(Self.font(13)).lineLimit(wraps ? nil : 1)
+            if let boost = p.boost { BoostBadge(boost) }
             Spacer(minLength: 6)
             Text(p.percentText)
                 .font(Self.font(18, weight: .semibold, monospaced: true))
@@ -162,6 +177,7 @@ public struct LimitCard: View {
     private func cardHeader(_ p: LimitPresentation) -> some View {
         HStack(alignment: .firstTextBaseline) {
             title(p).font(Self.font(11)).lineLimit(wraps ? nil : 2)
+            if let boost = p.boost { BoostBadge(boost) }
             Spacer(minLength: 4)
             Text(p.percentText)
                 .font(Self.font(13, weight: .semibold, monospaced: true))

@@ -68,7 +68,8 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
     public var prominent: Bool
 
     public init(id: String, kind: Kind, title: String, usedPercent: Double, resetsAt: Date?, prominent: Bool = true, windowSeconds: TimeInterval? = nil,
-                role: LimitRole? = nil, durationOrigin: DurationOrigin? = nil, thresholds: UsageThresholds? = nil) {
+                role: LimitRole? = nil, durationOrigin: DurationOrigin? = nil, thresholds: UsageThresholds? = nil,
+                boostMultiplier: Double? = nil) {
         self.id = id
         self.kind = kind
         self.title = title
@@ -79,6 +80,7 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
         self.role = role
         self.durationOrigin = durationOrigin
         self.thresholds = thresholds
+        self.boostMultiplier = boostMultiplier
     }
 
     /// Nominal length of the rolling window when the provider reports it; nil = derive from `kind`.
@@ -89,9 +91,11 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
     public var durationOrigin: DurationOrigin?
     /// The provider's own warning thresholds; nil = ours.
     public var thresholds: UsageThresholds?
+    /// 2 while a promotion makes usage of this window go twice as far; nil = no boost.
+    public var boostMultiplier: Double?
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, title, usedPercent, resetsAt, prominent, windowSeconds, role, durationOrigin, thresholds
+        case id, kind, title, usedPercent, resetsAt, prominent, windowSeconds, role, durationOrigin, thresholds, boostMultiplier
     }
 
     public init(from decoder: Decoder) throws {
@@ -106,6 +110,7 @@ public struct UsageWindow: Codable, Sendable, Hashable, Identifiable {
         role = c.decodeSemantic(LimitRole.self, forKey: .role)
         durationOrigin = c.decodeSemantic(DurationOrigin.self, forKey: .durationOrigin)
         thresholds = c.decodeSemantic(UsageThresholds.self, forKey: .thresholds)
+        boostMultiplier = c.decodeSemantic(Double.self, forKey: .boostMultiplier)
     }
 
     public var remainingPercent: Double { max(0, 100 - usedPercent) }
@@ -143,6 +148,8 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
     /// an explicit state (unlimited, not allocated), keyed by the window or credit id they feed. nil from older payloads.
     /// A snapshot with an `.unavailable` or `.invalid` entry is partial: its other readings stay valid.
     public var sourceAvailability: [String: SourceAvailability]?
+    /// Usage the provider covers on top of the plan; nil when it reports none.
+    public var promotions: [UsagePromotion]?
 
     public var id: String { "\(deviceName)/\(instanceID)" }
 
@@ -168,7 +175,7 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case provider, instanceID, account, organization, plan, seat, windows, credits, resetCreditsAvailable, resetCreditExpiries, fetchedAt, deviceName
-        case sourceAvailability
+        case sourceAvailability, promotions
     }
 
     public init(from decoder: Decoder) throws {
@@ -190,6 +197,7 @@ public struct UsageSnapshot: Codable, Sendable, Hashable, Identifiable {
         fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt) ?? .distantPast
         deviceName = try c.decodeIfPresent(String.self, forKey: .deviceName) ?? ""
         sourceAvailability = c.decodeAvailability(forKey: .sourceAvailability)
+        promotions = c.decodeSemantic([UsagePromotion].self, forKey: .promotions)
     }
 
     /// Header subtitle: organization, plan and seat in one line.

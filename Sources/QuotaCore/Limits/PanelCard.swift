@@ -75,18 +75,21 @@ public enum PanelCard {
         public var spend: [UsageCredits]
         /// "2 limit resets available", with their expiries while the detail is open.
         public var resets: String?
+        /// Promotions and other extras, only while the detail is open.
+        public var blocks: [DetailBlock]
     }
 
     /// The only gate on what a card shows besides its limits. Money spent and the number of resets left are visible open
     /// or closed; lines without spend and the expiries only open. An included plan is its window, never a spend line.
     /// Without an inline detail (iPhone) a card has no resets line: the detail screen has it.
-    public static func content(_ snapshot: UsageSnapshot?, inline: Bool, expanded: Bool, calendar: Calendar = .current,
+    public static func content(_ snapshot: UsageSnapshot?, inline: Bool, expanded: Bool, now: Date = .now, calendar: Calendar = .current,
                                locale: Locale = AppLocale.current) -> Content {
         let open = inline && expanded
         let credits = (snapshot?.credits ?? []).filter { $0.role != .includedMirror }
         return Content(detailOpen: open, glance: inline && !expanded, mainLeft: inline,
                        spend: credits.filter { $0.used > 0 } + (open ? credits.filter { $0.used == 0 } : []),
-                       resets: inline ? snapshot.flatMap { resets($0, expiries: open, calendar: calendar, locale: locale) } : nil)
+                       resets: inline ? snapshot.flatMap { resets($0, expiries: open, calendar: calendar, locale: locale) } : nil,
+                       blocks: open ? snapshot?.detailBlocks(now: now, calendar: calendar, locale: locale) ?? [] : [])
     }
 
     private static func resets(_ snapshot: UsageSnapshot, expiries: Bool, calendar: Calendar, locale: Locale) -> String? {
@@ -94,10 +97,7 @@ public enum PanelCard {
         let text = "\(count > 0 ? "\(count)" : "No") limit \(count == 1 ? "reset" : "resets") available"
         let dates = snapshot.resetCreditExpiries
         guard expiries, !dates.isEmpty else { return text }
-        var style: Date.FormatStyle = .dateTime.day().month(.abbreviated)
-        style.calendar = calendar
-        style.timeZone = calendar.timeZone
-        style.locale = locale
-        return text + " · \(dates.count == 1 ? "expires" : "expire") " + dates.map { $0.formatted(style) }.joined(separator: ", ")
+        return text + " · \(dates.count == 1 ? "expires" : "expire") "
+            + dates.map { $0.dayLabel(calendar: calendar, locale: locale) }.joined(separator: ", ")
     }
 }

@@ -52,6 +52,8 @@ public struct LimitAssessment: Sendable, Hashable, Identifiable {
     /// A budget's currency and cap (§4.7 unit/cap fingerprint); nil for a window.
     public var unit: String?
     public var cap: Double?
+    /// The window's promotional multiplier (`UsageWindow.boostMultiplier`).
+    public var boostMultiplier: Double?
 
     public var used: Double { reading.used }
 }
@@ -153,7 +155,8 @@ public enum AssessmentEngine {
                 let pace = start.flatMap { t.timeIntervalSince($0) >= 300 ? window.pace(now: t, calendar: calendar) : nil }
                 limits.append(LimitAssessment(id: id, provider: snapshot.provider, title: "\(input.name) · \(titles[index])",
                                               sourceKey: id.sourceID, kind: .window, isBreakdown: isBreakdown, reading: reading,
-                                              pace: pace, evidence: evidence, decision: decision))
+                                              pace: pace, evidence: evidence, decision: decision,
+                                              boostMultiplier: window.boostMultiplier))
             }
             for (line, percent) in UsageHistory.creditSeries(of: snapshot) where line.role == nil || line.role == .cappedBudget {
                 let cycle = Self.cycle(of: line, in: snapshot, calendar: calendar)

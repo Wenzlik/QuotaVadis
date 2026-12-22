@@ -1,4 +1,7 @@
 import Foundation
+import os
+
+private let claudeLog = Logger(subsystem: "cz.zmrhal.QuotaVadis", category: "claude")
 
 /// `GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1` with the Claude Code OAuth token.
 public struct ClaudeUsageFetcher: UsageFetcher {
@@ -83,7 +86,8 @@ public struct ClaudeUsageFetcher: UsageFetcher {
             let entry = limitKind.flatMap { kind in r.limits?.first { $0.kind == kind } }
             windows.append(UsageWindow(id: id, kind: kind, title: title, usedPercent: pct, resetsAt: ISO8601DateFormatter.parseAny(w.resetsAt), windowSeconds: windowSeconds,
                                        role: .serviceLimit, durationOrigin: .providerContract,
-                                       thresholds: (w.meter ?? entry?.meter ?? r.meter)?.thresholds))
+                                       thresholds: (w.meter ?? entry?.meter ?? r.meter)?.thresholds,
+                                       boostMultiplier: Self.boost(w.boost) ?? Self.boost(entry?.boost)))
         }
         add("session", .session, "Session", r.fiveHour, windowSeconds: 18_000, limitKind: "session")
         add("weekly", .weekly, "Weekly", r.sevenDay, windowSeconds: 604_800, limitKind: "weekly_all")
@@ -97,7 +101,7 @@ public struct ClaudeUsageFetcher: UsageFetcher {
             // Scoped model limits are weekly by contract; the entry itself does not state a length.
             windows.append(UsageWindow(id: id, kind: .model, title: name, usedPercent: pct, resetsAt: ISO8601DateFormatter.parseAny(entry.resetsAt), windowSeconds: 604_800,
                                        role: .serviceLimit, durationOrigin: .providerContract,
-                                       thresholds: (entry.meter ?? r.meter)?.thresholds))
+                                       thresholds: (entry.meter ?? r.meter)?.thresholds, boostMultiplier: Self.boost(entry.boost)))
         }
         var credits: [UsageCredits] = []
         if let spend = r.spend, spend.enabled == true, let used = spend.used?.amount {
@@ -123,11 +127,16 @@ public struct ClaudeUsageFetcher: UsageFetcher {
         }
         let org = profile?.organization
         let planLabel = org?.organizationType.map(Self.planLabel) ?? plan.map(Self.planLabel)
-        return UsageSnapshot(provider: .claude, account: profile?.account?.email, organization: org?.name, plan: planLabel,
-                             seat: Self.seatLabel(seatTier: org?.seatTier, rateTier: org?.rateLimitTier),
-                             windows: windows, credits: credits,
-                             resetCreditsAvailable: resetsAvailable, resetCreditExpiries: resetExpiries)
+        var snapshot = UsageSnapshot(provider: .claude, account: profile?.account?.email, organization: org?.name, plan: planLabel,
+                                     seat: Self.seatLabel(seatTier: org?.seatTier, rateTier: org?.rateLimitTier),
+                                     windows: windows, credits: credits,
+                                     resetCreditsAvailable: resetsAvailable, resetCreditExpiries: resetExpiries)
+        snapshot.promotions = r.promotions.isEmpty ? nil : r.promotions
+        return snapshot
     }
+
+    /// A multiplier worth showing: nil for 1x and nonsense.
+    static func boost(_ multiplier: Double?) -> Double? { UsageBoost.label(multiplier) == nil ? nil : multiplier }
 
     /// The unrounded percentage when the server sends one that agrees with the whole number (within its rounding);
     /// anything else (another unit, a nonsense value) falls back to the whole number.
@@ -202,6 +211,7 @@ struct ClaudeUsageResponse: Decodable {
         let resetsAt: String?
         let utilizationPrecise: Double?
         let meter: Meter?
+        let boost: Double?
         enum CodingKeys: String, CodingKey {
             case utilization, meter; case resetsAt = "resets_at"; case utilizationPrecise = "utilization_precise"
         }
@@ -212,6 +222,7 @@ struct ClaudeUsageResponse: Decodable {
             // Extras never cost the reading itself.
             utilizationPrecise = try? c.decodeIfPresent(Double.self, forKey: .utilizationPrecise)
             meter = try? c.decodeIfPresent(Meter.self, forKey: .meter)
+            boost = AnyKey.boost(in: decoder)
         }
     }
     /// Where Claude's own usage meter turns amber and red.
@@ -238,6 +249,7 @@ struct ClaudeUsageResponse: Decodable {
         let kind: String?
         let percentPrecise: Double?
         let meter: Meter?
+        let boost: Double?
         enum CodingKeys: String, CodingKey {
             case percent, scope, kind, meter; case resetsAt = "resets_at"; case percentPrecise = "percent_precise"
         }
@@ -249,6 +261,7 @@ struct ClaudeUsageResponse: Decodable {
             kind = try? c.decodeIfPresent(String.self, forKey: .kind)
             percentPrecise = try? c.decodeIfPresent(Double.self, forKey: .percentPrecise)
             meter = try? c.decodeIfPresent(Meter.self, forKey: .meter)
+            boost = AnyKey.boost(in: decoder)
         }
     }
 
@@ -261,6 +274,66 @@ struct ClaudeUsageResponse: Decodable {
     let spend: Spend?
     let cedarEmber: ResetProgram?
     let meter: Meter?
+    let promotions: [UsagePromotion]
+    /// `watchedKeys` that came with a value.
+    let liveWatchedKeys: [String]
+
+    /// Keys a promotion may arrive under. The API sends null for all of them today, so their shape is a guess:
+    /// `Promo` takes what it recognizes and anything else is only logged.
+    static let promotionKeys = ["promotion", "promotions", "holiday_usage", "promo_credits", "omelette_promotional", "tangelo"]
+    /// Logged once they stop being null: the promotions and the other code names that are null today.
+    static let watchedKeys = promotionKeys + ["iguana_necktie", "cinder_cove", "copper_kite", "brass_thimble", "harbor_lantern",
+                                              "wattle_ember", "amber_ladder", "amber_cistern", "juniper_tide", "amber_gauge"]
+
+    /// A key looked up by name, for fields whose exact name is not known yet.
+    struct AnyKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(_ name: String) { stringValue = name }
+        init?(stringValue: String) { self.init(stringValue) }
+        init?(intValue: Int) { return nil }
+
+        /// The first of `names` that holds a `T`.
+        static func first<T: Decodable>(_ type: T.Type, of names: [String], in decoder: Decoder) -> T? {
+            guard let c = try? decoder.container(keyedBy: AnyKey.self) else { return nil }
+            for name in names {
+                if let value = try? c.decodeIfPresent(type, forKey: AnyKey(name)) { return value }
+            }
+            return nil
+        }
+
+        static func boost(in decoder: Decoder) -> Double? { first(Double.self, of: ["boost_multiplier", "multiplier"], in: decoder) }
+    }
+
+    /// An array element that never fails its array.
+    struct Lossy<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+    }
+
+    /// A promotion object of a shape not known yet.
+    struct Promo: Decodable {
+        let id, title, detail, endsAt: String?
+        let multiplier: Double?
+        let isActive: Bool
+        init(from decoder: Decoder) throws {
+            func text(_ names: String...) -> String? { AnyKey.first(String.self, of: names, in: decoder).flatMap { $0.isEmpty ? nil : $0 } }
+            id = text("id")
+            title = text("title", "label", "display_name", "name")
+            detail = text("detail", "description", "subtitle")
+            endsAt = text("ends_at", "expires_at")
+            multiplier = AnyKey.boost(in: decoder)
+            isActive = AnyKey.first(Bool.self, of: ["is_active", "active", "enabled"], in: decoder) ?? true
+        }
+
+        /// nil when inactive or when nothing in it can be shown (a plain usage window, bare amounts).
+        func promotion(key: String, index: Int) -> UsagePromotion? {
+            let boost = ClaudeUsageFetcher.boost(multiplier)
+            guard isActive, title != nil || detail != nil || boost != nil else { return nil }
+            return UsagePromotion(id: id ?? "\(key)-\(index)", title: title ?? (key == "holiday_usage" ? "Holiday usage" : "Usage boost"),
+                                  detail: detail, multiplier: boost, endsAt: ISO8601DateFormatter.parseAny(endsAt))
+        }
+    }
 
     /// Usage-limit reset program, only present when the request carries `cedar_ember=1`.
     struct ResetProgram: Decodable {
@@ -319,5 +392,17 @@ struct ClaudeUsageResponse: Decodable {
         spend = try? c.decodeIfPresent(Spend.self, forKey: .spend)
         cedarEmber = try? c.decodeIfPresent(ResetProgram.self, forKey: .cedarEmber)
         meter = try? c.decodeIfPresent(Meter.self, forKey: .meter)
+        let named = try decoder.container(keyedBy: AnyKey.self)
+        promotions = Self.promotionKeys.flatMap { key -> [UsagePromotion] in
+            let list = (try? named.decodeIfPresent([Lossy<Promo>].self, forKey: AnyKey(key)))?.map(\.value)
+                ?? [try? named.decodeIfPresent(Promo.self, forKey: AnyKey(key))]
+            return list.enumerated().compactMap { $0.element?.promotion(key: key, index: $0.offset) }
+        }
+        let live = Self.watchedKeys.filter { named.contains(AnyKey($0)) && (try? named.decodeNil(forKey: AnyKey($0))) == false }
+        liveWatchedKeys = live
+        // Names only: a value may describe the account.
+        if !live.isEmpty {
+            claudeLog.debug("usage keys no longer null: \(live.joined(separator: ", "), privacy: .public)")
+        }
     }
 }

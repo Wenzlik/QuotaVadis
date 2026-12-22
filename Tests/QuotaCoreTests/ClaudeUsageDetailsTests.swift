@@ -114,3 +114,99 @@ private func roundTrip(_ snapshot: UsageSnapshot) throws -> UsageSnapshot {
         #expect(RiskPolicy.decide(reading, evidence: nil, previous: nil).cause == .headroom)
     }
 }
+
+/// Boost multipliers and promotions. The API sends null for every promotion key today, so these shapes are guesses the
+/// decoder must survive, not contracts.
+@Suite struct ClaudePromotionTests {
+    static let calendar = AssessmentFixtures.calendar
+
+    @Test func boostFromTheWindowOrItsLimitEntry() throws {
+        let s = try claude(#"""
+            {"five_hour":{"utilization":10,"boost_multiplier":2},"seven_day":{"utilization":10},
+             "limits":[{"kind":"weekly_all","percent":10,"multiplier":1.5},
+                       {"kind":"weekly_scoped","percent":5,"multiplier":1,"scope":{"model":{"display_name":"Fable"}}}]}
+            """#)
+        #expect(s.windows.map(\.boostMultiplier) == [2, 1.5, nil])
+        #expect(try roundTrip(s) == s)
+    }
+
+    @Test func oddBoostKeepsTheReading() throws {
+        for value in ["null", #""2x""#, "0", "-2", "1", "{}"] {
+            let s = try claude(#"{"five_hour":{"utilization":10,"multiplier":"# + value + "}}")
+            #expect(s.windows.map(\.usedPercent) == [10], "\(value)")
+            #expect(s.windows.first?.boostMultiplier == nil, "\(value)")
+        }
+    }
+
+    @Test func boostLabels() {
+        #expect(UsageBoost.label(2, locale: locale) == "2x")
+        #expect(UsageBoost.label(1.5, locale: locale) == "1.5x")
+        for none in [nil, 1, 1.001, 0.5, -2, 1_000, .infinity, .nan] as [Double?] { #expect(UsageBoost.label(none, locale: locale) == nil) }
+    }
+
+    @Test func promotionObjectsAndLists() throws {
+        let s = try claude(#"""
+            {"five_hour":{"utilization":10},
+             "holiday_usage":{"multiplier":2,"ends_at":"2026-12-31T12:00:00+00:00"},
+             "promotions":[{"id":"p1","title":"Launch week","description":"On all models"},7,{"title":"Over","is_active":false}]}
+            """#)
+        #expect(s.promotions == [UsagePromotion(id: "p1", title: "Launch week", detail: "On all models"),
+                                 UsagePromotion(id: "holiday_usage-0", title: "Holiday usage", multiplier: 2, endsAt: date("2026-12-31T12:00:00Z"))])
+        #expect(try roundTrip(s) == s)
+    }
+
+    /// Null today; tomorrow perhaps a plain window or something else: logged by name, never shown, never in the way.
+    @Test func unknownShapesAreOnlyNoticed() throws {
+        let json = #"""
+            {"five_hour":{"utilization":10},"omelette_promotional":{"utilization":0,"resets_at":null},"promo_credits":"soon",
+             "tangelo":null,"amber_gauge":3}
+            """#
+        #expect(try claude(json).promotions == nil)
+        #expect(try claude(json).windows.map(\.usedPercent) == [10])
+        let r = try JSONDecoder().decode(ClaudeUsageResponse.self, from: Data(json.utf8))
+        #expect(r.liveWatchedKeys == ["promo_credits", "omelette_promotional", "amber_gauge"])
+    }
+
+    @Test func promotionBlock() {
+        var s = UsageSnapshot(provider: .claude, account: nil, plan: nil, windows: [], deviceName: "Mac")
+        let now = date("2026-12-22T09:00:00Z")
+        #expect(s.detailBlocks(now: now, calendar: Self.calendar, locale: locale).isEmpty)
+        s.promotions = [UsagePromotion(id: "a", title: "Holiday usage", detail: "On all models", multiplier: 2, endsAt: date("2026-12-31T12:00:00Z")),
+                        UsagePromotion(id: "b", title: "Over", endsAt: date("2026-12-22T09:00:00Z"))]
+        #expect(s.detailBlocks(now: now, calendar: Self.calendar, locale: locale) == [
+            DetailBlock(title: "Usage we're covering for you",
+                        rows: [DetailBlock.Row(title: "Holiday usage", value: "Ends 31 Dec", note: "2x as far · On all models")])])
+        // Only the open Mac detail draws it; the glance card stays as it was.
+        func blocks(expanded: Bool) -> [DetailBlock] {
+            PanelCard.content(s, inline: true, expanded: expanded, now: now, calendar: Self.calendar, locale: locale).blocks
+        }
+        #expect(blocks(expanded: true).count == 1)
+        #expect(blocks(expanded: false).isEmpty)
+    }
+
+    @Test func badgeTextAndVoiceOver() {
+        let now = AssessmentTestKit.now
+        func card(_ boost: Double?, at later: TimeInterval = 0) -> LimitPresentation {
+            let window = UsageWindow(id: "weekly", kind: .weekly, title: "Weekly", usedPercent: 20, resetsAt: now.addingTimeInterval(86_400),
+                                     windowSeconds: 604_800, boostMultiplier: boost)
+            let frame = AssessmentEngine.legacy([AssessmentTestKit.input(window, at: now)], deviceID: "mac") { _, _ in nil }
+            let at = now.addingTimeInterval(later)
+            return LimitPresentation(DisplayFrame.Entry(frame.limits[0], at: at), now: at, locale: locale)
+        }
+        #expect(card(2).boost == "2x")
+        #expect(card(2).accessibilityLabel.hasPrefix("Claude Code, Weekly. 2x usage. 20 percent used."))
+        #expect(card(2).glance(isMain: false).accessibilityLabel.contains("2x usage"))
+        #expect(card(nil).boost == nil)
+        // A dated reading does not promise a boost that may be over.
+        #expect(card(2, at: 1_000).boost == nil)
+    }
+
+    @Test func olderAndNewerPayloadsDecode() throws {
+        let old = #"{"provider":"claude","windows":[],"credits":[]}"#
+        #expect(try JSONDecoder().decode(UsageSnapshot.self, from: Data(old.utf8)).promotions == nil)
+        let odd = #"{"provider":"claude","windows":[{"id":"w","kind":"session","title":"S","usedPercent":5,"prominent":true,"boostMultiplier":"2x"}],"promotions":"later"}"#
+        let s = try JSONDecoder().decode(UsageSnapshot.self, from: Data(odd.utf8))
+        #expect(s.windows.map(\.usedPercent) == [5])
+        #expect(s.promotions == nil)
+    }
+}

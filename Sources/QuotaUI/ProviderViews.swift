@@ -380,6 +380,40 @@ public struct DetailLine: View {
     }
 }
 
+/// The extras of an open detail (`UsageSnapshot.detailBlocks`): each a heading over compact rows.
+public struct DetailBlocks: View {
+    let blocks: [DetailBlock]
+
+    public init(_ blocks: [DetailBlock]) { self.blocks = blocks }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(blocks) { block in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(block.title).font(.caption.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    ForEach(block.rows.indices, id: \.self) { index in row(block.rows[index]) }
+                }
+            }
+        }
+    }
+
+    private func row(_ row: DetailBlock.Row) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(row.title).font(.caption).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if let value = row.value {
+                    Text(value).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }
+            }
+            if let note = row.note {
+                Text(note).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Spend against a cap as a bar: "Extra usage  $15.65 / $5.00". Without a cap, a plain line. Credit pools
 /// (Codex) count credits, with the approximate dollar value as a quiet hint: "1,240 / 2,500 credits  ~$49.60 / ~$100".
 public struct CreditsLine: View {
@@ -572,7 +606,7 @@ public struct ProviderSection: View {
     private var control: PanelCard.Control { PanelCard.control(inline: inline != nil, screen: showDetails != nil) }
 
     public var body: some View {
-        let content = PanelCard.content(state.snapshot, inline: inline != nil, expanded: isExpanded)
+        let content = PanelCard.content(state.snapshot, inline: inline != nil, expanded: isExpanded, now: now)
         let layout = state.snapshot.map {
             LimitSelection.layout($0, entries: entries, pick: pick, expanded: isExpanded, menuBarSources: menuBarSources)
         }
@@ -606,7 +640,7 @@ public struct ProviderSection: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             // A card without a reading opens too: its last error and the provider's links.
-            if content.detailOpen, let inline { inlineDetail(inline) }
+            if content.detailOpen, let inline { inlineDetail(inline, blocks: content.blocks) }
             footer(more: layout.map { hiddenCount($0, spend: content.spend) } ?? 0)
         }
         // Focus follows an opened explanation (also a summary jump) and returns to the limit when it closes.
@@ -647,8 +681,12 @@ public struct ProviderSection: View {
 
     private var disclosureLabel: String { "\(isExpanded ? "Hide" : "Show") details for \(title)" }
 
-    /// Under the limits while the detail is open: the account, the last error, the age, the cost glance and the links.
-    @ViewBuilder private func inlineDetail(_ inline: InlineDetail) -> some View {
+    /// Under the limits while the detail is open: promotions and other extras, the account, the last error, the age, the cost glance and the links.
+    @ViewBuilder private func inlineDetail(_ inline: InlineDetail, blocks: [DetailBlock]) -> some View {
+        if !blocks.isEmpty {
+            Divider()
+            DetailBlocks(blocks)
+        }
         Divider()
         VStack(alignment: .leading, spacing: 4) {
             if let organization = state.snapshot?.organization { DetailLine(title: "Organization", value: organization) }
