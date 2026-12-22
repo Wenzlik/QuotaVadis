@@ -167,13 +167,28 @@ final class DeviceStore {
     }
 
     private func updateWidgets() {
+        let handoff: Task<HandoffResult, Never>
         if let device = selection.confirmed {
             SharedStore.mainPicks = picks.picks(for: device)
-            SharedStore.write(device)
+            handoff = SharedStore.enqueue(device)
         }
-        else if read.outcome == .confirmedEmpty { SharedStore.clear() }
+        else if read.outcome == .confirmedEmpty { handoff = SharedStore.enqueueClear() }
         else { return }
-        WidgetCenter.shared.reloadAllTimelines()
+        widgetHandoff = Task {
+            guard await handoff.value != .superseded else { return }   // the newer one reloads
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    /// The latest hand-off, so a background refresh does not end before the file is written.
+    @ObservationIgnored private var widgetHandoff: Task<Void, Never>?
+
+    /// Waits for the newest hand-off, also one started meanwhile (another Mac picked): a superseded one ends early.
+    private func widgetsWritten() async {
+        while let current = widgetHandoff {
+            await current.value
+            if widgetHandoff == current { widgetHandoff = nil }
+        }
     }
 
     private let cloud = CloudSync()
@@ -267,6 +282,7 @@ final class DeviceStore {
             if let device = selectedDevice { picks.migrate(device) }
             await recordHistory()
             updateWidgets()
+            await widgetsWritten()
             await evaluateAlerts()
             lastRefresh = .now
             // Data arrived; a widget-file problem or a skipped Mac record is shown as a note, not as a failed refresh.

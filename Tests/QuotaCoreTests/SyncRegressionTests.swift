@@ -758,10 +758,10 @@ private actor OrderLog {
 // Writes through `SharedStore.write`, so it runs serialized with the other global-state tests.
 extension SharedStoreGlobalStateTests {
     /// The widget hand-off keeps the section, and a malformed one never costs the widget its payload.
-    @Test func widgetHandoffCarriesEvidence() throws {
+    @Test func widgetHandoffCarriesEvidence() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
-        SharedStore.write(try EvidenceFixture.payload.encoded(), to: url)
+        await SharedStore.write(try EvidenceFixture.payload.encoded(), to: url)
         let read = try SharedStore.readResult(at: url).get()
         #expect(read.limitEvidence?.entries.count == 1)
         var json = try #require(try JSONSerialization.jsonObject(with: EvidenceFixture.payload.encoded()) as? [String: Any])

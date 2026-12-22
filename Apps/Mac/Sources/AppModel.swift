@@ -876,13 +876,17 @@ final class AppModel {
         payload.limitEvidence = EvidenceEnvelope.publishable(frame: measurements.frame, for: payload, shareEvidence: true, syncEnabled: true)
         SharedStore.mainPicks = primaryWindowIDs
         widgetLog.info("Writing widget payload: device=\(payload.deviceName) snapshots=\(payload.snapshots.count) updated=\(payload.updatedAt)")
-        SharedStore.write(payload)
-        widgetHandoffError = SharedStore.lastError
-        widgetHandoffWrittenAt = SharedStore.lastWriteAt
-        if let error = widgetHandoffError {
-            widgetLog.error("Widget handoff failed: \(error)")
+        let handoff = SharedStore.enqueue(payload)
+        Task {
+            // A newer hand-off reports and reloads for this one too.
+            guard await handoff.value != .superseded else { return }
+            widgetHandoffError = SharedStore.lastError
+            widgetHandoffWrittenAt = SharedStore.lastWriteAt
+            if let error = widgetHandoffError {
+                widgetLog.error("Widget handoff failed: \(error)")
+            }
+            WidgetCenter.shared.reloadAllTimelines()
         }
-        WidgetCenter.shared.reloadAllTimelines()
     }
 
     /// Why the last hand-off to the widgets failed, nil when it worked. Shown in Settings ▸ iCloud & Updates.
