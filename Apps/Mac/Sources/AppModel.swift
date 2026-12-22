@@ -294,15 +294,9 @@ final class AppModel {
     /// The login was renewed but only this process has the new token; the next read tries the Keychain again.
     private(set) var claudeTokenUnsaved = false
 
-    /// Organizations already shown through Claude Code logins; the web path skips them in automatic mode.
-    private var coveredOrganizations: Set<String> {
-        Set(states.filter { $0.key == "claude" || $0.key.hasPrefix("claude:") }.compactMap { $0.value.snapshot?.organization })
-    }
-
     /// Every caller changes which Claude account(s) are read, so the service drops what it holds for Claude.
     private func rebuildFetchers(userRefresh: Bool = true) {
-        let fetchers = UsageService.defaultFetchers(extraClaudeServices: extraClaudeServices, claudeSource: claudeSource,
-                                                    coveredOrganizations: coveredOrganizations)
+        let fetchers = UsageService.defaultFetchers(extraClaudeServices: extraClaudeServices, claudeSource: claudeSource)
         dropClaudeStates()
         Task {
             await service.setFetchers(fetchers, invalidating: [.claude])

@@ -290,12 +290,27 @@ public protocol UsageFetcher: Sendable {
     /// Raw API response, for debugging shapes with `quotactl --raw`.
     func fetchRaw() async throws -> Data
     func fetchAll() async throws -> [UsageSnapshot]
+    /// `fetchAll` with one outcome per instance, so a login that fails alone does not take its siblings down. Throws only
+    /// when there is nothing to show for any of them.
+    func fetchEach() async throws -> [InstanceResult]
+}
+
+/// How one instance (login or organization) of a fetcher went.
+public struct InstanceResult: Sendable {
+    public let instanceID: String
+    public let result: Result<UsageSnapshot, ProviderError>
+    public init(instanceID: String, result: Result<UsageSnapshot, ProviderError>) {
+        self.instanceID = instanceID; self.result = result
+    }
 }
 
 public extension UsageFetcher {
     var instanceID: String { provider.rawValue }
     /// Fetchers that expose several logins/organizations at once override this; default is one snapshot.
     func fetchAll() async throws -> [UsageSnapshot] { [try await fetch()] }
+    func fetchEach() async throws -> [InstanceResult] {
+        try await fetchAll().map { InstanceResult(instanceID: $0.instanceID, result: .success($0)) }
+    }
 }
 
 /// Spend against a limit (extra usage, on-demand, credits). Either real money (`currency` is an ISO code)
