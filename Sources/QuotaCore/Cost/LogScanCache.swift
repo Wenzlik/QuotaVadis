@@ -57,13 +57,13 @@ struct LogScanCache<State: Codable & Sendable>: Codable, Sendable {
         for url in urls {
             guard let stamp = stamp(of: url) else { continue }
             let known = old.files[url.path]
-            var row = known
+            var latest = known
             if known?.stamp != stamp, let scanned = scan(url, stamp: stamp, after: known, initial: initial, consume: consume) {
-                row = scanned
+                latest = scanned
                 changed = true
             }
             // A file that cannot be opened keeps what was known, under its old stamp, and is tried again next time.
-            guard let row else { continue }
+            guard let row = latest else { continue }
             cache.files[url.path] = row
             entries.append(row.result)
         }

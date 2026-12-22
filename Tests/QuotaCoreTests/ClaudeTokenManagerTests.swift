@@ -18,6 +18,7 @@ private final class MemoryVault: @unchecked Sendable {
     private var item: ClaudeCredentials?
     private var isLocked = false
     private var refusesWrites = false
+    private var dialog: (@Sendable () -> Void)?
 
     init(_ item: ClaudeCredentials? = nil) { self.item = item }
 
@@ -27,11 +28,15 @@ private final class MemoryVault: @unchecked Sendable {
     }
     func setLocked(_ value: Bool) { lock.withLock { isLocked = value } }
     func setRefusesWrites(_ value: Bool) { lock.withLock { refusesWrites = value } }
+    /// Runs at the start of every read, outside the lock: blocking in it is a Keychain dialog nobody has answered.
+    func setDialog(_ value: @escaping @Sendable () -> Void) { lock.withLock { dialog = value } }
 
     var vault: ClaudeTokenVault {
         ClaudeTokenVault(
             read: {
-                self.lock.withLock { () -> StoredLogin in
+                let dialog = self.lock.withLock { self.dialog }
+                dialog?()
+                return self.lock.withLock { () -> StoredLogin in
                     if self.isLocked { return .unreadable }
                     guard let item = self.item else { return .missing }
                     return .value(item)
@@ -177,7 +182,7 @@ private func manager(_ vault: MemoryVault, _ server: TokenServer, mayRotate: Boo
         gate.finish(.success(()))
         await #expect(throws: ProviderError.notLoggedIn) { try await caller.value }
         #expect(vault.stored == nil)
-        #expect(await tokens.hasUnsavedToken == false)
+        #expect(tokens.hasUnsavedToken == false)
     }
 
     /// The old account's token expires later, which used to be what decided.
@@ -270,15 +275,35 @@ private func manager(_ vault: MemoryVault, _ server: TokenServer, mayRotate: Boo
         let tokens = manager(vault, server)
         vault.setRefusesWrites(true)
         #expect(try await tokens.credentials(service: nil).creds.accessToken == "a1")
-        #expect(await tokens.hasUnsavedToken)
+        #expect(tokens.hasUnsavedToken)
         // Still refused: the kept token serves, and the spent one is not redeemed again.
         #expect(try await tokens.credentials(service: nil).creds.accessToken == "a1")
         #expect(vault.stored?.refreshToken == "r0")
         vault.setRefusesWrites(false)
         #expect(try await tokens.credentials(service: nil).creds.accessToken == "a1")
         #expect(vault.stored?.refreshToken == "r1")
-        #expect(await tokens.hasUnsavedToken == false)
+        #expect(tokens.hasUnsavedToken == false)
         #expect(await server.redeemed == ["r0"])
+    }
+
+    /// The app reads the flag at the end of every refresh: waiting for the actor here stopped all providers.
+    @Test func unsavedFlagIsReadableWhileAKeychainReadBlocks() async throws {
+        let vault = MemoryVault(login("a0", refresh: "r0", expiresIn: 10))
+        let tokens = manager(vault, TokenServer([.success(response("a1", refresh: "r1"))]))
+        vault.setRefusesWrites(true)
+        _ = try await tokens.credentials(service: nil)
+        vault.setRefusesWrites(false)
+        let opened = AsyncResult<Void>(), answered = DispatchSemaphore(value: 0)
+        vault.setDialog {
+            opened.finish(.success(()))
+            answered.wait()
+        }
+        let caller = Task { try await tokens.credentials(service: nil).creds.accessToken }
+        try await opened.value()
+        #expect(tokens.hasUnsavedToken)   // no `await`: isolated to the actor again, this would not compile
+        answered.signal()
+        #expect(try await caller.value == "a1")
+        #expect(!tokens.hasUnsavedToken)
     }
 
     /// r0 on disk, r1 and r2 only in memory: the save must compare with r0.

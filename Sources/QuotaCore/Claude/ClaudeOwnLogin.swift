@@ -137,9 +137,8 @@ public enum ClaudeOwnLogin {
     }
 
     /// The login was renewed but the Keychain has not accepted the new token yet (see `ClaudeTokenManager`).
-    public static var hasUnsavedToken: Bool {
-        get async { await ClaudeTokenManager.shared.hasUnsavedToken }
-    }
+    /// Never waits, not even while a Keychain dialog is open.
+    public static var hasUnsavedToken: Bool { ClaudeTokenManager.shared.hasUnsavedToken }
 
     /// Whether a QuotaVadis login is stored, from the item's attributes alone: never reads the secret, so it
     /// cannot prompt and it stays true while the Keychain is locked or the ACL needs a fresh grant.

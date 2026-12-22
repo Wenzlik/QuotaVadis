@@ -798,8 +798,7 @@ final class AppModel {
         // The fixed cadence's repeating timer was armed by its setting; the adaptive one takes the decision above.
         if isAdaptiveRefresh { scheduleRefresh(decision: (min(decision.delay, written ?? decision.delay), decision.reason)) }
         Task { await refreshCosts() }
-        // Keep last: a suspension between the service's result and the login check above would open a race with sign-in.
-        claudeTokenUnsaved = await ClaudeOwnLogin.hasUnsavedToken
+        claudeTokenUnsaved = ClaudeOwnLogin.hasUnsavedToken
     }
 
     /// Claude Code's own row is usually slower to fetch than claude.ai's cookie/session read, so streaming a

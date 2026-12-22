@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// What a Keychain read of a login found. `unreadable` is a login that exists but cannot be read right now (locked
 /// Keychain, no grant): never a reason to borrow another one.
@@ -70,7 +71,14 @@ actor ClaudeTokenManager {
     /// Bumped whenever the own login is replaced or removed.
     private var generation = 0
     private var refreshing: (generation: Int, task: Task<ClaudeCredentials, any Error>)?
-    private var unsaved: Unsaved?
+    private var unsaved: Unsaved? {
+        didSet {
+            let isUnsaved = unsaved != nil
+            unsavedFlag.withLock { $0 = isUnsaved }
+        }
+    }
+    /// Mirrors `unsaved != nil` for readers that must not wait for the actor; written only by the observer above.
+    private let unsavedFlag = Mutex(false)
     /// Access token minted by the last refresh a 401 forced: if that one is rejected too, refreshing is not the cure.
     private var forcedMint: String?
 
@@ -116,7 +124,8 @@ actor ClaudeTokenManager {
     }
 
     /// The renewed login works but exists only in memory: it is lost if the app quits before the Keychain takes it.
-    var hasUnsavedToken: Bool { unsaved != nil }
+    /// Not isolated: a Keychain dialog nobody answers holds the actor, and a refresh of every provider ends with this read.
+    nonisolated var hasUnsavedToken: Bool { unsavedFlag.withLock { $0 } }
 
     // MARK: Sign-in and sign-out
     // `intent` is the order of the user's clicks (`ClaudeOwnLogin.nextIntent`), so the last click wins in whatever order
